@@ -1,0 +1,24 @@
+{
+  "name": "@revc/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pure TypeScript ESM validators for the RevC M0 OTA release, activation, and device report contracts (design doc sections 16.2-16.4 and 17).",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    "types": "./src/index.ts",
+    "default": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.20"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

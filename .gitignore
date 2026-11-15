@@ -1,0 +1,33 @@
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+npm-debug.log*
+.npm/
+
+# Environment / secrets (never commit real credentials)
+.env
+.env.*
+!.env.example
+
+# Local runtime data (dev servers, synthetic artifacts)
+.dev/
+data/
+artifacts/
+*.log
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Test / coverage
+coverage/
+.nyc_output/
+
+# ESP-IDF / PlatformIO builds (firmware build outputs stay out of git)
+firmware/*/build/
+firmware/*/.pio/
+firmware/*/managed_components/
+firmware/*/sdkconfig.old
+
+# OS junk
+Thumbs.db
+.DS_Store

@@ -1,0 +1,49 @@
+# Firmware RevC board/build configuration.
+#
+# Security note: intentionally NO WiFi/OTA/example-network defaults here.
+# A factory image boots unconfigured and offline (maintainable via USB RPC);
+# every operational credential arrives through config.stage/commit or the
+# one-time provision.key op (design sections 15.2/17.1).
+
+menu "RevC Firmware"
+
+    config FW_BOARD_ID
+        string "Board identity (board_id in manifests/RPC)"
+        default "revc-v1"
+        help
+            Advertised in hello, manifest queries and validated against
+            every manifest.
+
+    config FW_PARTITION_LAYOUT
+        string "Build-time layout name (metadata only)"
+        default "legacy-c3-4m-v1"
+        help
+            Metadata default only. The RUNTIME partition table detection
+            (layout_detect) governs update acceptance; configs claiming a
+            layout the running table does not implement are rejected.
+
+    config FW_CHIP_ID
+        string "Chip identity (validated in manifests)"
+        default "esp32c3"
+
+    config FW_BOOTSTRAP_VERSION
+        string "Minimum bootstrap version accepted by manifests"
+        default "0.1.0"
+        help
+            Advertised as min_bootstrap_version basis for manifest
+            validation (design 16.2). Bump with provisioning-critical
+            firmware changes.
+
+    config FW_DE1_GPIO
+        int "RS-485 DE #1 GPIO (negative = unused)"
+        default 1
+
+    config FW_DE2_GPIO
+        int "RS-485 DE #2 GPIO (negative = unused)"
+        default 3
+
+    config FW_DE3_GPIO
+        int "RS-485 DE #3 GPIO (negative = unused)"
+        default 10
+
+endmenu

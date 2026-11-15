@@ -1,0 +1,14 @@
+# RevC ESP32-C3 partition table - legacy-c3-4m-v1
+# Baseline layout preserved for compatible application updates (task scope
+# gate). Matches the reference project's partitions.csv exactly.
+# 4 MiB flash; 2 x ~1.94 MiB OTA slots; NO storage partition.
+#
+# Crossing into the revc-4m-v1 layout (1.5 MiB slots + storage) requires an
+# explicit serial migration after backup - never an application OTA.
+#
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x6000,
+phy_init,   data, phy,     0xf000,   0x1000,
+otadata,    data, ota,     0x10000,  0x2000,
+ota_0,      app,  ota_0,   0x20000,  0x1F0000,
+ota_1,      app,  ota_1,   0x210000, 0x1F0000,

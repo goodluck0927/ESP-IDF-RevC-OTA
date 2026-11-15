@@ -1,0 +1,41 @@
+# RevC ESP32-C3 OTA firmware - default sdkconfig additions.
+# Everything not listed here follows the ESP-IDF v6.1 defaults.
+#
+# No network credentials or endpoints may appear in this file by policy:
+# runtime config is provisioned via the USB maintenance RPC only.
+
+# Target
+CONFIG_IDF_TARGET="esp32c3"
+
+# Flash: 4 MiB, safe DIO/40MHz
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+
+# Partition table: legacy-c3-4m-v1 (reference-compatible layout; NO storage)
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# OTA rollback: bootloader marks newly booted app pending until the app
+# confirms via esp_ota_mark_app_valid_cancel_rollback (design 16.4)
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Console: UART0 only. The USB Serial/JTAG peripheral is reserved for the
+# framed maintenance RPC (a console on USJ would block its driver).
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# Watchdog: 30 s ceiling (design 9.1/16.4)
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
+
+# 1 kHz tick: precise RPC timeouts and selfcheck budget
+CONFIG_FREERTOS_HZ=1000
+
+# TLS trust: ONLY the configured trust_ca_pem from the device config
+# (no global certificate bundle -> deterministic CA pinning)
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+
+# Logs on UART0; events to the RPC ring are emitted separately
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

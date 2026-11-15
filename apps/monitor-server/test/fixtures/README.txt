@@ -1,0 +1,1 @@
+--TEST-ONLY TLS key pair for monitor-server unit tests (self-signed, CN=localhost, generated 2026-11-15, expires 2026-11-15+365d). NOT a secret; never use in production.

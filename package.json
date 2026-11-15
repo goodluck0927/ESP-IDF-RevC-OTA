@@ -1,0 +1,21 @@
+{
+  "name": "revc-ota",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "tools/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "dev:ota": "tsx apps/monitor-server/src/start.ts --dev",
+    "start:ota": "tsx apps/monitor-server/src/start.ts"
+  }
+}

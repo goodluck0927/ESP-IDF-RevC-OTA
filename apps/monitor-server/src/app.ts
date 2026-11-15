@@ -1,0 +1,321 @@
+/**
+ * OTA monitor-server library entry point (design §16): a Fastify 5
+ * instance backed by persistent SQLite. `createOtaServer` wires up the
+ * internal publisher/CLI API and the device API, transactional release
+ * import/activation, append-only reports and audits. `app.close()`
+ * releases the database. All secrets stay in memory only.
+ */
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
+import multipart from '@fastify/multipart';
+import { assignRequestId, otaErrorHandler, otaNotFoundHandler, sendOk } from './http.ts';
+import {
+  assertCredentialsDistinct,
+  authenticateDevice,
+  buildDeviceIndex,
+  createServiceAuth,
+  looksLikePlaceholderToken,
+  type DeviceIndex,
+  type OtaServerDevice,
+  type ServiceAuth,
+} from './auth.ts';
+import { OtaError } from './errors.ts';
+import { openDatabase, type OtaDatabase } from './db.ts';
+import {
+  MAX_ARTIFACT_BYTES,
+  MAX_MANIFEST_BYTES,
+  discardStaged,
+  importRelease,
+  initializeArtifactStorage,
+  readReleaseMultipart,
+} from './releases.ts';
+import { activateRelease, getActivationResult, getActiveView } from './activation.ts';
+import { appendDeviceReport, getDeviceManifest, serveDeviceArtifact } from './device-api.ts';
+import { BOARD_ID_PATTERN, CHIP_PATTERN, DEVICE_ID_PATTERN } from './contracts-impl.ts';
+
+export type { OtaServerDevice } from './auth.ts';
+
+export interface OtaServerFastifyOptions {
+  https?: { cert: Buffer | string; key: Buffer | string };
+  logger?: boolean | Record<string, unknown>;
+}
+
+export interface CreateOtaServerOptions {
+  /** Absolute or cwd-relative path of the SQLite database file. */
+  dbPath: string;
+  /** Root directory for immutable release artifacts. */
+  artifactDir: string;
+  /** Publisher/CLI credential (design §16.3 X-Service-Token). */
+  serviceToken: string;
+  /** Registered devices (design §16.4 X-Device-Token). */
+  devices: OtaServerDevice[];
+  /** Optional Fastify construction options (TLS, logger). */
+  serverOptions?: OtaServerFastifyOptions | undefined;
+}
+
+export interface OtaServerRuntime {
+  db: OtaDatabase;
+  artifactDir: string;
+  devices: readonly OtaServerDevice[];
+}
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    ota: OtaServerRuntime;
+  }
+}
+
+function validateLibraryOptions(options: CreateOtaServerOptions): void {
+  const problems: string[] = [];
+  if (typeof options.dbPath !== 'string' || options.dbPath.length === 0) {
+    problems.push('dbPath must be a non-empty string');
+  }
+  if (typeof options.artifactDir !== 'string' || options.artifactDir.length === 0) {
+    problems.push('artifactDir must be a non-empty string');
+  }
+  if (typeof options.serviceToken !== 'string' || options.serviceToken.length === 0) {
+    problems.push('serviceToken must be a non-empty string');
+  } else if (looksLikePlaceholderToken(options.serviceToken)) {
+    problems.push('serviceToken looks like a placeholder value; generate a real secret');
+  }
+  if (!Array.isArray(options.devices)) {
+    problems.push('devices must be an array of {device_id, token, chip, board_id, partition_layout}');
+  } else {
+    const seenIds = new Set<string>();
+    for (const device of options.devices) {
+      if (!DEVICE_ID_PATTERN.test(device.device_id)) {
+        problems.push(`device "${device.device_id}": device_id must match [a-z0-9][a-z0-9-]{0,47}`);
+      }
+      if (typeof device.token !== 'string' || device.token.length === 0) {
+        problems.push(`device "${device.device_id}": token must be a non-empty string`);
+      } else if (looksLikePlaceholderToken(device.token)) {
+        problems.push(`device "${device.device_id}": token looks like a placeholder value`);
+      }
+      if (!CHIP_PATTERN.test(device.chip)) {
+        problems.push(`device "${device.device_id}": chip must match [a-z0-9][a-z0-9-]{0,15}`);
+      }
+      if (!BOARD_ID_PATTERN.test(device.board_id)) {
+        problems.push(`device "${device.device_id}": board_id must match [a-z0-9][a-z0-9._-]{0,63}`);
+      }
+      if (!BOARD_ID_PATTERN.test(device.partition_layout)) {
+        problems.push(`device "${device.device_id}": partition_layout must match [a-z0-9][a-z0-9._-]{0,63}`);
+      }
+      if (seenIds.has(device.device_id)) {
+        problems.push(`duplicate device_id in registry: "${device.device_id}"`);
+      }
+      seenIds.add(device.device_id);
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(`createOtaServer: invalid options:\n- ${problems.join('\n- ')}`);
+  }
+}
+
+export async function createOtaServer(options: CreateOtaServerOptions): Promise<FastifyInstance> {
+  validateLibraryOptions(options);
+  if (options.devices.length > 0) {
+    assertCredentialsDistinct(options.serviceToken, options.devices);
+  }
+  const artifactDir = initializeArtifactStorage(options.artifactDir);
+  const db = openDatabase(options.dbPath);
+  const deviceIndex: DeviceIndex = buildDeviceIndex(options.devices);
+  const serviceAuth: ServiceAuth = createServiceAuth(options.serviceToken);
+
+  const app = Fastify({
+    logger: options.serverOptions?.logger ?? false,
+    https: options.serverOptions?.https,
+    bodyLimit: 64 * 1024,
+    disableRequestLogging: true,
+  });
+
+  app.decorate('ota', {
+    db,
+    artifactDir,
+    devices: options.devices.slice(),
+  });
+
+  app.addHook('onRequest', async (request: FastifyRequest) => {
+    assignRequestId(request);
+  });
+
+  const multipartOptions = {
+    limits: {
+      fileSize: MAX_ARTIFACT_BYTES,
+      files: 1,
+      fields: 2,
+      fieldSize: MAX_MANIFEST_BYTES,
+      parts: 3,
+    },
+  };
+  await app.register(multipart, multipartOptions);
+
+  const requireServiceAuth = async (request: FastifyRequest): Promise<void> => {
+    serviceAuth.authenticate(request);
+  };
+  const requireDeviceAuth = async (request: FastifyRequest): Promise<void> => {
+    authenticateDevice(deviceIndex, request);
+  };
+
+  app.get('/healthz', async (_request: FastifyRequest, reply: FastifyReply) => {
+    db.prepare('SELECT 1').get();
+    return sendOk(reply, 200, { status: 'ok' });
+  });
+
+  app.post(
+    '/internal/v1/ota/releases',
+    { preHandler: requireServiceAuth },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const upload = await readReleaseMultipart(request, artifactDir);
+      let consumed = false;
+      try {
+        const result = importRelease(db, artifactDir, upload.manifestText, upload.staged, request.requestId);
+        consumed = true;
+        return sendOk(reply, result.statusCode, result.data);
+      } finally {
+        if (!consumed) {
+          discardStaged(upload.staged);
+        }
+      }
+    },
+  );
+
+  app.post(
+    '/internal/v1/ota/releases/:release_id/activate',
+    { preHandler: requireServiceAuth },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const releaseId = (request.params as { release_id?: string }).release_id;
+      if (typeof releaseId !== 'string' || releaseId.length === 0) {
+        throw new OtaError(400, 'BAD_REQUEST', 'release_id path parameter is required', {});
+      }
+      const result = activateRelease(db, releaseId, request.body, request.requestId);
+      return sendOk(reply, result.statusCode, result.data);
+    },
+  );
+
+  app.get(
+    '/internal/v1/ota/activations/:activation_id',
+    { preHandler: requireServiceAuth },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const activationId = (request.params as { activation_id?: string }).activation_id;
+      if (typeof activationId !== 'string' || activationId.length === 0) {
+        throw new OtaError(400, 'BAD_REQUEST', 'activation_id path parameter is required', {});
+      }
+      return sendOk(reply, 200, getActivationResult(db, activationId));
+    },
+  );
+
+  app.get(
+    '/internal/v1/ota/active',
+    { preHandler: requireServiceAuth },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const query = request.query as Record<string, string | undefined>;
+      const missing = (['chip', 'board_id', 'partition_layout', 'artifact_type'] as const).filter(
+        (key) => typeof query[key] !== 'string' || (query[key] as string).length === 0,
+      );
+      if (missing.length > 0) {
+        throw new OtaError(400, 'BAD_REQUEST', `missing required query parameter(s): ${missing.join(', ')}`, {
+          missing,
+        });
+      }
+      const artifactType = query['artifact_type'] as string;
+      if (artifactType === 'profile_bundle') {
+        throw new OtaError(
+          422,
+          'UNSUPPORTED_ARTIFACT_TYPE',
+          'artifact_type "profile_bundle" is not supported in M0; only "application" has an active pointer',
+          { artifact_type: artifactType, supported: ['application'] },
+        );
+      }
+      if (artifactType !== 'application') {
+        throw new OtaError(422, 'ARTIFACT_TYPE_INVALID', 'unsupported artifact_type', {
+          artifact_type: artifactType,
+          supported: ['application'],
+        });
+      }
+      if (!CHIP_PATTERN.test(query['chip'] as string)) {
+        throw new OtaError(400, 'BAD_REQUEST', 'query parameter "chip" is invalid', {});
+      }
+      if (!BOARD_ID_PATTERN.test(query['board_id'] as string)) {
+        throw new OtaError(400, 'BAD_REQUEST', 'query parameter "board_id" is invalid', {});
+      }
+      if (!BOARD_ID_PATTERN.test(query['partition_layout'] as string)) {
+        throw new OtaError(400, 'BAD_REQUEST', 'query parameter "partition_layout" is invalid', {});
+      }
+      const view = getActiveView(
+        db,
+        query['chip'] as string,
+        query['board_id'] as string,
+        query['partition_layout'] as string,
+        artifactType,
+      );
+      return sendOk(reply, 200, view);
+    },
+  );
+
+  app.get(
+    '/device/v1/ota/manifest',
+    { preHandler: requireDeviceAuth },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const device = authenticateDevice(deviceIndex, request);
+      const q = request.query as Record<string, string | undefined>;
+      for (const key of ['device_id', 'chip', 'board_id', 'partition_layout'] as const) {
+        if (typeof q[key] !== 'string' || (q[key] as string).length === 0) {
+          throw new OtaError(400, 'BAD_REQUEST', `missing required query parameter "${key}"`, { missing: key });
+        }
+      }
+      const outcome = getDeviceManifest(db, device, {
+        device_id: q['device_id'] as string,
+        artifact_type: (q['artifact_type'] ?? '') as string,
+        chip: q['chip'] as string,
+        board_id: q['board_id'] as string,
+        partition_layout: q['partition_layout'] as string,
+        current: q['current'],
+        config_schema: q['config_schema'] === undefined ? undefined : Number(q['config_schema']),
+        bootstrap_version: q['bootstrap_version'],
+      });
+      if (outcome.statusCode === 204) {
+        return reply.code(204).send();
+      }
+      return sendOk(reply, 200, outcome.manifest);
+    },
+  );
+
+  app.get(
+    '/device/v1/ota/files/:release_id/:filename',
+    { preHandler: requireDeviceAuth },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const device = authenticateDevice(deviceIndex, request);
+      const params = request.params as { release_id?: string; filename?: string };
+      const releaseId = params['release_id'];
+      const filename = params['filename'];
+      if (typeof releaseId !== 'string' || releaseId.length === 0) {
+        throw new OtaError(400, 'BAD_REQUEST', 'release_id path parameter is required', {});
+      }
+      if (typeof filename !== 'string' || filename.length === 0) {
+        throw new OtaError(400, 'BAD_REQUEST', 'filename path parameter is required', {});
+      }
+      serveDeviceArtifact(db, artifactDir, device, releaseId, filename, reply);
+      return reply;
+    },
+  );
+
+  app.post(
+    '/device/v1/ota/reports',
+    { preHandler: requireDeviceAuth },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const device = authenticateDevice(deviceIndex, request);
+      const result = appendDeviceReport(db, device, request.body, request.requestId);
+      return sendOk(reply, 200, result);
+    },
+  );
+
+  app.setErrorHandler(otaErrorHandler);
+  app.setNotFoundHandler(otaNotFoundHandler);
+
+  app.addHook('onClose', async () => {
+    if (db.open) {
+      db.close();
+    }
+  });
+
+  return app;
+}

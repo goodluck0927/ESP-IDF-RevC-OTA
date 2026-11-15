@@ -1,0 +1,15 @@
+# RevC ESP32-C3 partition table - revc-4m-v1 (design 16.1)
+# Optional layout: 2 x 1.5 MiB OTA slots + 896 KiB storage.
+# Build selection (separate flash step, NOT compatible with legacy layout):
+# set CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-revc.csv" in the
+# build's sdkconfig (or sdkconfig.defaults). Moving a device between layouts
+# requires an explicit SERIAL migration with full flash backup first.
+# Application OTA never changes layouts.
+#
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x6000,
+otadata,    data, ota,     0xf000,   0x2000,
+phy_init,   data, phy,     0x11000,  0x1000,
+ota_0,      app,  ota_0,   0x20000,  0x180000,
+ota_1,      app,  ota_1,   0x1a0000, 0x180000,
+storage,    data, nvs,     0x320000, 0xe0000,

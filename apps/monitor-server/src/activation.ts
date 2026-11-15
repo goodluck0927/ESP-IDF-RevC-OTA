@@ -1,0 +1,286 @@
+/**
+ * Activation authority (design §16.3): transactions that move the unique
+ * per-(target, artifact_type) active pointer. activation_id is globally
+ * idempotent — replaying the identical request returns the original
+ * recorded result; a different content with the same activation_id is a
+ * 409, as is an expected_active_version CAS mismatch. Lost HTTP responses
+ * are recovered by querying the activation_id (original result), never by
+ * inventing a new one.
+ */
+import { sha256Hex } from './auth.ts';
+import { OtaError } from './errors.ts';
+import { AUDIT_ACTIONS, nowMs, stableStringify, writeAudit, writeAuditBestEffort, type OtaDatabase } from './db.ts';
+import {
+  compareSemVer,
+  parseActivationRequest,
+  UUID_PATTERN,
+  type ActivationRequest,
+  type CompatibilityTarget,
+} from './contracts-impl.ts';
+import { getReleaseRow, type ReleaseRow } from './releases.ts';
+
+export interface ActivePointerRow {
+  chip: string;
+  board_id: string;
+  partition_layout: string;
+  artifact_type: string;
+  release_id: string;
+  version: string;
+  activation_id: string;
+  activated_at_ms: number;
+}
+
+const SELECT_ACTIVE =
+  'SELECT * FROM ota_active WHERE chip = ? AND board_id = ? AND partition_layout = ? AND artifact_type = ?';
+const SELECT_ACTIVATION = 'SELECT * FROM ota_activations WHERE activation_id = ?';
+const UPSERT_ACTIVE = `INSERT INTO ota_active
+  (chip, board_id, partition_layout, artifact_type, release_id, version, activation_id, activated_at_ms)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (chip, board_id, partition_layout, artifact_type) DO UPDATE SET
+    release_id = excluded.release_id,
+    version = excluded.version,
+    activation_id = excluded.activation_id,
+    activated_at_ms = excluded.activated_at_ms`;
+const INSERT_ACTIVATION = `INSERT INTO ota_activations
+  (activation_id, release_id, chip, board_id, partition_layout, artifact_type, version, expected_active_version, request_hash, status, result_json, created_at_ms)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+export function getActivePointer(db: OtaDatabase, target: CompatibilityTarget, artifactType: string): ActivePointerRow | undefined {
+  return db.prepare(SELECT_ACTIVE).get(target.chip, target.board_id, target.partition_layout, artifactType) as
+    | ActivePointerRow
+    | undefined;
+}
+
+function activationRequestHash(req: ActivationRequest, releaseId: string): string {
+  return sha256Hex(
+    stableStringify({
+      activation_id: req.activation_id,
+      release_id: releaseId,
+      expected_active_version: req.expected_active_version,
+      compatibility_target: req.compatibility_target,
+      artifact_type: req.artifact_type,
+    }),
+  );
+}
+
+interface ActivationResult {
+  status: 'activated' | 'already_active';
+  activation_id: string;
+  release_id: string;
+  artifact_type: 'application';
+  version: string;
+  chip: string;
+  board_id: string;
+  partition_layout: string;
+  previous_version: string | null;
+  activated_at_ms: number;
+}
+
+export function activateRelease(
+  db: OtaDatabase,
+  releaseId: string,
+  body: unknown,
+  requestId: string,
+): { statusCode: number; data: ActivationResult } {
+  const req = parseActivationRequest(body);
+  const release: ReleaseRow | undefined = getReleaseRow(db, releaseId);
+  if (!release) {
+    throw new OtaError(404, 'RELEASE_NOT_FOUND', 'no release with this release_id', { release_id: releaseId });
+  }
+  if (
+    release.artifact_type !== req.artifact_type ||
+    release.chip !== req.compatibility_target.chip ||
+    release.board_id !== req.compatibility_target.board_id ||
+    release.partition_layout !== req.compatibility_target.partition_layout
+  ) {
+    throw new OtaError(422, 'ACTIVATION_TARGET_MISMATCH', 'release target differs from the activation compatibility_target', {
+      release: {
+        chip: release.chip,
+        board_id: release.board_id,
+        partition_layout: release.partition_layout,
+        artifact_type: release.artifact_type,
+      },
+      request: req.compatibility_target,
+    });
+  }
+  const requestHash = activationRequestHash(req, releaseId);
+  const target = `${release.chip}|${release.board_id}|${release.partition_layout}|${release.artifact_type}`;
+
+  const run = db.transaction((): { statusCode: number; data: ActivationResult } => {
+    const existing = db.prepare(SELECT_ACTIVATION).get(req.activation_id) as
+      | { activation_id: string; request_hash: string; result_json: string }
+      | undefined;
+    if (existing) {
+      if (existing.request_hash === requestHash) {
+        const original = JSON.parse(existing.result_json) as ActivationResult;
+        writeAudit(db, {
+          actor: 'service',
+          action: AUDIT_ACTIONS.releaseActivate,
+          target,
+          result: 'idempotent',
+          requestId,
+          detail: { activation_id: req.activation_id, release_id: releaseId, status: original.status },
+        });
+        return { statusCode: 200, data: original };
+      }
+      throw new OtaError(409, 'ACTIVATION_ID_CONFLICT', 'activation_id was already used with different request content', {
+        activation_id: req.activation_id,
+      });
+    }
+
+    const active = getActivePointer(db, req.compatibility_target, req.artifact_type);
+    const currentVersion = active ? active.version : null;
+
+    if (req.expected_active_version === null) {
+      if (currentVersion !== null) {
+        throw new OtaError(
+          409,
+          'ACTIVATION_VERSION_CONFLICT',
+          'expected_active_version was null but a version is already active for this target',
+          { expected_active_version: null, current_active_version: currentVersion },
+        );
+      }
+    } else {
+      if (currentVersion === null) {
+        throw new OtaError(
+          409,
+          'ACTIVATION_VERSION_CONFLICT',
+          'expected_active_version was set but no version is currently active for this target',
+          { expected_active_version: req.expected_active_version, current_active_version: null },
+        );
+      }
+      if (compareSemVer(req.expected_active_version, currentVersion) !== 0) {
+        throw new OtaError(409, 'ACTIVATION_VERSION_CONFLICT', 'expected_active_version does not match the active version', {
+          expected_active_version: req.expected_active_version,
+          current_active_version: currentVersion,
+        });
+      }
+    }
+
+    const alreadyActive = active !== undefined && active.release_id === releaseId;
+    const result: ActivationResult = {
+      status: alreadyActive ? 'already_active' : 'activated',
+      activation_id: req.activation_id,
+      release_id: releaseId,
+      artifact_type: 'application',
+      version: release.version,
+      chip: release.chip,
+      board_id: release.board_id,
+      partition_layout: release.partition_layout,
+      previous_version: currentVersion,
+      activated_at_ms: alreadyActive && active ? active.activated_at_ms : nowMs(),
+    };
+
+    if (!alreadyActive) {
+      db.prepare(UPSERT_ACTIVE).run(
+        release.chip,
+        release.board_id,
+        release.partition_layout,
+        release.artifact_type,
+        releaseId,
+        release.version,
+        req.activation_id,
+        result.activated_at_ms,
+      );
+    }
+    db.prepare(INSERT_ACTIVATION).run(
+      req.activation_id,
+      releaseId,
+      release.chip,
+      release.board_id,
+      release.partition_layout,
+      release.artifact_type,
+      release.version,
+      req.expected_active_version,
+      requestHash,
+      result.status,
+      stableStringify(result),
+      nowMs(),
+    );
+    writeAudit(db, {
+      actor: 'service',
+      action: AUDIT_ACTIONS.releaseActivate,
+      target,
+      result: 'ok',
+      requestId,
+      detail: {
+        activation_id: req.activation_id,
+        release_id: releaseId,
+        status: result.status,
+        previous_version: result.previous_version,
+      },
+    });
+    return { statusCode: 200, data: result };
+  });
+
+  try {
+    return run.immediate();
+  } catch (err) {
+    if (err instanceof OtaError && err.statusCode === 409) {
+      writeAuditBestEffort(db, {
+        actor: 'service',
+        action: AUDIT_ACTIONS.releaseActivate,
+        target,
+        result: 'conflict',
+        requestId,
+        detail: { activation_id: req.activation_id, release_id: releaseId, code: err.code },
+      });
+    }
+    throw err;
+  }
+}
+
+/** Original-result query for lost activation responses (design §16.3). */
+export function getActivationResult(db: OtaDatabase, activationId: string): unknown {
+  if (!UUID_PATTERN.test(activationId)) {
+    throw new OtaError(404, 'ACTIVATION_NOT_FOUND', 'no activation with this activation_id', {
+      activation_id: activationId,
+    });
+  }
+  const row = db.prepare(SELECT_ACTIVATION).get(activationId) as { result_json: string } | undefined;
+  if (!row) {
+    throw new OtaError(404, 'ACTIVATION_NOT_FOUND', 'no activation with this activation_id', {
+      activation_id: activationId,
+    });
+  }
+  return JSON.parse(row.result_json);
+}
+
+export interface ActiveView {
+  release_id: string;
+  version: string;
+  chip: string;
+  board_id: string;
+  partition_layout: string;
+  artifact_type: string;
+  activation_id: string;
+  activated_at_ms: number;
+}
+
+export function getActiveView(
+  db: OtaDatabase,
+  chip: string,
+  boardId: string,
+  partitionLayout: string,
+  artifactType: string,
+): ActiveView {
+  const row = getActivePointer(db, { chip, board_id: boardId, partition_layout: partitionLayout }, artifactType);
+  if (!row) {
+    throw new OtaError(404, 'ACTIVE_NOT_FOUND', 'no active release for this target and artifact_type', {
+      chip,
+      board_id: boardId,
+      partition_layout: partitionLayout,
+      artifact_type: artifactType,
+    });
+  }
+  return {
+    release_id: row.release_id,
+    version: row.version,
+    chip: row.chip,
+    board_id: row.board_id,
+    partition_layout: row.partition_layout,
+    artifact_type: row.artifact_type,
+    activation_id: row.activation_id,
+    activated_at_ms: row.activated_at_ms,
+  };
+}

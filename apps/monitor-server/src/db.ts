@@ -1,0 +1,178 @@
+/**
+ * SQLite persistence layer (design §12): WAL journal, foreign keys,
+ * busy timeout, single schema version. All writes go through
+ * better-sqlite3 synchronous transactions (BEGIN IMMEDIATE) so the OTA
+ * authority serializes cleanly within one process.
+ */
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export type OtaDatabase = Database.Database;
+
+const SCHEMA_V1 = `
+CREATE TABLE IF NOT EXISTS ota_releases (
+  release_id TEXT PRIMARY KEY,
+  chip TEXT NOT NULL,
+  board_id TEXT NOT NULL,
+  partition_layout TEXT NOT NULL,
+  artifact_type TEXT NOT NULL,
+  version TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  artifact_dir TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ready',
+  created_at_ms INTEGER NOT NULL,
+  UNIQUE (chip, board_id, partition_layout, artifact_type, version)
+);
+
+CREATE TABLE IF NOT EXISTS ota_active (
+  chip TEXT NOT NULL,
+  board_id TEXT NOT NULL,
+  partition_layout TEXT NOT NULL,
+  artifact_type TEXT NOT NULL,
+  release_id TEXT NOT NULL REFERENCES ota_releases(release_id),
+  version TEXT NOT NULL,
+  activation_id TEXT NOT NULL,
+  activated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (chip, board_id, partition_layout, artifact_type)
+);
+
+CREATE TABLE IF NOT EXISTS ota_activations (
+  activation_id TEXT PRIMARY KEY,
+  release_id TEXT NOT NULL REFERENCES ota_releases(release_id),
+  chip TEXT NOT NULL,
+  board_id TEXT NOT NULL,
+  partition_layout TEXT NOT NULL,
+  artifact_type TEXT NOT NULL,
+  version TEXT NOT NULL,
+  expected_active_version TEXT,
+  request_hash TEXT NOT NULL,
+  status TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ota_reports (
+  attempt_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  release_id TEXT NOT NULL,
+  artifact_type TEXT NOT NULL,
+  version TEXT NOT NULL,
+  code TEXT,
+  detail TEXT,
+  running_slot TEXT,
+  target_slot TEXT,
+  old_version TEXT,
+  boot_id TEXT,
+  timestamp_ms INTEGER,
+  received_at_ms INTEGER NOT NULL,
+  report_json TEXT NOT NULL,
+  PRIMARY KEY (attempt_id, status)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ota_reports_attempt ON ota_reports (attempt_id, received_at_ms);
+
+CREATE TABLE IF NOT EXISTS audits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  result TEXT NOT NULL,
+  request_id TEXT,
+  created_at_ms INTEGER NOT NULL,
+  detail_json TEXT NOT NULL
+);
+`;
+
+export const AUDIT_ACTIONS = {
+  releaseImport: 'ota.release.import',
+  releaseActivate: 'ota.release.activate',
+} as const;
+
+export function nowMs(): number {
+  return Date.now();
+}
+
+export function openDatabase(dbPath: string): OtaDatabase {
+  const dir = path.dirname(path.resolve(dbPath));
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new Database(dbPath);
+  try {
+    db.pragma('journal_mode = WAL');
+    db.pragma('synchronous = NORMAL');
+    db.pragma('foreign_keys = ON');
+    db.pragma('busy_timeout = 5000');
+    const userVersion = db.pragma('user_version', { simple: true }) as number;
+    if (userVersion === 0) {
+      db.exec(SCHEMA_V1);
+      db.pragma('user_version = 1');
+    } else if (userVersion !== 1) {
+      throw new Error(`unsupported OTA database schema version: ${userVersion}`);
+    }
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+}
+
+export interface AuditEntry {
+  actor: string;
+  action: string;
+  target: string;
+  result: 'ok' | 'idempotent' | 'conflict' | 'rejected';
+  requestId: string | null;
+  detail: Record<string, unknown>;
+}
+
+export function writeAudit(db: OtaDatabase, entry: AuditEntry): void {
+  db.prepare(
+    `INSERT INTO audits (actor, action, target, result, request_id, created_at_ms, detail_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    entry.actor,
+    entry.action,
+    entry.target,
+    entry.result,
+    entry.requestId,
+    nowMs(),
+    stableStringify(entry.detail),
+  );
+}
+
+/** Best-effort audit for rejected requests; failures are logged, never thrown. */
+export function writeAuditBestEffort(db: OtaDatabase, entry: AuditEntry): void {
+  try {
+    writeAudit(db, entry);
+  } catch (err) {
+    console.error('[audit] failed to record audit entry', {
+      action: entry.action,
+      result: entry.result,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/** Canonical JSON with sorted object keys; used for hashes and stored JSON. */
+export function stableStringify(value: unknown): string {
+  return serialize(value);
+}
+
+function serialize(value: unknown): string {
+  if (value === null || typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => serialize(v)).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const keys = Object.keys(value as Record<string, unknown>).sort();
+    return `{${keys
+      .map((k) => `${JSON.stringify(k)}:${serialize((value as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(String(value));
+}

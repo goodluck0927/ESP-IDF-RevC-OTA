@@ -1,0 +1,180 @@
+/*
+ * main - app_main boot orchestration (design §9.1 order).
+ *
+ *   1. safe GPIO: all RS-485 DE outputs low (never glitch the field bus)
+ *   2. NVS init - NO erase fallback on failure (design §9.4); degraded but
+ *      maintainable boot instead
+ *   3. OTA attempt state, A/B config store, runtime layout detection,
+ *      maintenance key load, boot_id
+ *   4. USB maintenance RPC task (works even factory-fresh/unconfigured)
+ *   5. OTA worker task (idles until WiFi+config exist)
+ *   6. pending-image confirmation BEFORE any network init (§9.1, §16.4):
+ *      rollback detection on the old slot / local selftest on the new slot
+ *   7. informational selfcheck, then async WiFi + SNTP start
+ *
+ * Copyright (c) 2025 ESP-IDF-RevC-OTA project authors.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include <stdbool.h>
+#include <string.h>
+
+#include "board_gpio.h"
+#include "config_store.h"
+#include "esp_app_desc.h"
+#include "esp_err.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "layout_detect.h"
+#include "log.h"
+#include "maint_auth.h"
+#include "maint_rpc.h"
+#include "net_link.h"
+#include "nvs_flash.h"
+#include "ota_state.h"
+#include "ota_worker.h"
+#include "selfcheck.h"
+
+static const char *TAG = "main";
+
+/* The committed config lives for the whole runtime; the OTA worker keeps
+ * this pointer. Config changes go through stage+commit+reboot, so the
+ * pointer never mutates under the worker. */
+static fw_config_t s_cfg;
+
+/* Booted on the OLD slot while the persisted attempt says we switched to
+ * the other one: the bootloader (or watchdog rollback path) rejected the
+ * new image. Durable outcome: rolled_back report + release blocklist. */
+static void handle_rollback(const ota_attempt_rec_t *att,
+                            const esp_partition_t *running)
+{
+    ESP_LOGE(TAG, "rollback detected: attempt %s target=%s, running on %s",
+             att->attempt_id, att->target_label, running->label);
+    ota_state_set_stage(OTA_STAGE_ROLLED_BACK);
+    /* the release failed at runtime: durably suppress until explicit
+     * ota.retry (design §16.4) */
+    ota_state_blocklist_add(att->release_id, att->sha256);
+    ota_worker_queue_report(att->attempt_id, att->release_id, att->version,
+                            "rolled_back", running->label, att->target_label,
+                            att->old_version, "ROLLBACK", NULL);
+    ota_state_mark_failed_reported();
+    ota_state_clear_attempt();
+    maint_rpc_eventf("e", "rollback to %s v%s; release %s blocked",
+                     running->label, att->old_version, att->release_id);
+}
+
+void app_main(void)
+{
+    /* 1. field-bus safety first: DE pins low before any other driver */
+    board_gpio_safe_init();
+
+    /* 2. NVS: never erase on init failure (design §9.4). A full/incompatible
+     * NVS partition boots DEGRADED: maintenance RPC still works (RAM state),
+     * config/OTA state is unavailable until resolved via maintenance. */
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err != ESP_OK) {
+        ESP_LOGE(TAG, "nvs_flash_init failed: %s - degraded boot (no erase "
+                      "fallback per design 9.4)", esp_err_to_name(nvs_err));
+    }
+
+    /* 3. durable state + identity */
+    if (nvs_err == ESP_OK) {
+        ota_state_init();
+        config_store_init();
+        layout_detect_init();
+        maint_auth_init();
+    }
+    ESP_LOGI(TAG, "boot: fw=%s board=%s layout=%s nvs=%s",
+             esp_app_get_description()->version, CONFIG_FW_BOARD_ID,
+             layout_detect_name() != NULL ? layout_detect_name() : "unknown",
+             esp_err_to_name(nvs_err));
+
+    bool has_cfg = false;
+    if (nvs_err == ESP_OK) {
+        config_store_load(&s_cfg, &has_cfg);
+        if (has_cfg) {
+            ESP_LOGI(TAG, "config rev=%u gateway=%s", s_cfg.revision,
+                     s_cfg.gateway_id);
+        } else {
+            ESP_LOGW(TAG, "no committed config: factory/maintenance boot");
+        }
+    }
+
+    /* 4. USB maintenance RPC - available in every boot shape, including
+     * unconfigured and degraded (default boot stays maintainable and never
+     * contacts any example network) */
+    maint_rpc_start();
+
+    /* 5. OTA worker (no-op until WiFi+config; queue reports needs its
+     * device_id filled, so start it before the confirmation step) */
+    ota_worker_start(nvs_err == ESP_OK && has_cfg ? &s_cfg : NULL);
+
+    /* 6. pending-image confirmation BEFORE network init (design §9.1, §16.4):
+     * this must not wait for AP/NTP/broker. */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t img_state = ESP_OTA_IMG_UNKNOWN;
+    bool have_state =
+        esp_ota_get_state_partition(running, &img_state) == ESP_OK;
+
+    ota_attempt_rec_t att;
+    memset(&att, 0, sizeof(att));
+    ota_state_get_attempt(&att);
+    bool has_att = att.stage != OTA_STAGE_NONE && att.attempt_id[0] != '\0';
+
+    if (nvs_err == ESP_OK && has_att &&
+        strcmp(running->label, att.target_label) != 0 &&
+        att.stage >= OTA_STAGE_SWITCHED) {
+        /* old slot + switched record = rollback already happened */
+        handle_rollback(&att, running);
+    } else if (have_state && img_state == ESP_OTA_IMG_PENDING_VERIFY) {
+        /* new image awaiting local confirmation; local selftest only */
+        selfcheck_result_t sc =
+            selfcheck_run(nvs_err == ESP_OK && has_cfg ? &s_cfg : NULL);
+        selfcheck_log(&sc);
+        if (sc.all_ok) {
+            esp_err_t ce = esp_ota_mark_app_valid_cancel_rollback();
+            ESP_LOGI(TAG, "new image %s CONFIRMED (cancel_rollback=%s)",
+                     has_att ? att.version : esp_app_get_description()->version,
+                     esp_err_to_name(ce));
+            if (has_att) {
+                ota_state_set_stage(OTA_STAGE_CONFIRMED);
+                ota_worker_queue_report(att.attempt_id, att.release_id,
+                                        att.version, "applied", running->label,
+                                        att.target_label, att.old_version,
+                                        NULL, NULL);
+                maint_rpc_eventf("i", "update to %s applied+confirmed",
+                                 att.version);
+            }
+        } else {
+            /* local failure: mark invalid; bootloader rolls back on reboot */
+            maint_rpc_eventf("e", "selftest failed on new image: rollback");
+            ESP_LOGE(TAG, "selftest FAILED on pending image - rollback");
+            esp_ota_mark_app_invalid_rollback_and_reboot();
+            /* never reached on success; defensive hang */
+            for (;;) {
+                vTaskDelay(portMAX_DELAY);
+            }
+        }
+    }
+
+    /* 7. informational selfcheck on the normal boot path; failures log but
+     * do not reboot-loop (maintenance access takes priority) */
+    if (!(nvs_err == ESP_OK && has_att &&
+          strcmp(running->label, att.target_label) != 0 &&
+          att.stage >= OTA_STAGE_SWITCHED) &&
+        !(have_state && img_state == ESP_OTA_IMG_PENDING_VERIFY)) {
+        if (nvs_err == ESP_OK) {
+            selfcheck_result_t sc = selfcheck_run(has_cfg ? &s_cfg : NULL);
+            selfcheck_log(&sc);
+            if (!sc.all_ok) {
+                maint_rpc_eventf("w", "selfcheck reported failures");
+            }
+        }
+    }
+
+    /* 8. network: async, strictly after the pending-image decision */
+    net_link_start(nvs_err == ESP_OK && has_cfg ? &s_cfg : NULL);
+
+    /* app_main returns; workers/RPC tasks carry the runtime. */
+}
