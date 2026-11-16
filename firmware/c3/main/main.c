@@ -27,7 +27,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "layout_detect.h"
-#include "log.h"
+#include "esp_log.h"
 #include "maint_auth.h"
 #include "maint_rpc.h"
 #include "net_link.h"
@@ -113,7 +113,7 @@ void app_main(void)
     /* 6. pending-image confirmation BEFORE network init (design §9.1, §16.4):
      * this must not wait for AP/NTP/broker. */
     const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t img_state = ESP_OTA_IMG_UNKNOWN;
+    esp_ota_img_states_t img_state = ESP_OTA_IMG_UNDEFINED;
     bool have_state =
         esp_ota_get_state_partition(running, &img_state) == ESP_OK;
 

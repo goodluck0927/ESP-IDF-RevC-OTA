@@ -12,8 +12,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { ConfigError, loadProductionConfig, parseProductionConfig } from '../src/config.ts';
 
-const SERVICE_TOKEN = 'x'.repeat(40);
-const DEVICE_TOKEN = 'y'.repeat(30);
+const SERVICE_TOKEN = 'test-service-token-0123456789abcdef';
+const DEVICE_TOKEN = 'test-device-token-0123456789abcdef';
 
 function writeConfigFile(dir: string, name: string, config: Record<string, unknown>): string {
   const file = path.join(dir, name);
@@ -114,8 +114,10 @@ test('http public_url is rejected', () => {
 test('placeholder service tokens are rejected', () => {
   const dir = baseDir();
   try {
-    fs.writeFileSync(path.join(dir, 'service.token'), 'change-me', 'utf8');
     const { devicesFile } = tokenFiles(dir);
+    // tokenFiles() writes a valid service token; overwrite it afterwards so
+    // the loader actually reads the placeholder.
+    fs.writeFileSync(path.join(dir, 'service.token'), 'change-me', 'utf8');
     const file = writeConfigFile(dir, 'cfg.json', {
       db_path: path.join(dir, 'ota.sqlite3'),
       artifact_dir: path.join(dir, 'artifacts'),
@@ -169,6 +171,9 @@ test('device registry must not duplicate device_id, tokens, or reuse the service
   try {
     const { serviceTokenFile } = tokenFiles(dir);
     const devicesFile = path.join(dir, 'devices.json');
+    // fullConfig() rewrites the shared devices.json fixture, so the custom
+    // registries below must be written after the config file exists.
+    const file = writeConfigFile(dir, 'cfg.json', fullConfig(dir, { devices_file: devicesFile }));
     fs.writeFileSync(
       devicesFile,
       JSON.stringify({
@@ -179,7 +184,6 @@ test('device registry must not duplicate device_id, tokens, or reuse the service
       }),
       'utf8',
     );
-    const file = writeConfigFile(dir, 'cfg.json', fullConfig(dir, { devices_file: devicesFile }));
     assert.throws(() => loadProductionConfig(file), /duplicate device_id/);
 
     fs.writeFileSync(

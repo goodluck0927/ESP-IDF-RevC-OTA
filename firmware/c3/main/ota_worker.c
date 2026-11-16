@@ -38,13 +38,13 @@
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "fw_config.h"
-#include "log.h"
+#include "esp_log.h"
 #include "maint_auth.h"
 #include "maint_rpc.h"
 #include "manifest.h"
-#include "mbedtls/sha256.h"
 #include "net_link.h"
 #include "ota_state.h"
+#include "psa/crypto.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "ota_worker";
@@ -416,12 +416,12 @@ static dl_result_t dl_run(const ota_manifest_t *m,
         return DL_FAIL_DETERMINISTIC; /* flash-space/state: deterministic */
     }
 
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
+    psa_hash_operation_t sha = PSA_HASH_OPERATION_INIT;
     uint32_t total = 0;
     bool overflow = false;
     bool net_err = false;
-    if (mbedtls_sha256_starts(&sha, 0) != 0) {
+    bool hash_err = false;
+    if (psa_hash_setup(&sha, PSA_ALG_SHA_256) != PSA_SUCCESS) {
         esp_ota_abort(handle);
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);
@@ -452,7 +452,11 @@ static dl_result_t dl_run(const ota_manifest_t *m,
             snprintf(err_code, err_cap, "OTA_WRITE_%d", (int)werr);
             break;
         }
-        mbedtls_sha256_update(&sha, chunk, (size_t)r);
+        if (psa_hash_update(&sha, chunk, (size_t)r) != PSA_SUCCESS) {
+            snprintf(err_code, err_cap, "SHA_UPDATE");
+            hash_err = true; /* keeps SHA_UPDATE distinct from size mismatch */
+            break;
+        }
         total += (uint32_t)r;
     }
     if (r < 0) {
@@ -465,17 +469,28 @@ static dl_result_t dl_run(const ota_manifest_t *m,
 
     uint8_t digest[32];
     char sha_hex[65] = {0};
-    if (mbedtls_sha256_finish(&sha, digest) == 0) {
+    size_t digest_len = 0;
+    if (psa_hash_finish(&sha, digest, sizeof(digest), &digest_len)
+            == PSA_SUCCESS &&
+        digest_len == sizeof(digest)) {
         for (int i = 0; i < 32; i++) {
             snprintf(&sha_hex[i * 2], 3, "%02x", digest[i]);
         }
+    } else {
+        sha_hex[0] = '\0';
     }
-    mbedtls_sha256_free(&sha);
+    psa_hash_abort(&sha); /* no-op after a successful finish */
 
     if (net_err) {
         esp_ota_abort(handle);
         snprintf(err_code, err_cap, "NETWORK");
         return DL_FAIL_NETWORK;
+    }
+    if (hash_err) {
+        esp_ota_abort(handle);
+        /* err_code still carries SHA_UPDATE: report the hash failure, not
+         * the size mismatch that necessarily follows it */
+        return DL_FAIL_DETERMINISTIC;
     }
     if (overflow || !size_ok) {
         esp_ota_abort(handle);
@@ -495,17 +510,17 @@ static dl_result_t dl_run(const ota_manifest_t *m,
     }
 
     /* app descriptor cross-check before allowing the boot switch */
-    const esp_app_desc_t *desc = NULL;
+    esp_app_desc_t desc;
     esp_err_t derr = esp_ota_get_partition_description(target, &desc);
-    if (derr != ESP_OK || desc == NULL) {
+    if (derr != ESP_OK) {
         snprintf(err_code, err_cap, "DESC_READ");
         return DL_FAIL_DETERMINISTIC;
     }
-    if (strcmp(desc->version, m->version) != 0) {
+    if (strcmp(desc.version, m->version) != 0) {
         snprintf(err_code, err_cap, "DESC_VERSION");
         return DL_FAIL_DETERMINISTIC;
     }
-    if (strcmp(desc->project_name,
+    if (strcmp(desc.project_name,
                esp_app_get_description()->project_name) != 0) {
         snprintf(err_code, err_cap, "DESC_PROJECT");
         return DL_FAIL_DETERMINISTIC;
@@ -575,8 +590,16 @@ static void run_check_cycle(void)
         return;
     }
 
+    /* attempt-record labels are compact (OTA_LABEL_MAX); an over-long
+     * partition label would silently truncate rollback bookkeeping, so
+     * reject it instead of recording a corrupted attempt */
+    if (strlen(running->label) >= OTA_LABEL_MAX ||
+        strlen(target->label) >= OTA_LABEL_MAX) {
+        ESP_LOGE(TAG, "partition label too long for attempt record");
+        return;
+    }
     char old_label[OTA_LABEL_MAX];
-    snprintf(old_label, sizeof(old_label), "%s", running->label);
+    memcpy(old_label, running->label, strlen(running->label) + 1);
     esp_err_t ae = ota_state_begin_attempt(
         maint_boot_id(), (unsigned)fw_seq_next(), m.release_id, m.version,
         m.files[0].sha256, target->label, old_label,

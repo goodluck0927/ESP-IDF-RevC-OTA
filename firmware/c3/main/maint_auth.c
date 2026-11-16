@@ -10,12 +10,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
-#include "log.h"
-#include "mbedtls/md.h"
-#include "mbedtls/sha256.h"
 #include "nvs.h"
+#include "psa/crypto.h"
 
 static const char *TAG = "maint_auth";
 
@@ -78,12 +77,21 @@ static bool hex_decode(const char *s, size_t hex_len, uint8_t *out, size_t out_l
 static bool hmac_hex_of(const uint8_t *key, size_t key_len, const char *msg,
                         uint8_t *out_bytes)
 {
-    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (md == NULL) {
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_MESSAGE);
+    psa_set_key_algorithm(&attributes, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_HMAC);
+    psa_set_key_bits(&attributes, PSA_BYTES_TO_BITS(key_len));
+    mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
+    if (psa_import_key(&attributes, key, key_len, &key_id) != PSA_SUCCESS) {
         return false;
     }
-    return mbedtls_md_hmac(md, key, key_len, (const unsigned char *)msg,
-                           strlen(msg), out_bytes) == 0;
+    size_t mac_len = 0;
+    psa_status_t st = psa_mac_compute(key_id, PSA_ALG_HMAC(PSA_ALG_SHA_256),
+                                      (const uint8_t *)msg, strlen(msg),
+                                      out_bytes, 32, &mac_len);
+    psa_destroy_key(key_id);
+    return st == PSA_SUCCESS && mac_len == 32;
 }
 
 esp_err_t maint_auth_init(void)
@@ -114,7 +122,17 @@ esp_err_t maint_auth_init(void)
         } else {
             s_key_set = true;
             uint8_t digest[32];
-            mbedtls_sha256(s_key, sizeof(s_key), digest, 0);
+            size_t digest_len = 0;
+            if (psa_hash_compute(PSA_ALG_SHA_256, s_key, sizeof(s_key),
+                                 digest, sizeof(digest), &digest_len)
+                    != PSA_SUCCESS ||
+                digest_len != sizeof(digest)) {
+                /* key material is intact (NVS readback ok) but the digest
+                 * failed; an empty key_id is a safe, non-authenticating value */
+                s_key_set = false;
+                ESP_LOGE(TAG, "key_id digest failed");
+                return ESP_FAIL;
+            }
             hex_encode(digest, 4, s_key_id);
         }
     }
@@ -212,7 +230,16 @@ maint_prov_err_t maint_provision_key(const char *key_hex)
     memcpy(s_key, new_key, MAINT_KEY_LEN);
     s_key_set = true;
     uint8_t digest[32];
-    mbedtls_sha256(s_key, sizeof(s_key), digest, 0);
+    size_t digest_len = 0;
+    if (psa_hash_compute(PSA_ALG_SHA_256, s_key, sizeof(s_key), digest,
+                         sizeof(digest), &digest_len) != PSA_SUCCESS ||
+        digest_len != sizeof(digest)) {
+        /* key IS provisioned in NVS; only the id digest failed. Keep the
+         * key set but with an empty key_id so ops still log sanely. */
+        s_key_id[0] = '\0';
+        ESP_LOGE(TAG, "key_id digest failed post-provision");
+        return MAINT_PROV_OK;
+    }
     hex_encode(digest, 4, s_key_id);
     ESP_LOGI(TAG, "maintenance key provisioned, key_id=%s", s_key_id);
     return MAINT_PROV_OK;

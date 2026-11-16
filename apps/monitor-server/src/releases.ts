@@ -8,7 +8,6 @@
  */
 import fs from 'node:fs';
 import type { FastifyRequest } from 'fastify';
-import { RequestFileTooLargeError } from '@fastify/multipart';
 import { OtaError } from './errors.ts';
 import { validateApplicationImage } from './esp-image.ts';
 import { cleanStaging, ensureArtifactRoot, moveStagedFile, newStagingPath, removeOrphanArtifactDir, saveStagedFileFromStream, type StagedFile } from './artifacts.ts';
@@ -277,10 +276,13 @@ export async function readReleaseMultipart(request: FastifyRequest, artifactDir:
         if (manifestText !== null) {
           throw new OtaError(400, 'MULTIPART_INVALID', 'multipart field "manifest" must appear exactly once', {});
         }
-        if (part.fieldTruncated) {
+        if (part.valueTruncated) {
           throw new OtaError(413, 'PAYLOAD_TOO_LARGE', 'manifest field exceeds the size limit', {
             manifest_limit_bytes: MAX_MANIFEST_BYTES,
           });
+        }
+        if (typeof part.value !== 'string') {
+          throw new OtaError(400, 'MULTIPART_INVALID', 'multipart field "manifest" must be text', {});
         }
         manifestText = part.value;
       } else {
@@ -302,7 +304,8 @@ export async function readReleaseMultipart(request: FastifyRequest, artifactDir:
       }
     }
   } catch (err) {
-    if (err instanceof RequestFileTooLargeError) {
+    const fileTooLargeError = request.server.multipartErrors.RequestFileTooLargeError;
+    if (err instanceof fileTooLargeError) {
       throw new OtaError(413, 'PAYLOAD_TOO_LARGE', 'uploaded artifact exceeds the size limit', {
         limit_bytes: MAX_ARTIFACT_BYTES,
       });

@@ -135,7 +135,7 @@ static int push_byte(mj_doc *doc, char c)
 
 /* Parse a string body starting at the opening quote.
  * On success the arena holds [start..start+len) plus a NUL terminator;
- * *out_off/*out_len describe the decoded content. */
+ * out_off and out_len describe the decoded content. */
 static int parse_string_raw(mj_parser *p, size_t *out_off, size_t *out_len)
 {
     mj_doc *doc = p->doc;

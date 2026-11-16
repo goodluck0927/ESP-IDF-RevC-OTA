@@ -11,19 +11,20 @@
 #include <string.h>
 
 #include "driver/usb_serial_jtag.h"
+#include "config_store.h"
 #include "crc32.h"
 #include "esp_app_desc.h"
-#include "esp_reset_reasons.h"
-#include "esp_system.h"
+#include "esp_system.h" /* esp_reset_reason() */
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "fw_config.h"
 #include "layout_detect.h"
-#include "log.h"
+#include "esp_log.h"
 #include "mbedtls/x509_crt.h"
 #include "maint_auth.h"
 #include "mini_json.h"
+#include "net_link.h"
 #include "nvs.h"
 #include "ota_state.h"
 #include "ota_worker.h"
@@ -342,7 +343,7 @@ static int h_hello(char *resp, size_t cap)
                     layout_detect_name() != NULL ? layout_detect_name()
                                                  : "unknown",
                     esp_app_get_description()->version, maint_boot_id(),
-                    has ? cfg.revision : 0u, CFG_SCHEMA_VERSION,
+                    (unsigned)(has ? cfg.revision : 0u), CFG_SCHEMA_VERSION,
                     maint_key_set() ? "true" : "false", id_esc,
                     nonce, caps_json);
 }
@@ -517,9 +518,9 @@ static int h_config_stage(const mj_doc *doc, const mj_value *p, char *resp,
     }
     uint32_t srev = 0;
     config_store_staged(&srev);
-    maint_rpc_eventf("i", "config staged rev=%u", cfg.revision);
+    maint_rpc_eventf("i", "config staged rev=%u", (unsigned)cfg.revision);
     return snprintf(resp, cap, "{\"ok\":1,\"rev\":%u,\"reboot_required\":1}",
-                    cfg.revision);
+                    (unsigned)cfg.revision);
 }
 
 static int h_config_commit(char *resp, size_t cap)
@@ -533,9 +534,10 @@ static int h_config_commit(char *resp, size_t cap)
         return snprintf(resp, cap, "{\"ok\":0,\"e\":\"cfg_%s\"}",
                         fw_config_err_name(ce));
     }
-    maint_rpc_eventf("w", "config committed rev=%u (reboot to apply)", srev);
+    maint_rpc_eventf("w", "config committed rev=%u (reboot to apply)",
+                     (unsigned)srev);
     return snprintf(resp, cap, "{\"ok\":1,\"rev\":%u,\"reboot_required\":1}",
-                    srev);
+                    (unsigned)srev);
 }
 
 static int h_time_set(const mj_doc *doc, const mj_value *p, char *resp,

@@ -120,12 +120,19 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
   const deviceIndex: DeviceIndex = buildDeviceIndex(options.devices);
   const serviceAuth: ServiceAuth = createServiceAuth(options.serviceToken);
 
-  const app = Fastify({
-    logger: options.serverOptions?.logger ?? false,
-    https: options.serverOptions?.https,
-    bodyLimit: 64 * 1024,
-    disableRequestLogging: true,
-  });
+  const logger = options.serverOptions?.logger ?? false;
+  const app: FastifyInstance = options.serverOptions?.https === undefined
+    ? Fastify({
+        logger,
+        bodyLimit: 64 * 1024,
+        disableRequestLogging: true,
+      })
+    : Fastify({
+        logger,
+        https: options.serverOptions.https,
+        bodyLimit: 64 * 1024,
+        disableRequestLogging: true,
+      }) as FastifyInstance;
 
   app.decorate('ota', {
     db,

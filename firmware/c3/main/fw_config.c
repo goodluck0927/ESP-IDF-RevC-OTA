@@ -16,7 +16,7 @@
 #ifdef FW_HOST_BUILD
 /* host build: minimal sha256 not needed for fingerprint tests; provide one */
 #else
-#include "mbedtls/sha256.h"
+#include "psa/crypto.h"
 #endif
 
 void fw_config_default(fw_config_t *cfg)
@@ -503,7 +503,11 @@ fw_cfg_err_t fw_config_validate(const fw_config_t *c, const char *expect_board,
         if (c->ntp.port != 123) {
             return CFG_ERR_NTP_PORT;
         }
-        if (c->ntp.interval_ms < 10000 || c->ntp.interval_ms > 86400000u) {
+        /* lwip silently clamps SNTP sync intervals below CFG_NTP_INTERVAL_
+         * MIN_MS; reject at the staging boundary instead of storing a value
+         * that would not be honored (same policy as the port check above). */
+        if (c->ntp.interval_ms < CFG_NTP_INTERVAL_MIN_MS ||
+            c->ntp.interval_ms > 86400000u) {
             return CFG_ERR_NTP_INTERVAL;
         }
     }
@@ -546,7 +550,14 @@ void fw_config_sha256_hex(const void *data, size_t len, char out_hex[65])
         digest[i] = (uint8_t)(h >> ((i % 4) * 8));
     }
 #else
-    mbedtls_sha256((const unsigned char *)data, len, digest, 0);
+    size_t out_len = 0;
+    if (psa_hash_compute(PSA_ALG_SHA_256, (const uint8_t *)data, len,
+                         digest, sizeof(digest), &out_len) != PSA_SUCCESS) {
+        /* digest is zero-initialized by the caller contract below; on the
+         * impossible PSA failure keep a stable, all-zero hex instead of
+         * undefined output */
+        memset(digest, 0, sizeof(digest));
+    }
 #endif
     static const char hexd[] = "0123456789abcdef";
     for (int i = 0; i < 32; i++) {

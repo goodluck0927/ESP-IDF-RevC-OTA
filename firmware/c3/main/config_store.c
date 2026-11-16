@@ -11,7 +11,7 @@
 #include "crc32.h"
 #include "esp_err.h"
 #include "layout_detect.h"
-#include "log.h"
+#include "esp_log.h"
 #include "nvs.h"
 
 static const char *TAG = "cfg_store";

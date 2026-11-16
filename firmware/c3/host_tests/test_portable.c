@@ -465,6 +465,12 @@ static void test_fw_config(void)
     v.ntp.port = 4533;
     CHECK(fw_config_validate(&v, NULL, NULL) == CFG_ERR_NTP_PORT);
     v = sample_config();
+    v.ntp.interval_ms = 14999; /* below lwip-enforced 15 s SNTP floor */
+    CHECK(fw_config_validate(&v, NULL, NULL) == CFG_ERR_NTP_INTERVAL);
+    v = sample_config();
+    v.ntp.interval_ms = 15000; /* exactly at the floor: accepted */
+    CHECK(fw_config_validate(&v, NULL, NULL) == CFG_OK);
+    v = sample_config();
     strcpy(v.ota.base_url, "http://ota.example.internal");
     CHECK(fw_config_validate(&v, NULL, NULL) == CFG_ERR_OTA_URL);
     v = sample_config();

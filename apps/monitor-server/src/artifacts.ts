@@ -125,6 +125,12 @@ function assertNoSymlinkInDirChain(root: string, relativeDir: string): void {
     try {
       stat = fs.lstatSync(current);
     } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Fresh release: the directory does not exist yet, so nothing in the
+        // chain can be a symlink. moveStagedFile creates it right after this
+        // and re-verifies the created directory.
+        continue;
+      }
       throw new OtaError(500, 'INTERNAL', 'artifact directory disappeared during operation', {});
     }
     if (stat.isSymbolicLink()) {

@@ -17,7 +17,7 @@ import {
   releaseParts,
   sha256Hex,
 } from './helpers.ts';
-import { PARTITION_SLOT_BYTES } from '../src/releases.ts';
+import { PARTITION_SLOT_BYTES, MAX_MANIFEST_BYTES } from '../src/releases.ts';
 
 test('import stores an immutable release and returns 201', async () => {
   const ctx = await buildTestServer();
@@ -123,10 +123,12 @@ test('image whose descriptor version differs from manifest version is rejected 4
     const manifest = buildManifest(image, { release_id: 'c3-app-0.1.1', version: '0.1.1' });
     const res = await importViaHttp(ctx.app, manifest, image, ctx.serviceToken);
     assert.equal(res.statusCode, 422);
-    const body = res.json() as { error: { code: string; details: { expected?: string; actual?: string } } };
+    const body = res.json() as {
+      error: { code: string; details: { app_descriptor_version?: string; manifest_version?: string } };
+    };
     assert.equal(body.error.code, 'IMAGE_INVALID');
-    assert.equal(body.error.details.expected, '0.1.1');
-    assert.equal(body.error.details.actual, '9.9.9');
+    assert.equal(body.error.details.manifest_version, '0.1.1');
+    assert.equal(body.error.details.app_descriptor_version, '9.9.9');
   } finally {
     await ctx.close();
   }
@@ -283,6 +285,49 @@ test('oversized uploads are rejected 413', async () => {
     const res = await importViaHttp(ctx.app, manifest, image, ctx.serviceToken);
     assert.equal(res.statusCode, 413);
     assert.equal((res.json() as { error: { code: string } }).error.code, 'PAYLOAD_TOO_LARGE');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('oversized manifest field is rejected 413 with the manifest limit', async () => {
+  const ctx = await buildTestServer();
+  try {
+    const oversized = JSON.stringify({ pad: 'x'.repeat(MAX_MANIFEST_BYTES + 1024) });
+    const { payload, headers } = buildMultipartBody([{ name: 'manifest', value: oversized }]);
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url: '/internal/v1/ota/releases',
+      headers: { ...serviceHeaders(ctx.serviceToken), ...headers, 'content-length': String(payload.length) },
+      payload,
+    });
+    assert.equal(res.statusCode, 413);
+    const body = res.json() as { error: { code: string; details: { manifest_limit_bytes: number } } };
+    assert.equal(body.error.code, 'PAYLOAD_TOO_LARGE');
+    assert.equal(body.error.details.manifest_limit_bytes, MAX_MANIFEST_BYTES);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('non-text manifest field is rejected 400', async () => {
+  const ctx = await buildTestServer();
+  try {
+    const image = makeImage(4096, { version: '0.1.1' });
+    const manifest = buildManifest(image, { release_id: 'c3-app-0.1.1' });
+    const { payload, headers } = buildMultipartBody([
+      { name: 'manifest', value: JSON.stringify(manifest), contentType: 'application/json' },
+    ]);
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url: '/internal/v1/ota/releases',
+      headers: { ...serviceHeaders(ctx.serviceToken), ...headers, 'content-length': String(payload.length) },
+      payload,
+    });
+    assert.equal(res.statusCode, 400);
+    const body = res.json() as { error: { code: string; message: string } };
+    assert.equal(body.error.code, 'MULTIPART_INVALID');
+    assert.match(body.error.message, /must be text/);
   } finally {
     await ctx.close();
   }

@@ -92,11 +92,11 @@ static bool table_matches(const part_probe_t *probes, size_t n)
     const esp_partition_iterator_t ita =
         esp_partition_find(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY,
                            NULL);
-    for (const esp_partition_iterator_t j = it; j != NULL;
+    for (esp_partition_iterator_t j = it; j != NULL;
          j = esp_partition_next(j)) {
         total_parts++;
     }
-    for (const esp_partition_iterator_t j = ita; j != NULL;
+    for (esp_partition_iterator_t j = ita; j != NULL;
          j = esp_partition_next(j)) {
         total_parts++;
     }

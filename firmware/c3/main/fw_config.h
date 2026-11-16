@@ -41,6 +41,7 @@ extern "C" {
 #define CFG_SSID_MAX         32
 #define CFG_PASS_MAX         64
 #define CFG_NTP_SERVER_MAX   64
+#define CFG_NTP_INTERVAL_MIN_MS 15000u /* lwip SNTP floor; lower gets clamped */
 #define CFG_BASE_URL_MAX     128
 #define CFG_TOKEN_MAX        64
 #define CFG_CA_MAX           1800 /* PEM bytes; fits one RPC frame with room */

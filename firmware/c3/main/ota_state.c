@@ -12,7 +12,7 @@
 
 #include "crc32.h"
 #include "esp_err.h"
-#include "log.h"
+#include "esp_log.h"
 #include "nvs.h"
 
 static const char *TAG = "ota_state";
@@ -53,10 +53,10 @@ esp_err_t ota_state_init(void)
     if (err == ESP_OK && len >= sizeof(buf) &&
         memcmp(buf, "RATT", 4) == 0 &&
         rec_crc(&buf[4], sizeof(ota_attempt_rec_t)) ==
-            (uint32_t)buf[4 + sizeof(ota_attempt_rec_t)] |
-            ((uint32_t)buf[5 + sizeof(ota_attempt_rec_t)] << 8) |
-            ((uint32_t)buf[6 + sizeof(ota_attempt_rec_t)] << 16) |
-            ((uint32_t)buf[7 + sizeof(ota_attempt_rec_t)] << 24)) {
+            ((uint32_t)buf[4 + sizeof(ota_attempt_rec_t)] |
+             ((uint32_t)buf[5 + sizeof(ota_attempt_rec_t)] << 8) |
+             ((uint32_t)buf[6 + sizeof(ota_attempt_rec_t)] << 16) |
+             ((uint32_t)buf[7 + sizeof(ota_attempt_rec_t)] << 24))) {
         memcpy(&s_attempt, &buf[4], sizeof(s_attempt));
         ESP_LOGI(TAG, "attempt resume: %s stage=%d rel=%s", s_attempt.attempt_id,
                  s_attempt.stage, s_attempt.release_id);

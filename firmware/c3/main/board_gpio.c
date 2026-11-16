@@ -7,7 +7,7 @@
 #include "board_gpio.h"
 
 #include "driver/gpio.h"
-#include "log.h"
+#include "esp_log.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "board_gpio";

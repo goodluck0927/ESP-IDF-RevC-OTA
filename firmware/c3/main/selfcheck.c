@@ -11,7 +11,7 @@
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
-#include "log.h"
+#include "esp_log.h"
 #include "maint_rpc.h"
 #include "nvs.h"
 #include "ota_worker.h"
@@ -92,7 +92,7 @@ static bool check_slots(void)
 
 static bool check_partitions_fit(void)
 {
-    const esp_partition_t *it = esp_partition_find(
+    esp_partition_iterator_t it = esp_partition_find(
         ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, NULL);
     if (it == NULL) {
         return false;
@@ -108,14 +108,15 @@ static bool check_partitions_fit(void)
     }
     bool ok = true;
     for (; it != NULL; it = esp_partition_next(it)) {
-        if ((uint64_t)it->address + it->size > flash_size) {
-            ESP_LOGE(TAG, "partition %s beyond flash (%u+%u > %u)", it->label,
-                     (unsigned)it->address, (unsigned)it->size,
+        const esp_partition_t *p = esp_partition_get(it);
+        if ((uint64_t)p->address + p->size > flash_size) {
+            ESP_LOGE(TAG, "partition %s beyond flash (%u+%u > %u)", p->label,
+                     (unsigned)p->address, (unsigned)p->size,
                      (unsigned)flash_size);
             ok = false;
         }
     }
-    esp_partition_iterator_release(it);
+    esp_partition_iterator_release(it); /* NULL after loop: allowed no-op */
     return ok;
 }
 

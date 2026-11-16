@@ -14,7 +14,7 @@
 #include "esp_netif.h"
 #include "esp_sntp.h"
 #include "esp_wifi.h"
-#include "log.h"
+#include "esp_log.h"
 #include "nvs_flash.h"
 
 static const char *TAG = "net_link";
@@ -101,12 +101,23 @@ esp_err_t net_link_start(const fw_config_t *cfg)
     esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG(cfg->ntp.server);
     sc.sync_cb = &on_time_sync;
     sc.start = false; /* started from on_got_ip once we have an address */
-    sc.interval_ms = (uint32_t)cfg->ntp.interval_ms;
     err = esp_netif_sntp_init(&sc);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "sntp init failed %d (wifi-only, time untrusted)", err);
         return ESP_OK; /* wifi still useful for OTA without trusted time */
     }
+    /* v6.1: esp_sntp_config_t lost its interval_ms member; the lwip-level
+     * setter applies before the deferred esp_netif_sntp_start() above.
+     * Staged configs are validated against CFG_NTP_INTERVAL_MIN_MS, but a
+     * config committed by older firmware may carry a smaller value; lwip
+     * would clamp it silently, so enforce and log it explicitly here. */
+    uint32_t ntp_interval = cfg->ntp.interval_ms;
+    if (ntp_interval < CFG_NTP_INTERVAL_MIN_MS) {
+        ESP_LOGW(TAG, "ntp interval_ms=%u below minimum, enforcing %u",
+                 (unsigned)ntp_interval, (unsigned)CFG_NTP_INTERVAL_MIN_MS);
+        ntp_interval = CFG_NTP_INTERVAL_MIN_MS;
+    }
+    esp_sntp_set_sync_interval(ntp_interval);
     s_sntp_ready = true;
     return ESP_OK;
 }

@@ -10,8 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createOtaServer } from '../src/app.ts';
+import type { CreateOtaServerOptions } from '../src/app.ts';
 import type { OtaServerDevice } from '../src/auth.ts';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 
 export const SERVICE_TOKEN = 'test-service-token-0123456789abcdef';
 
@@ -54,13 +55,14 @@ export function makeTempDir(prefix: string): string {
 export async function buildTestServer(overrides?: {
   devices?: OtaServerDevice[];
   serviceToken?: string;
+  serverOptions?: CreateOtaServerOptions['serverOptions'];
 }): Promise<TestContext> {
   const root = makeTempDir('revc-ota-test-');
   const dbPath = path.join(root, 'ota.sqlite3');
   const artifactDir = path.join(root, 'artifacts');
   const serviceToken = overrides?.serviceToken ?? SERVICE_TOKEN;
   const devices = overrides?.devices ?? DEVICES;
-  const app = await createOtaServer({ dbPath, artifactDir, serviceToken, devices });
+  const app = await createOtaServer({ dbPath, artifactDir, serviceToken, devices, serverOptions: overrides?.serverOptions });
   return {
     app,
     dbPath,
@@ -187,7 +189,8 @@ export function buildMultipartBody(parts: MultipartPart[], boundary = '----revco
         ),
       );
     } else {
-      chunks.push(Buffer.from(`Content-Disposition: form-data; name="${part.name}"\r\n\r\n`));
+      const contentTypeLine = part.contentType !== undefined ? `Content-Type: ${part.contentType}\r\n` : '';
+      chunks.push(Buffer.from(`Content-Disposition: form-data; name="${part.name}"\r\n${contentTypeLine}\r\n`));
     }
     chunks.push(typeof part.value === 'string' ? Buffer.from(part.value, 'utf8') : part.value);
     chunks.push(Buffer.from('\r\n'));
@@ -215,7 +218,7 @@ export function importRelease(
   manifest: Record<string, unknown>,
   image: Buffer,
   token: string,
-): Promise<{ statusCode: number; body: unknown }> {
+): Promise<LightMyRequestResponse> {
   const { payload, headers } = buildMultipartBody(releaseParts(manifest, image));
   return app.inject({
     method: 'POST',
@@ -230,7 +233,7 @@ export function activateReleaseRequest(
   releaseId: string,
   body: Record<string, unknown>,
   token: string,
-): Promise<{ statusCode: number; body: unknown }> {
+): Promise<LightMyRequestResponse> {
   return app.inject({
     method: 'POST',
     url: `/internal/v1/ota/releases/${releaseId}/activate`,
