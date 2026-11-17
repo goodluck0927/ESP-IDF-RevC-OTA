@@ -1,0 +1,26 @@
+{
+  "project_path": "F:\\ESP-IDF-RevC-OTA",
+  "project_name": "ESP-IDF-RevC-OTA",
+  "agent": "codex",
+  "summary": "ESP32-C3 完成 O02/O03 实机闭环，O04 完成本地自动回滚但补报受热点阻断",
+  "requirements": "M0-CONTINUE-20261116-v2 + contract-alignment-v2；用户授权检测到 ESP32-C3 后自动执行 O01-O08 实机验收；M0 全部通过前不得进入 M1；COM4 禁止操作",
+  "updates": [
+    "修复设备 manifest 标准成功信封解析缺陷，主机固件回归 267 checks / 0 failed",
+    "设备经 USB RPC、yuga Wi-Fi、HTTPS 与 VM monitor-server 完成 O02 配网/API/证书验证闭环",
+    "O03 实测 0.1.0 下载 0.1.2、写备用槽、重启、本地 confirmed，VM DB 收到 applied",
+    "O04 发布专用自检失败 0.1.3，设备自动回滚 0.1.2、保留配置并 blocklist 坏 release；已发布正常 0.1.4 修复服务器活动指针"
+  ],
+  "validation": [
+    "O02 PASS：USB HMAC/RPC、Wi-Fi、HTTPS、SNTP、manifest/download/report API 实测通过",
+    "O03 PASS：VM SQLite 收到 downloading/pending_verify/applied，设备运行 0.1.2 且 confirmed",
+    "O04 部分：设备事件显示 rollback to 0.1.2、blk=1、reports=2；rolled_back 尚未到达 VM DB",
+    "证据：.orca-worker-specs/20261116-m0-review/evidence/HW/report.md 与 53-122 号证据"
+  ],
+  "remaining": [
+    "外部热点 yuga 当前对设备持续 no AP/association/auth/handshake 超时，需热点或板卡断电重启",
+    "网络恢复后确认设备升级 0.1.4 并补报 rolled_back",
+    "继续 O05-O08；最终收口前还原 USB 第二控制台诊断配置并重建正式固件；M0 仍未整体验收"
+  ],
+  "status": "受阻",
+  "event_id": "hw-20261117-o02-o04-91d64f"
+}

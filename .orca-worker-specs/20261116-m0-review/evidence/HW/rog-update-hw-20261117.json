@@ -1,0 +1,26 @@
+﻿{
+    "summary":  "ESP32-C3 实机接入完成 O01 核心验收，并修复两个仅实机暴露的启动缺陷",
+    "updates":  [
+                    "COM3 识别 ESP32-C3 v0.4 / 4MB，完成 bootloader、分区表、ota_data、ota_0 首次写入与校验",
+                    "USB 第二控制台定位到 layout_detect 分区迭代器双重释放，移除无效 release 后消除重启循环",
+                    "修正 selfcheck 读取 ESP image chip_id 的字节偏移，M0 66/66 与固件 host 262/0 复验通过",
+                    "USB framed RPC hello、维护密钥 provisioning、HMAC auth、status/config/ota 状态读取与重启持久化全部实测成功"
+                ],
+    "validation":  [
+                       "目标构建 exit 0；esptool 写入并校验 exit 0",
+                       "tests/m0 66/66 exit 0；固件主机套件 262 checks / 0 failed exit 0",
+                       "O01 USB 身份/版本/分区/NVS/安全 GPIO 软件配置项 PASS；GPIO 物理电压未外部测量",
+                       "证据：.orca-worker-specs/20261116-m0-review/evidence/HW/report.md"
+                   ],
+    "project_name":  "ESP-IDF-RevC-OTA",
+    "agent":  "codex",
+    "requirements":  "M0-CONTINUE-20261116-v2 + contract-alignment-v2；用户授权检测到 ESP32-C3 连接后执行 O01-O08 实机验收；M0 全部通过前不得进入 M1",
+    "event_id":  "hw-20261117-o01-8f2c7a",
+    "remaining":  [
+                      "等待可测试 Wi-Fi/AP、服务器地址与凭据以继续 O02-O05/O07",
+                      "最终收口前还原 USB 第二控制台诊断配置并重建重刷正式固件",
+                      "O08 备份/恢复与 ROM 串口恢复尚未执行；M0 仍不能验收通过"
+                  ],
+    "status":  "受阻",
+    "project_path":  "F:\\ESP-IDF-RevC-OTA"
+}

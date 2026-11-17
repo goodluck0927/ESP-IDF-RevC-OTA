@@ -1,0 +1,123 @@
+=== T5 step1b: monitor-server test AFTER fresh build (dist-smoke re-check) ===
+command: npm test -w @revc/monitor-server
+cwd: F:\ESP-IDF-RevC-OTA
+utc_start: 2026-11-16T13:53:36Z
+--- output ---
+
+> @revc/monitor-server@0.1.0 test
+> node --import tsx --test "test/*.test.ts"
+
+✔ activation with expected null on empty target activates the release (405.9513ms)
+✔ replaying the identical activation returns the original result (200) (46.8169ms)
+✔ same activation_id with different content is a 409 conflict (43.2402ms)
+✔ expected null fails with 409 once a version is active (CAS) (36.8193ms)
+✔ expected mismatch with the active version fails with 409 (CAS) (37.7037ms)
+✔ matching expected_active_version advances the pointer (35.8831ms)
+✔ activating the already-active release reports already_active without moving activated_at_ms (34.7532ms)
+✔ activation target mismatch with the release is a 422 (34.9694ms)
+✔ activating an unknown release is a 404 (18.5632ms)
+✔ lost activation responses recover via the activation_id query (37.9968ms)
+✔ active query returns the pointer or 404, rejects profile_bundle explicitly (33.5477ms)
+✔ healthz responds ok without auth (371.9766ms)
+✔ closing the server releases the sqlite database (17.5427ms)
+✔ createOtaServer rejects placeholder secrets and duplicate devices (1.161ms)
+✔ service endpoints reject missing, invalid, and device tokens (28.3738ms)
+✔ device endpoints reject missing, invalid, and service tokens (23.9757ms)
+✔ unknown routes return the structured error envelope (20.9629ms)
+✔ error envelope includes request_id and details for validation failures (35.9862ms)
+✔ parseProductionConfig accepts a well-formed config and rejects unknown keys (6.8377ms)
+✔ missing required keys and bad types are rejected (4.7645ms)
+✔ relative paths are rejected (3.776ms)
+✔ http public_url is rejected (12.732ms)
+✔ placeholder service tokens are rejected (12.2065ms)
+✔ short device tokens are rejected (13.001ms)
+✔ device registry must not duplicate device_id, tokens, or reuse the service token (11.3348ms)
+✔ direct TLS mode loads a valid cert/key pair (test-only fixture) (13.1611ms)
+✔ an invalid TLS pair is rejected with a helpful error (10.4116ms)
+✔ loopback reverse proxy mode requires the explicit flag and a loopback host (16.2764ms)
+✔ cert without key (or vice versa) is rejected (9.8993ms)
+✔ SRV-01: import rejects a release_id with a dot-dot segment 422 and leaves no residue (383.8275ms)
+✔ SRV-02: import rejects chip esp32c6 422 and leaves no residue (30.7014ms)
+✔ SRV-03: import rejects board_id revc_gw.1 422 (26.12ms)
+✔ SRV-04: import rejects an unknown partition layout 422 (capacity gate fail-closed) with no residue (32.2895ms)
+✔ SRV-06: import rejects config_schema_max beyond the shared range 422 (26.2701ms)
+✔ import accepts an artifact at the exact legacy slot boundary and serves identical bytes (51.9962ms)
+✔ import accepts an artifact at the exact revc slot boundary and serves identical bytes (45.1359ms)
+✔ SRV manifest: uppercase sha256 and non-canonical url are rejected 422 (25.0021ms)
+✔ SRV manifest: semver components beyond the shared numeric range are rejected 422 (22.7719ms)
+✔ SRV-08: firmware-shaped attempt ids (boot_id-seq) store, replay idempotently, and never overwrite terminal (34.0115ms)
+✔ SRV-07: reports tolerate unknown optional fields (rssi_dbm is ignored) (28.0821ms)
+✔ SRV-09/10: reports enforce the shared slot, boot_id, and code rules over HTTP (29.0199ms)
+✔ SRV-13/14: activation enforces the shared activation_id and expected_active_version rules (36.1625ms)
+✔ manifest returns 204 when no release is active (377.4446ms)
+✔ manifest returns 204 when the device is already current (50.7747ms)
+✔ manifest returns the newer release manifest when an update exists (32.8968ms)
+✔ device tokens are bound to their registered target (403 cross-target) (19.8128ms)
+✔ a device may not query another device_id (403) (19.8391ms)
+✔ profile_bundle polling is explicitly rejected 422 (19.3149ms)
+✔ config_schema outside the release range is rejected 422 before download (28.9533ms)
+✔ bootstrap_version below the release minimum is rejected 422 before download (28.3447ms)
+✔ device downloads the artifact with integrity headers (31.0397ms)
+✔ device cannot download files of another target or unknown names (28.3518ms)
+✔ reports append idempotently and late progress never overwrites terminal (35.0971ms)
+✔ report from another device or unknown release is rejected (28.7134ms)
+✔ failed reports follow the shared contract: code is optional and stored as null (v2 alignment) (30.977ms)
+dist-smoke: checking declaration consumer
+dts-consumer-check: checking consumer against dist\app.d.ts
+dts-consumer-check: consumer type-checks against the built declarations
+dist-smoke: booting dist/app.js (health + multipart import)
+dist-smoke-worker: OK (healthz 200 + multipart import 201 against dist/app.js)
+✔ built dist boots over plain Node and serves health + multipart import (3204.9792ms)
+✔ https branch serves the health probe over TLS with the fixture certificate (370.3974ms)
+✔ https branch imports a release over TLS (46.7313ms)
+✔ import stores an immutable release and returns 201 (392.4104ms)
+✔ re-importing identical content is idempotent (200, stored=false) (42.0409ms)
+✔ same release_id with different content is a 409 conflict (37.5678ms)
+✔ another release already owning the target+type+version tuple is a 409 (34.4604ms)
+✔ sha256 mismatch between manifest and bytes is rejected 422 (22.4411ms)
+✔ size mismatch between manifest and bytes is rejected 422 (22.2572ms)
+✔ image whose descriptor version differs from manifest version is rejected 422 (24.5109ms)
+✔ image built for a different chip than the manifest is rejected 422 (23.1672ms)
+✔ artifact larger than the partition slot capacity is rejected 422 (29.9501ms)
+✔ failed import leaves no release row and no artifact (24.3194ms)
+✔ profile_bundle manifests are explicitly rejected 422 (21.1562ms)
+✔ manifest with an unknown field is rejected 422 (24.6693ms)
+✔ manifest files url must be the canonical same-origin url (21.6945ms)
+✔ non-multipart and incomplete multipart bodies are rejected 400 (18.5949ms)
+✔ unexpected multipart fields are rejected 400 (22.0584ms)
+✔ upload failure after the file part streamed leaves no staged temp file (23.1721ms)
+✔ invalid manifest after upload streams leaves no staged temp file (21.1475ms)
+✔ release_id conflict drops the staged temp and keeps the stored release (31.91ms)
+✔ oversized uploads are rejected 413 (28.2134ms)
+✔ oversized manifest field is rejected 413 with the manifest limit (20.0744ms)
+✔ non-text manifest field is rejected 400 (20.1573ms)
+✔ artifact storage keeps releases immutable: directory listing stays exact (27.6335ms)
+✔ conflicting re-import of a release whose stored artifact was lost plants no foreign bytes (40.6289ms)
+✔ client TCP disconnect mid-upload leaves no staging leak, no release, and the server keeps serving (168.3528ms)
+✔ a failed staging fsync cleans the .part file and preserves the original error (5.6587ms)
+✔ an fsync failure during upload answers 500 and leaves no staging file, directory, or row (23.5382ms)
+✔ download rejects a release directory that is a junction pointing outside storage (35.4153ms)
+✔ download rejects a release directory junction pointing at a sibling release inside storage (42.4418ms)
+﹣ download rejects a release directory that is a directory symlink pointing outside storage (0.3119ms) # directory symlink creation requires elevated privileges (EPERM); junction coverage still runs
+✔ S-A: manifest config_schema beyond the release range is rejected 422 CONFIG_SCHEMA_INCOMPATIBLE (frozen fail-closed) (390.6759ms)
+✔ S-B1: manifest bootstrap_version=notasemver answers 400 BAD_REQUEST (R5-§7B name correction: bootstrap_version, not since_version) (36.4111ms)
+✔ S-B2: manifest ignores unknown query parameters (since_version) and serves the active manifest (current frozen surface) (32.5333ms)
+✔ S-C: concurrent duplicate reports store once, answer identical received_at_ms, and the duplicate honestly echoes terminal_status applied (frozen idempotency) (33.6363ms)
+✔ S-D: activation lookup returns the activation response field-by-field (idempotent-replay view consistency) (28.6694ms)
+✔ development mode starts on loopback and answers the health probe (356.7976ms)
+✔ synthetic tokens are random, prefixed, and never empty (0.624ms)
+﹣ symlink guard rejects a planted release directory (direct moveStagedFile) (0.9888ms) # symlink creation unavailable on this Windows host (code EPERM: EPERM: operation not permitted, symlink 'C:\Users\15637\AppData\Local\Temp\revc-symlink-probe-9CPElD\target' -> 'C:\Users\15637\AppData\Local\Temp\revc-symlink-probe-9CPElD\link'); requires SeCreateSymbolicLinkPrivilege (admin or Developer Mode)
+﹣ symlink guard rejects a planted release directory over HTTP (0.1695ms) # symlink creation unavailable on this Windows host (code EPERM: EPERM: operation not permitted, symlink 'C:\Users\15637\AppData\Local\Temp\revc-symlink-probe-9CPElD\target' -> 'C:\Users\15637\AppData\Local\Temp\revc-symlink-probe-9CPElD\link'); requires SeCreateSymbolicLinkPrivilege (admin or Developer Mode)
+✔ junction guard rejects a planted release directory (direct moveStagedFile) (8.7783ms)
+✔ junction guard rejects a planted release directory over HTTP (389.0307ms)
+ℹ tests 98
+ℹ suites 0
+ℹ pass 95
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 3
+ℹ todo 0
+ℹ duration_ms 3476.8929
+--- end output ---
+exit_code: 0
+utc_end: 2026-11-16T13:53:41Z

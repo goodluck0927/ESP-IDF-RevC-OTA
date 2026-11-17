@@ -1,0 +1,42 @@
+[
+    {
+        "label":  "T1",
+        "receipt":  {
+                        "ok":  true,
+                        "result":  {
+                                       "taskId":  "task_a66ab28349cd",
+                                       "status":  "ready"
+                                   }
+                    }
+    },
+    {
+        "label":  "T2",
+        "receipt":  {
+                        "ok":  true,
+                        "result":  {
+                                       "taskId":  "task_ccda1f08032c",
+                                       "status":  "ready"
+                                   }
+                    }
+    },
+    {
+        "label":  "T3",
+        "receipt":  {
+                        "ok":  true,
+                        "result":  {
+                                       "taskId":  "task_76eeb980cc53",
+                                       "status":  "ready"
+                                   }
+                    }
+    },
+    {
+        "label":  "T4",
+        "receipt":  {
+                        "ok":  true,
+                        "result":  {
+                                       "taskId":  "task_8a2a41cf9fca",
+                                       "status":  "ready"
+                                   }
+                    }
+    }
+]

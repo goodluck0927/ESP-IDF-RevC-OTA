@@ -1,0 +1,35 @@
+{
+    "task":  "T1",
+    "dispatch":  "ctx_b05626bac5ca",
+    "requirement_version":  "M0-CONTINUE-20261116-v1",
+    "head":  "3ef0c56223c42d8610aedb223d9920cb5ca395ad",
+    "checked_at_utc":  "2026-11-16T06:02:23.7226423Z",
+    "command":  "node --import tsx --test --test-name-pattern \u0027fsync|junction|TCP disconnect|foreign bytes\u0027 apps/monitor-server/test/releases.test.ts apps/monitor-server/test/symlink-guard.test.ts",
+    "exit_code":  0,
+    "tests":  8,
+    "passed":  8,
+    "failed":  0,
+    "skipped":  0,
+    "files":  [
+                  {
+                      "path":  "apps/monitor-server/src/artifacts.ts",
+                      "sha256":  "183def5d751ad6dfb5bef40c999fb0412363b5ebc0557aecddd6396707ca97e3"
+                  },
+                  {
+                      "path":  "apps/monitor-server/src/releases.ts",
+                      "sha256":  "5f421105f7e81219ed904cd0f7062d2f1f6d119c2f9f2104248215a422514102"
+                  },
+                  {
+                      "path":  "apps/monitor-server/src/app.ts",
+                      "sha256":  "f3d11ab969bfb88a810aceb831d14fcf93c2e9715ab0843fad2811b42b32fc51"
+                  },
+                  {
+                      "path":  "apps/monitor-server/test/releases.test.ts",
+                      "sha256":  "245986246bce884052c1bfcab6a092f45df15b1c09f2cdbd4b2e7e27c783738b"
+                  },
+                  {
+                      "path":  "apps/monitor-server/test/symlink-guard.test.ts",
+                      "sha256":  "9ddc6e74752ee44276ed9290227327252e3fd4386b082316391a7894eac1fa4f"
+                  }
+              ]
+}

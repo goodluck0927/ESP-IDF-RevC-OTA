@@ -1,0 +1,34 @@
+{
+  "project_path": "F:\\ESP-IDF-RevC-OTA",
+  "project_name": "ESP-IDF-RevC-OTA",
+  "agent": "Codex",
+  "summary": "落实全员无空闲调度：复核已开Orca worker进度，生成并标记项目任务清单，完成T1-R4只读集成预检，新增T1-R5生产契约静态审计与MiMo发布阻断审计，继续推进T2/T3/T4返修；项目整体仍为进行中。",
+  "requirements": [
+    "遵循Obsidian《Orca多智能体同步协作提示词》和M0-CONTINUE-20261116-v2：shared contracts为唯一语义源，禁止真实硬件操作、提交、推送、reset、clean、stash、安装依赖和权限绕过。",
+    "所有可用外部Agent必须有明确任务；Codex保持协调与最终T5验收，不抢写业务实现。",
+    "T2完成固件契约修复、宿主回归、向量、两分区与ESP-IDF构建，并证明扩容后的RAM/NVS容量和新旧记录兼容。",
+    "T3完成OTA CLI帮助无副作用、dry-run、严格URL/回环/HTTP错误语义与临时服务验证。",
+    "T4完成修复后契约证据与tests/m0回归；最终集成必须等待T2/T3/T4明确完成版本。",
+    "任务清单必须区分模块已完成与项目未完成，不得把旧T1模块验收当作最终集成。"
+  ],
+  "updates": [
+    "新增.task-status-20261116.md任务清单：T1-R3和T1-R4标记已完成；T1-R5、T2-R1+R2、T3-R1、T4-R1、MIMO标记进行中；T5等待依赖。",
+    "T1-R4 task_6410ad48aeb8/ctx_28261a0514f8 worker_done succeeded，evidence/T1/integration-preflight.md确认T1-R3漂移可归因且验收命令复现，但不评估最终集成。",
+    "加派T1-R5 task_d062ed08e648/ctx_d6b5108fac1b：Claude只读审计生产路由契约接线、错误映射、报告幂等与终态保护。",
+    "启动MiMo task_b8041b5fb57b/ctx_c8c350647f58只读发布阻断审计；其尝试写Temp脚本被拒绝并纠正为无文件副作用读取，随后已重开继续执行。",
+    "T2按裁决继续：manifest/attempt合法长度扩容与NVS新旧双读兼容；OTA报告缓冲不得定为1024，必须计算含转义最坏JSON并证明容量。",
+    "T3多次localhost探测/进程清理与范围内CLI/API编辑均逐条单次批准，未修改审批策略；T4已指导普通权限重试并继续tests/m0证据修复。"
+  ],
+  "validation": [
+    "通过orchestration worker-list实际核对run_12066fc7cb3b的worker状态与身份。",
+    "T1-R4 worker_done回执确认只读预检完成；其报告记录T1验收命令8/8复现与四步命令93/90/0/3。",
+    "任务清单文件已生成并明确项目不能标记完成；本轮未运行新的全套集成测试。"
+  ],
+  "remaining": [
+    "等待T1-R5、T2-R1+R2、T3-R1、T4-R1、MIMO全部worker_done并逐项复核证据。",
+    "T5最终集成验收未开始。",
+    "真实C3硬件、真实磁盘EIO、POSIX symlink分支仍未验证。"
+  ],
+  "status": "进行中",
+  "event_id": "evt_20261116_esp-idf-revc-ota_all-agents-01"
+}

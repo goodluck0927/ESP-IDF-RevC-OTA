@@ -1,0 +1,12 @@
+{
+    "project_path":  "F:\\ESP-IDF-RevC-OTA",
+    "project_name":  "ESP-IDF-RevC-OTA",
+    "agent":  "Codex",
+    "summary":  "T5最终集成验收settled：同快照软件层与固件主机侧全绿，MIMO软件/证据/依赖阻断消解；M0整体仍因O01-O08真机证据缺失受阻，M1不得开始。",
+    "requirements":  "T5须在T1、T2-R2、T3、T4-R2、MIMO settled后执行：记录HEAD与快照；npm ci解除锁文件复现性缺口；复跑contracts、monitor-server、ota-cli、tests/m0、固件探针、host suite、分区表和ESP-IDF目标构建；执行CLI动态门与e2e；核对证据可跟踪、README/docs、凭据与diff卫生；输出final-review.md并如实保留真机缺失限制。全程不得真实硬件操作、不得提交推送/reset/clean/stash。",
+    "updates":  "1. T5在HEAD 3ef0c56223c42d8610aedb223d9920cb5ca395ad完成M1-M7复验，产出evidence/final-review.md与T5/00-19共20份可跟踪txt证据。\n2. npm ci exit0；contracts 89/89且src零diff；monitor-server build后98=95/0/3且test:dist通过；ota-cli 54/54；ota:demo九步回环通过。\n3. 固件探针EXEC-0绿；tests/m0 66/66；host suite 262/0且向量exit0；双分区表0/0；ESP-IDF v6.1构建exit0且0xf5520≤0x1f0000。\n4. MIMO B1/B2/M1/M2/L1/L3消解，README与m0验收文档刷新；O01-O08真机证据仍全部缺失，M0整体不通过、M1不得开始。\n5. 协调台账更新为T1-T5 settled、项目受阻于真机证据。",
+    "validation":  "T5 worker_done outcome=succeeded。final-review记录命令、退出码、计数、证据路径与同快照约束；T5证据00-19存在且git check-ignore确认无忽略。build前根npm test的1项失败为陈旧dist顺序问题，build后monitor-server复跑98=95/0/3且test:dist exit0，final-review如实记录非放水。",
+    "remaining":  "等待真实ESP32-C3硬件执行O01-O08并补充实物证据；真实磁盘EIO、POSIX symlink、跨平台与真实CA HTTPS仍为未验证限制。未提交/未推送；M0整体保持受阻，M1不得开始。",
+    "status":  "受阻",
+    "event_id":  "evt_20261116_esp-idf-revc-ota_t5-software-green-hardware-blocked"
+}

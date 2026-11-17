@@ -1,0 +1,15 @@
+{
+  "fsync": {
+    "originalErrorPreserved": true,
+    "stagedFileRemains": false
+  },
+  "outside": {
+    "accepted": false,
+    "code": "FILE_NOT_ALLOWED",
+    "statusCode": 400
+  },
+  "sibling": {
+    "accepted": true,
+    "readForeignBytes": true
+  }
+}

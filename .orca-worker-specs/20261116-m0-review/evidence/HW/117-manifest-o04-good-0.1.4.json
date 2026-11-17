@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "release_id": "rel-hw-o04-20261117-002",
+  "artifact_type": "application",
+  "version": "0.1.4",
+  "chip": "esp32c3",
+  "board_id": "revc-v1",
+  "partition_layout": "legacy-c3-4m-v1",
+  "config_schema_min": 1,
+  "config_schema_max": 1,
+  "min_bootstrap_version": "0.0.0",
+  "files": [
+    {
+      "path": "app.bin",
+      "size": 1034752,
+      "sha256": "b7c57ce3f92ade9ecc14cdbc7cf8d4377a570b48c6223bf04ffdd4e5ba6d2e37",
+      "url": "/device/v1/ota/files/rel-hw-o04-20261117-002/app.bin"
+    }
+  ]
+}

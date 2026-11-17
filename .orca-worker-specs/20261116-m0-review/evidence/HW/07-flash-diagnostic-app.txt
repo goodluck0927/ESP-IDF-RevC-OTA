@@ -1,0 +1,66 @@
+﻿DIAGNOSTIC_APP_SHA256=41A2B8FB2B942EB9FB3330B3BE92375B9116895FCAAC6329F04A4D19FF5C4A68
+APP_SIZE_BYTES=1007920
+WARNING: Deprecated: Choice 'default_reset' for option '--before' is deprecated. Use 'default-reset' instead.
+WARNING: Deprecated: Choice 'hard_reset' for option '--after' is deprecated. Use 'hard-reset' instead.
+esptool v5.6.0
+Serial port COM3:
+Connecting...
+Connected to ESP32-C3 on COM3:
+Chip type:          ESP32-C3 (QFN32) (revision v0.4)
+Features:           Wi-Fi, BT 5 (LE), Single Core, 160MHz, Embedded Flash 4MB (XMC)
+Crystal frequency:  40MHz
+USB mode:           USB-Serial/JTAG
+MAC:                ac:a7:04:be:cf:60
+
+Uploading stub flasher...
+Running stub flasher...
+Stub flasher running.
+Changing baud rate to 460800...
+Changed.
+
+Configuring flash size...
+Flash will be erased from 0x00020000 to 0x00116fff...
+Compressed 1007920 bytes to 602913...
+Writing at 0x0002c192 >                                2.7% 16.00kB/588.78kB [0s] 
+Writing at 0x00037211 =>                               5.4% 32.00kB/588.78kB [0s] 
+Writing at 0x0003dcd7 ==                               8.2% 48.00kB/588.78kB [0s] 
+Writing at 0x00047621 ===                             10.9% 64.00kB/588.78kB [0s] 
+Writing at 0x0004db60 ====                            13.6% 80.00kB/588.78kB [1s] 
+Writing at 0x000547d1 ====>                           16.3% 96.00kB/588.78kB [1s] 
+Writing at 0x0005ba50 =====>                          19.0% 112.00kB/588.78kB [1s] 
+Writing at 0x000626f4 ======>                         21.7% 128.00kB/588.78kB [1s] 
+Writing at 0x00068f0e =======                         24.5% 144.00kB/588.78kB [1s] 
+Writing at 0x000705d7 ========                        27.2% 160.00kB/588.78kB [1s] 
+Writing at 0x00077322 ========>                       29.9% 176.00kB/588.78kB [1s] 
+Writing at 0x0007e308 =========>                      32.6% 192.00kB/588.78kB [2s] 
+Writing at 0x0008502c ==========>                     35.3% 208.00kB/588.78kB [2s] 
+Writing at 0x0008ba42 ===========                     38.0% 224.00kB/588.78kB [2s] 
+Writing at 0x00091953 ============                    40.8% 240.00kB/588.78kB [2s] 
+Writing at 0x0009743e =============                   43.5% 256.00kB/588.78kB [2s] 
+Writing at 0x0009d397 =============>                  46.2% 272.00kB/588.78kB [2s] 
+Writing at 0x000a335c ==============>                 48.9% 288.00kB/588.78kB [2s] 
+Writing at 0x000a8dcc ===============                 51.6% 304.00kB/588.78kB [2s] 
+Writing at 0x000ae613 ================                54.3% 320.00kB/588.78kB [2s] 
+Writing at 0x000b4679 =================               57.1% 336.00kB/588.78kB [2s] 
+Writing at 0x000bac4d =================>              59.8% 352.00kB/588.78kB [2s] 
+Writing at 0x000c0cf9 ==================>             62.5% 368.00kB/588.78kB [2s] 
+Writing at 0x000c6bb4 ===================>            65.2% 384.00kB/588.78kB [2s] 
+Writing at 0x000ccb5a ====================            67.9% 400.00kB/588.78kB [2s] 
+Writing at 0x000d26e9 =====================           70.7% 416.00kB/588.78kB [2s] 
+Writing at 0x000d899a ======================          73.4% 432.00kB/588.78kB [2s] 
+Writing at 0x000dec53 ======================>         76.1% 448.00kB/588.78kB [2s] 
+Writing at 0x000e5443 =======================>        78.8% 464.00kB/588.78kB [2s] 
+Writing at 0x000eb4de ========================        81.5% 480.00kB/588.78kB [3s] 
+Writing at 0x000f189f =========================       84.2% 496.00kB/588.78kB [3s] 
+Writing at 0x000f8bf3 ==========================      87.0% 512.00kB/588.78kB [3s] 
+Writing at 0x000fee40 ==========================>     89.7% 528.00kB/588.78kB [3s] 
+Writing at 0x001045ef ===========================>    92.4% 544.00kB/588.78kB [3s] 
+Writing at 0x0010a598 ============================>   95.1% 560.00kB/588.78kB [3s] 
+Writing at 0x00111006 =============================   97.8% 576.00kB/588.78kB [3s] 
+Writing at 0x00116130 ============================== 100.0% 588.78kB/588.78kB [3s] 
+Wrote 1007920 bytes (602913 compressed) at 0x00020000 in 3.4 seconds (2342.0 kbit/s).
+Verifying written data...
+Hash of data verified.
+
+Hard resetting via RTS pin...
+ESPTOOL_EXIT=0

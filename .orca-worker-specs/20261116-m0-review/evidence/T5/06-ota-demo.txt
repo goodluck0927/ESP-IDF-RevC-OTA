@@ -1,0 +1,172 @@
+=== T5 step1: root npm run ota:demo (9-step e2e) ===
+command: npm run ota:demo
+cwd: F:\ESP-IDF-RevC-OTA
+utc_start: 2026-11-16T13:53:54Z
+--- output ---
+
+> revc-ota@0.1.0 ota:demo
+> npm run demo:e2e -w @revc/ota-cli
+
+
+> @revc/ota-cli@0.1.0 demo:e2e
+> node --import tsx scripts/e2e-demo.ts
+
+# e2e demo: synthetic images only, loopback server on http://127.0.0.1:64632
+
+$ revc-ota pack --image C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\app.bin --release-id rel-e2e-1 --version 1.0.0 --chip esp32c3 --board-id revc-v1 --partition-layout legacy-c3-4m-v1 --out C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\rel-e2e-1.json
+# exit code: 0
+# written to C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\rel-e2e-1.json
+{
+  "schema_version": 1,
+  "release_id": "rel-e2e-1",
+  "artifact_type": "application",
+  "version": "1.0.0",
+  "chip": "esp32c3",
+  "board_id": "revc-v1",
+  "partition_layout": "legacy-c3-4m-v1",
+  "config_schema_min": 1,
+  "config_schema_max": 1,
+  "min_bootstrap_version": "0.0.0",
+  "files": [
+    {
+      "path": "app.bin",
+      "size": 512,
+      "sha256": "b1a629a5eaa8a4fb4c592883e7830cf7630b6c4392142146a7dc79795bd0e80c",
+      "url": "/device/v1/ota/files/rel-e2e-1/app.bin"
+    }
+  ]
+}
+image: C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\app.bin
+size: 512
+sha256: b1a629a5eaa8a4fb4c592883e7830cf7630b6c4392142146a7dc79795bd0e80c
+(next: revc-ota publish to upload, then activate to move the active pointer)
+
+$ revc-ota pack --image C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\app.bin --release-id rel-e2e-1 --version 1.0.0 --chip esp32c3 --board-id revc-v1 --partition-layout legacy-c3-4m-v1 --dry-run
+# exit code: 0
+{
+  "schema_version": 1,
+  "release_id": "rel-e2e-1",
+  "artifact_type": "application",
+  "version": "1.0.0",
+  "chip": "esp32c3",
+  "board_id": "revc-v1",
+  "partition_layout": "legacy-c3-4m-v1",
+  "config_schema_min": 1,
+  "config_schema_max": 1,
+  "min_bootstrap_version": "0.0.0",
+  "files": [
+    {
+      "path": "app.bin",
+      "size": 512,
+      "sha256": "b1a629a5eaa8a4fb4c592883e7830cf7630b6c4392142146a7dc79795bd0e80c",
+      "url": "/device/v1/ota/files/rel-e2e-1/app.bin"
+    }
+  ]
+}
+image: C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\app.bin
+size: 512
+sha256: b1a629a5eaa8a4fb4c592883e7830cf7630b6c4392142146a7dc79795bd0e80c
+(dry-run: nothing was sent to any server, nothing was written)
+
+$ revc-ota publish --manifest C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\rel-e2e-1.json --image C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\app.bin --base-url http://127.0.0.1:64632 --dev --token-file --dry-run
+# exit code: 0
+dry-run: manifest passed shared-contract validation and matches the image bytes (release_id=rel-e2e-1, 512 bytes, sha256=b1a629a5eaa8a4fb4c592883e7830cf7630b6c4392142146a7dc79795bd0e80c); would POST http://127.0.0.1:64632/internal/v1/ota/releases (multipart manifest+file). Nothing was sent.
+
+$ revc-ota publish --manifest C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\rel-e2e-1.json --image C:\Users\15637\AppData\Local\Temp\ota-cli-e2e-wmo2Hb\app.bin --base-url http://127.0.0.1:64632 --dev --token-file
+# exit code: 0
+published (stored, not activated): release_id=rel-e2e-1
+{
+  "release_id": "rel-e2e-1",
+  "artifact_type": "application",
+  "version": "1.0.0",
+  "chip": "esp32c3",
+  "board_id": "revc-v1",
+  "partition_layout": "legacy-c3-4m-v1",
+  "sha256": "b1a629a5eaa8a4fb4c592883e7830cf7630b6c4392142146a7dc79795bd0e80c",
+  "size": 512,
+  "state": "ready",
+  "created_at_ms": 1794837237917,
+  "stored": true
+}
+
+$ revc-ota activate --release-id rel-e2e-1 --activation-id 3f2b8c6a-11d2-4e5f-9a01-4266141740aa --expected-active-version null --chip esp32c3 --board-id revc-v1 --partition-layout legacy-c3-4m-v1 --base-url http://127.0.0.1:64632 --dev --token-file
+# exit code: 0
+activated (server accepted; device applied status comes from device reports, not this CLI):
+{
+  "status": "activated",
+  "activation_id": "3f2b8c6a-11d2-4e5f-9a01-4266141740aa",
+  "release_id": "rel-e2e-1",
+  "artifact_type": "application",
+  "version": "1.0.0",
+  "chip": "esp32c3",
+  "board_id": "revc-v1",
+  "partition_layout": "legacy-c3-4m-v1",
+  "previous_version": null,
+  "activated_at_ms": 1794837238140
+}
+
+$ revc-ota activate --release-id rel-e2e-1 --activation-id 3f2b8c6a-11d2-4e5f-9a01-4266141740aa --expected-active-version null --chip esp32c3 --board-id revc-v1 --partition-layout legacy-c3-4m-v1 --base-url http://127.0.0.1:64632 --dev --token-file
+# exit code: 0
+activated (server accepted; device applied status comes from device reports, not this CLI):
+{
+  "activated_at_ms": 1794837238140,
+  "activation_id": "3f2b8c6a-11d2-4e5f-9a01-4266141740aa",
+  "artifact_type": "application",
+  "board_id": "revc-v1",
+  "chip": "esp32c3",
+  "partition_layout": "legacy-c3-4m-v1",
+  "previous_version": null,
+  "release_id": "rel-e2e-1",
+  "status": "activated",
+  "version": "1.0.0"
+}
+
+$ revc-ota activate --release-id rel-e2e-1 --activation-id 3f2b8c6a-11d2-4e5f-9a01-4266141740bb --expected-active-version 9.9.9 --chip esp32c3 --board-id revc-v1 --partition-layout legacy-c3-4m-v1 --base-url http://127.0.0.1:64632 --dev --token-file
+# exit code: 3
+activation conflict (HTTP 409): activate failed: HTTP 409 ACTIVATION_VERSION_CONFLICT — expected_active_version does not match the active version [request_id=d672673f-4433-49ef-b8da-4d17f14c2550]
+The outcome is known — the pointer was NOT moved by this request.
+To converge, query the SAME activation_id:
+  revc-ota status activation --activation-id 3f2b8c6a-11d2-4e5f-9a01-4266141740bb --base-url "http://127.0.0.1:64632" --dev --token-file "<token-file>"
+Never retry with a new activation_id.
+
+$ revc-ota status activation --activation-id 3f2b8c6a-11d2-4e5f-9a01-4266141740aa --base-url http://127.0.0.1:64632 --dev --token-file
+# exit code: 0
+{
+  "activated_at_ms": 1794837238140,
+  "activation_id": "3f2b8c6a-11d2-4e5f-9a01-4266141740aa",
+  "artifact_type": "application",
+  "board_id": "revc-v1",
+  "chip": "esp32c3",
+  "partition_layout": "legacy-c3-4m-v1",
+  "previous_version": null,
+  "release_id": "rel-e2e-1",
+  "status": "activated",
+  "version": "1.0.0"
+}
+
+$ revc-ota status active --chip esp32c3 --board-id revc-v1 --partition-layout legacy-c3-4m-v1 --base-url http://127.0.0.1:64632 --dev --token-file
+# exit code: 0
+{
+  "release_id": "rel-e2e-1",
+  "version": "1.0.0",
+  "chip": "esp32c3",
+  "board_id": "revc-v1",
+  "partition_layout": "legacy-c3-4m-v1",
+  "artifact_type": "application",
+  "activation_id": "3f2b8c6a-11d2-4e5f-9a01-4266141740aa",
+  "activated_at_ms": 1794837238140
+}
+
+## summary
+pack: exit=0
+pack --dry-run: exit=0
+publish --dry-run: exit=0
+publish: exit=0
+activate: exit=0
+activate (replay, same id): exit=0
+activate (CAS conflict): exit=3
+status activation: exit=0
+status active: exit=0
+--- end output ---
+exit_code: 0
+utc_end: 2026-11-16T13:53:59Z

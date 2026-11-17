@@ -1,0 +1,12 @@
+=== T5 step2: contracts typecheck (empty-output evidence per e11 gap) ===
+command: npm run typecheck
+cwd: F:\ESP-IDF-RevC-OTA\packages\contracts
+utc_start: 2026-11-16T13:54:54Z
+--- raw output (may be empty) ---
+
+> @revc/contracts@0.1.0 typecheck
+> tsc --noEmit -p tsconfig.json
+--- end ---
+output_bytes: 66
+exit_code: 0
+utc_end: 2026-11-16T13:54:56Z

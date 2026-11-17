@@ -1,0 +1,16 @@
+=== T5 step2: packages/contracts/src integrity vs HEAD ===
+utc: 2026-11-16T13:54:27Z
+--- git status --porcelain packages/contracts/src ---
+--- git diff HEAD --stat packages/contracts/src ---
+--- both sections empty above = zero diff ---
+--- src file SHA256 ---
+cd23d0a140020108e4160f30e1b074919601cfe8052e212a4722faab916faaba *packages/contracts/src/activation.ts
+7b8e020a969ff671c9f693afb9eca78e07c27d9ba1c17211158eddbb822ceaee *packages/contracts/src/artifact.ts
+a188eb28ddc7fc9a750e48ff4f9098087d09b8b160689e59c8107dae0423a9c7 *packages/contracts/src/compatibility.ts
+df86bf0596340ec29db6ca0484a972938434ffd08b3632fb4995e6eaf860ae5c *packages/contracts/src/errors.ts
+168538d49e43e828c063239d6e4edb8b47d2e3b82f32e5dc5520a275d8c0e4c9 *packages/contracts/src/index.ts
+d464018548182dc6b7daf0d8f7e21048e1b9f15adcf724597355e6cb92fe3c12 *packages/contracts/src/manifest.ts
+6ec2d8c5b550f8ccf96d8c3920368cca278419bfdf4568d95b6d3af4884e627e *packages/contracts/src/report.ts
+e9edc7e9837cb24d86740d602e1b307d991c061bf9b69e1fc61cfc4d0db35e5e *packages/contracts/src/semver.ts
+75270486930d99dda85281728d6c3a0fa355409c4a3a7bcd2a0e2f61c6b8e8df *packages/contracts/src/shared.ts
+exit_code: 0

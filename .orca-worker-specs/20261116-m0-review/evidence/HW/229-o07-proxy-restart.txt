@@ -1,0 +1,18 @@
+2026-11-17T15:14:41.987Z ready-offline-after-image 0.0.0.0:8433 -> 192.168.60.128:8433 threshold=1000000
+2026-11-17T15:15:31.256Z connect client=192.168.137.146
+2026-11-17T15:15:33.527Z disconnect client=192.168.137.146 client_bytes=610 upstream_bytes=2270 duration_ms=2271
+2026-11-17T15:16:27.560Z connect client=192.168.137.22
+2026-11-17T15:16:27.650Z disconnect client=192.168.137.22 client_bytes=1038909 upstream_bytes=6186 duration_ms=90
+2026-11-17T15:16:34.242Z connect client=192.168.137.146
+2026-11-17T15:16:36.912Z disconnect client=192.168.137.146 client_bytes=610 upstream_bytes=2270 duration_ms=2670
+2026-11-17T15:16:47.501Z connect client=192.168.137.22
+2026-11-17T15:16:47.534Z disconnect client=192.168.137.22 client_bytes=2164 upstream_bytes=6148 duration_ms=33
+2026-11-17T15:16:58.399Z connect client=192.168.137.146
+2026-11-17T15:17:01.795Z disconnect client=192.168.137.146 client_bytes=610 upstream_bytes=3390 duration_ms=3396
+2026-11-17T15:17:02.083Z connect client=192.168.137.146
+2026-11-17T15:17:04.763Z disconnect client=192.168.137.146 client_bytes=855 upstream_bytes=2818 duration_ms=2681
+2026-11-17T15:17:04.951Z connect client=192.168.137.146
+2026-11-17T15:17:11.648Z full-image-finish client=192.168.137.146 upstream_bytes=1045378
+2026-11-17T15:17:18.662Z offline client=192.168.137.146 upstream_bytes=1438594
+2026-11-17T15:17:18.670Z listener-closed
+2026-11-17T15:17:18.673Z disconnect client=192.168.137.146 client_bytes=512 upstream_bytes=1438594 duration_ms=13722

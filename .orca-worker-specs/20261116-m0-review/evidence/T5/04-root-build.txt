@@ -1,0 +1,18 @@
+=== T5 step1: root npm run build ===
+command: npm run build
+cwd: F:\ESP-IDF-RevC-OTA
+utc_start: 2026-11-16T13:53:23Z
+--- output ---
+
+> revc-ota@0.1.0 build
+> npm run build --workspaces --if-present
+
+
+> @revc/monitor-server@0.1.0 build
+> tsc -p tsconfig.build.json && node scripts/fix-dts-specifiers.mjs
+
+fix-dts-specifiers: 14 declaration file(s), 12 specifier(s) rewritten
+fix-dts-specifiers: every relative declaration specifier resolves inside dist
+--- end output ---
+exit_code: 0
+utc_end: 2026-11-16T13:53:27Z

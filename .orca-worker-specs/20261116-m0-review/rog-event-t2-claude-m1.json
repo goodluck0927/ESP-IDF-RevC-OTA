@@ -1,0 +1,12 @@
+{
+    "project_path":  "F:\\ESP-IDF-RevC-OTA",
+    "project_name":  "ESP-IDF-RevC-OTA",
+    "agent":  "Codex",
+    "summary":  "M0协调阶段更新：T2-R2因OpenCode工具流错误安全改派Claude；MIMO审计完成并确认发布阻断；M1证据耐久性修复完成，18份证据日志均有SHA256匹配的可跟踪txt副本。",
+    "requirements":  "M0-CONTINUE-20261116-v2：shared contracts为唯一语义源；禁止真实硬件操作、提交、推送、reset、clean、stash、安装依赖和权限绕过；Claude优先承担关键受阻任务，限流Agent不反复重试。T2-R2必须关闭14个红门与5个附加项，报告容量按含转义最坏JSON计算，NVS新旧双读，RPC NULL安全，并更新目标构建、host测试与证据链。MIMO只读审计需识别发布阻断。M1需修复.gitignore *.log导致证据被静默忽略的问题，但不得修改.gitignore或业务文件。",
+    "updates":  "1. 原OpenCode T2-R2终端出现CodeArts tool_call_id错误，worker-stop确认stopped并关闭终端；以同task_3cf3e3c78b76 retry改派Claude，新dispatch ctx_4446bba91232，并发送19项契约门与验证要求。\n2. MIMO审计task_b8041b5fb57b完成：包/锁无漂移，发布阻断为T2契约门、T2证据链、真机与T5未完成。\n3. M1证据耐久性task_8bf87649c047完成：18个.log原件保留并生成字节一致txt副本，SHA256 18/18匹配；6份范围内文档追加副本指引，MIMO报告追加修复记录。\n4. 更新task-status-20261116.md，记录T2改派、MIMO完成与M1完成。",
+    "validation":  "Orca worker-stop回执state=stopped、processAction=closed_agent_terminal；T2 retry回执dispatchId=ctx_4446bba91232且agent=claude。MIMO与M1 worker_done均outcome=succeeded。M1清单记录18对文件字节数一致且SHA256原/副本完全匹配，git check-ignore确认18个txt副本均不被忽略；该验证由worker执行并在M1-evidence-log-copies.md留证。",
+    "remaining":  "等待Claude T2-R2完成19项契约门、目标构建、host测试与报告更新；随后重生成探针fixture、复跑T4全套件并执行MIMO §7/T5清单。范围外docs与README仍引用.log、coordinator artifacts受目录忽略、e11空日志待T5复核；真实C3、真实磁盘EIO、POSIX symlink未验证；项目整体保持进行中。",
+    "status":  "阶段完成",
+    "event_id":  "evt_20261116_esp-idf-revc-ota_t2-claude-m1-evidence"
+}

@@ -1,0 +1,12 @@
+﻿CAPTURE_UTC=2026-11-17T04:13:37.1559347+00:00
+RETRY_REASON=chunked_serial_write_after_large_frame_reset
+HELLO={"ok":1,"proto":1,"chip":"esp32c3","board":"revc-v1","layout":"legacy-c3-4m-v1","fw":"0.1.0","boot_id":"2d1f12516c79d9e9","cfg_rev":0,"cfg_schema":1,"key_set":true,"key_id":"dc354721","profile_bundle":false,"nonce":"a8261efbb7956e12","caps":["hello","auth","provision.key","status.get","config.get","config.stage","config.commit","time.set","ota.status","ota.check","ota.retry","reboot"]}
+AUTH={"ok":1}
+timed out waiting for RPC response
+At F:\ESP-IDF-RevC-OTA\.orca-worker-specs\20261116-m0-review\evidence\HW\maint-rpc.ps1:187 char:5
++     throw "timed out waiting for RPC response"
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (timed out waiting for RPC response:String) [], RuntimeException
+    + FullyQualifiedErrorId : timed out waiting for RPC response
+ 
+EXIT=1

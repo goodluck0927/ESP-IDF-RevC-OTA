@@ -1,0 +1,12 @@
+{
+    "project_path":  "F:\\ESP-IDF-RevC-OTA",
+    "project_name":  "ESP-IDF-RevC-OTA",
+    "agent":  "Codex",
+    "summary":  "T4-R2复跑正式settled：探针fixture同快照重生成，E3全套件66/66、E5宿主套件262/0，14项契约门全部翻转；T5最终集成验收已派发Claude执行。",
+    "requirements":  "T4-R2须按报告§10.5在T2-R2 settled后重编译探针并重生成firmware-executed.txt，复跑tests/m0与host suite，更新docs/m0-acceptance.md和T4报告，不得放水或修改固件业务源。T5须等T1/T2/T3/T4/MIMO全部settled后执行npm ci、全模块复跑、目标构建、CLI抽测、证据与文档卫生核对，并如实保留真机阻断。",
+    "updates":  "1. T4-R2重编译探针COMPILE/RUN均exit0，fixture记录11个源文件SHA256与磁盘一致，并新增version 255/256边界用例。\n2. tests/m0全套件66/66/0/0，14项正确契约门全部翻绿且无删除/放宽/skip；host suite独立复跑262 checks/0 failed。\n3. docs/m0-acceptance.md与evidence/T4/report.md §11已刷新T2修复、R2证据和O05软件侧结论。\n4. 启动T5 task_7416c1c055a3/dispatch ctx_ce9b92348755，由Claude执行最终集成验收。",
+    "validation":  "T4-R2 worker_done回执outcome=succeeded。e16-m0-full-r3b.txt SHA256=ae2c8e022782872079e99f28081734d99bd83c8a408eca3434d72f6f4f692737；e5-host-suite-r2.txt SHA256=a8186771c0f6b4a12b5c6b3b550ce5b21f92d9f44f37a8806d544765fc5352c2；报告记录E3=66/66、E5=262/0。",
+    "remaining":  "等待T5完成npm ci与全模块最终复跑、目标构建、CLI抽测、证据/文档卫生核对和final-review。真机O01-O08仍缺失，M0整体不得在无真机证据时验收，M1不得开始。",
+    "status":  "阶段完成",
+    "event_id":  "evt_20261116_esp-idf-revc-ota_t4-r2-settled-t5-start"
+}

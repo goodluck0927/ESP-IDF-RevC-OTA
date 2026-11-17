@@ -1,0 +1,24 @@
+{
+  "loopbackHostname": {
+    "accepted": true
+  },
+  "invalidManifestDryRun": {
+    "exitCode": 0,
+    "claimsValidationPassed": true
+  },
+  "insecureActivateDryRun": {
+    "exitCode": 0
+  },
+  "http500Data": {
+    "exitCode": 0,
+    "claimsActivated": true
+  },
+  "activateHelp": {
+    "exitCode": 0,
+    "networkRequests": 1,
+    "claimsActivated": true
+  },
+  "unknownDryrunFlag": {
+    "networkRequests": 1
+  }
+}

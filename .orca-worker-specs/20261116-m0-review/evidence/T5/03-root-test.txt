@@ -1,0 +1,339 @@
+=== T5 step1: root npm test ===
+command: npm test
+cwd: F:\ESP-IDF-RevC-OTA
+utc_start: 2026-11-16T13:52:10Z
+--- output ---
+
+> revc-ota@0.1.0 test
+> npm run test --workspaces --if-present
+
+
+> @revc/monitor-server@0.1.0 test
+> node --import tsx --test "test/*.test.ts"
+
+✔ activation with expected null on empty target activates the release (385.7886ms)
+✔ replaying the identical activation returns the original result (200) (44.6887ms)
+✔ same activation_id with different content is a 409 conflict (43.8741ms)
+✔ expected null fails with 409 once a version is active (CAS) (42.4916ms)
+✔ expected mismatch with the active version fails with 409 (CAS) (39.871ms)
+✔ matching expected_active_version advances the pointer (35.9018ms)
+✔ activating the already-active release reports already_active without moving activated_at_ms (39.6879ms)
+✔ activation target mismatch with the release is a 422 (35.6466ms)
+✔ activating an unknown release is a 404 (81.2472ms)
+✔ lost activation responses recover via the activation_id query (57.8054ms)
+✔ active query returns the pointer or 404, rejects profile_bundle explicitly (36.3668ms)
+✔ healthz responds ok without auth (350.2746ms)
+✔ closing the server releases the sqlite database (22.3426ms)
+✔ createOtaServer rejects placeholder secrets and duplicate devices (1.7267ms)
+✔ service endpoints reject missing, invalid, and device tokens (26.9337ms)
+✔ device endpoints reject missing, invalid, and service tokens (21.5126ms)
+✔ unknown routes return the structured error envelope (20.9402ms)
+✔ error envelope includes request_id and details for validation failures (38.1498ms)
+✔ parseProductionConfig accepts a well-formed config and rejects unknown keys (6.2231ms)
+✔ missing required keys and bad types are rejected (5.0825ms)
+✔ relative paths are rejected (1.809ms)
+✔ http public_url is rejected (8.3096ms)
+✔ placeholder service tokens are rejected (13.9414ms)
+✔ short device tokens are rejected (10.324ms)
+✔ device registry must not duplicate device_id, tokens, or reuse the service token (12.4995ms)
+✔ direct TLS mode loads a valid cert/key pair (test-only fixture) (11.3892ms)
+✔ an invalid TLS pair is rejected with a helpful error (11.1388ms)
+✔ loopback reverse proxy mode requires the explicit flag and a loopback host (20.0273ms)
+✔ cert without key (or vice versa) is rejected (7.5271ms)
+✔ SRV-01: import rejects a release_id with a dot-dot segment 422 and leaves no residue (367.0423ms)
+✔ SRV-02: import rejects chip esp32c6 422 and leaves no residue (30.484ms)
+✔ SRV-03: import rejects board_id revc_gw.1 422 (27.6424ms)
+✔ SRV-04: import rejects an unknown partition layout 422 (capacity gate fail-closed) with no residue (38.6794ms)
+✔ SRV-06: import rejects config_schema_max beyond the shared range 422 (26.1008ms)
+✔ import accepts an artifact at the exact legacy slot boundary and serves identical bytes (54.18ms)
+✔ import accepts an artifact at the exact revc slot boundary and serves identical bytes (46.5405ms)
+✔ SRV manifest: uppercase sha256 and non-canonical url are rejected 422 (28.2545ms)
+✔ SRV manifest: semver components beyond the shared numeric range are rejected 422 (24.6843ms)
+✔ SRV-08: firmware-shaped attempt ids (boot_id-seq) store, replay idempotently, and never overwrite terminal (38.7258ms)
+✔ SRV-07: reports tolerate unknown optional fields (rssi_dbm is ignored) (107.1982ms)
+✔ SRV-09/10: reports enforce the shared slot, boot_id, and code rules over HTTP (31.3344ms)
+✔ SRV-13/14: activation enforces the shared activation_id and expected_active_version rules (35.9906ms)
+✔ manifest returns 204 when no release is active (352.5902ms)
+✔ manifest returns 204 when the device is already current (52.5517ms)
+✔ manifest returns the newer release manifest when an update exists (36.7997ms)
+✔ device tokens are bound to their registered target (403 cross-target) (25.3326ms)
+✔ a device may not query another device_id (403) (22.3047ms)
+✔ profile_bundle polling is explicitly rejected 422 (20.4088ms)
+✔ config_schema outside the release range is rejected 422 before download (29.3885ms)
+✔ bootstrap_version below the release minimum is rejected 422 before download (27.3555ms)
+✔ device downloads the artifact with integrity headers (34.2485ms)
+✔ device cannot download files of another target or unknown names (34.0422ms)
+✔ reports append idempotently and late progress never overwrites terminal (115.6745ms)
+✔ report from another device or unknown release is rejected (29.2679ms)
+✔ failed reports follow the shared contract: code is optional and stored as null (v2 alignment) (31.5901ms)
+dist-smoke: checking declaration consumer
+dts-consumer-check: checking consumer against dist\app.d.ts
+dts-consumer-check: consumer type-checks against the built declarations
+dist-smoke: booting dist/app.js (health + multipart import)
+file:///F:/ESP-IDF-RevC-OTA/apps/monitor-server/dist/esp-image.js:2
+  }
+  ^
+
+SyntaxError: Unexpected token '}'
+    at compileSourceTextModule (node:internal/modules/esm/utils:318:16)
+    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:89:18)
+    at #translate (node:internal/modules/esm/loader:434:20)
+    at afterLoad (node:internal/modules/esm/loader:502:29)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:507:12)
+    at #getOrCreateModuleJobAfterResolve (node:internal/modules/esm/loader:560:36)
+    at afterResolve (node:internal/modules/esm/loader:607:52)
+    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:613:12)
+    at ModuleJob.syncLink (node:internal/modules/esm/module_job:163:33)
+    at ModuleJob.link (node:internal/modules/esm/module_job:253:17)
+
+Node.js v24.19.0
+✖ built dist boots over plain Node and serves health + multipart import (2645.8601ms)
+✔ https branch serves the health probe over TLS with the fixture certificate (349.7259ms)
+✔ https branch imports a release over TLS (49.6651ms)
+✔ import stores an immutable release and returns 201 (380.229ms)
+✔ re-importing identical content is idempotent (200, stored=false) (39.0927ms)
+✔ same release_id with different content is a 409 conflict (34.5375ms)
+✔ another release already owning the target+type+version tuple is a 409 (36.5094ms)
+✔ sha256 mismatch between manifest and bytes is rejected 422 (27.0427ms)
+✔ size mismatch between manifest and bytes is rejected 422 (25.8191ms)
+✔ image whose descriptor version differs from manifest version is rejected 422 (31.7986ms)
+✔ image built for a different chip than the manifest is rejected 422 (99.2289ms)
+✔ artifact larger than the partition slot capacity is rejected 422 (33.3707ms)
+✔ failed import leaves no release row and no artifact (21.5773ms)
+✔ profile_bundle manifests are explicitly rejected 422 (26.8039ms)
+✔ manifest with an unknown field is rejected 422 (25.0953ms)
+✔ manifest files url must be the canonical same-origin url (20.6161ms)
+✔ non-multipart and incomplete multipart bodies are rejected 400 (18.2808ms)
+✔ unexpected multipart fields are rejected 400 (18.9841ms)
+✔ upload failure after the file part streamed leaves no staged temp file (19.3178ms)
+✔ invalid manifest after upload streams leaves no staged temp file (20.8549ms)
+✔ release_id conflict drops the staged temp and keeps the stored release (29.4232ms)
+✔ oversized uploads are rejected 413 (27.8354ms)
+✔ oversized manifest field is rejected 413 with the manifest limit (16.4998ms)
+✔ non-text manifest field is rejected 400 (15.5353ms)
+✔ artifact storage keeps releases immutable: directory listing stays exact (22.9941ms)
+✔ conflicting re-import of a release whose stored artifact was lost plants no foreign bytes (32.9027ms)
+✔ client TCP disconnect mid-upload leaves no staging leak, no release, and the server keeps serving (160.3245ms)
+✔ a failed staging fsync cleans the .part file and preserves the original error (4.9355ms)
+✔ an fsync failure during upload answers 500 and leaves no staging file, directory, or row (19.9135ms)
+✔ download rejects a release directory that is a junction pointing outside storage (30.6969ms)
+✔ download rejects a release directory junction pointing at a sibling release inside storage (38.6264ms)
+﹣ download rejects a release directory that is a directory symlink pointing outside storage (0.7989ms) # directory symlink creation requires elevated privileges (EPERM); junction coverage still runs
+✔ S-A: manifest config_schema beyond the release range is rejected 422 CONFIG_SCHEMA_INCOMPATIBLE (frozen fail-closed) (391.3893ms)
+✔ S-B1: manifest bootstrap_version=notasemver answers 400 BAD_REQUEST (R5-§7B name correction: bootstrap_version, not since_version) (31.9548ms)
+✔ S-B2: manifest ignores unknown query parameters (since_version) and serves the active manifest (current frozen surface) (28.9093ms)
+✔ S-C: concurrent duplicate reports store once, answer identical received_at_ms, and the duplicate honestly echoes terminal_status applied (frozen idempotency) (30.1301ms)
+✔ S-D: activation lookup returns the activation response field-by-field (idempotent-replay view consistency) (29.4079ms)
+✔ development mode starts on loopback and answers the health probe (357.2131ms)
+✔ synthetic tokens are random, prefixed, and never empty (0.7996ms)
+﹣ symlink guard rejects a planted release directory (direct moveStagedFile) (0.589ms) # symlink creation unavailable on this Windows host (code EPERM: EPERM: operation not permitted, symlink 'C:\Users\15637\AppData\Local\Temp\revc-symlink-probe-7Iaw3J\target' -> 'C:\Users\15637\AppData\Local\Temp\revc-symlink-probe-7Iaw3J\link'); requires SeCreateSymbolicLinkPrivilege (admin or Developer Mode)
+﹣ symlink guard rejects a planted release directory over HTTP (0.0801ms) # symlink creation unavailable on this Windows host (code EPERM: EPERM: operation not permitted, symlink 'C:\Users\15637\AppData\Local\Temp\revc-symlink-probe-7Iaw3J\target' -> 'C:\Users\15637\AppData\Local\Temp\revc-symlink-probe-7Iaw3J\link'); requires SeCreateSymbolicLinkPrivilege (admin or Developer Mode)
+✔ junction guard rejects a planted release directory (direct moveStagedFile) (6.3733ms)
+✔ junction guard rejects a planted release directory over HTTP (374.6507ms)
+ℹ tests 98
+ℹ suites 0
+ℹ pass 94
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 3
+ℹ todo 0
+ℹ duration_ms 2967.9395
+
+✖ failing tests:
+
+test at test\dist-smoke.test.ts:1:300
+✖ built dist boots over plain Node and serves health + multipart import (2645.8601ms)
+  AssertionError [ERR_ASSERTION]: dist smoke exited 1
+  
+  1 !== 0
+  
+      at TestContext.<anonymous> (F:\ESP-IDF-RevC-OTA\apps\monitor-server\test\dist-smoke.test.ts:22:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1382:25)
+      at Test.start (node:internal/test_runner/test:1242:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+npm error Lifecycle script `test` failed with error:
+npm error code 1
+npm error path F:\ESP-IDF-RevC-OTA\apps\monitor-server
+npm error workspace @revc/monitor-server@0.1.0
+npm error location F:\ESP-IDF-RevC-OTA\apps\monitor-server
+npm error command failed
+npm error command C:\WINDOWS\system32\cmd.exe /d /s /c node --import tsx --test "test/*.test.ts"
+
+
+> @revc/contracts@0.1.0 test
+> node --test "test/*.test.ts"
+
+✔ a first activation (expected_active_version null) parses (1.7985ms)
+✔ a follow-up activation carries the expected active version (0.9198ms)
+✔ a JSON string body parses; invalid or oversized JSON is rejected (0.6646ms)
+✔ activation_id accepts canonical UUIDs of versions 1, 4, 7, and 8 (0.1146ms)
+✔ activation_id rejects malformed UUIDs with invalid_uuid (0.2628ms)
+✔ expected_active_version must be null or a valid SemVer string (0.1569ms)
+✔ compatibility_target is validated as the structured design 16.3 tuple (0.2945ms)
+✔ artifact_type application only; profile_bundle rejected explicitly (0.2544ms)
+✔ the activation request is a strict object: unknown fields rejected (0.2445ms)
+✔ parse result is deeply frozen; strict-mode mutation throws (0.957ms)
+✔ parsing never mutates the input object (0.2149ms)
+✔ compatibilityKey produces the canonical active-pointer key (1.978ms)
+✔ the two partition layouts are distinct, never interchangeable compatibility targets (0.2922ms)
+✔ PARTITION_LAYOUTS exposes the exact scope-gate slot geometry (1.0199ms)
+✔ a 1.6MB app image fits a legacy slot but never a revc slot (0.233ms)
+✔ SUPPORTED_CHIPS contains exactly esp32c3 in M0 (0.1946ms)
+✔ parseCompatibilityTarget accepts a valid target and freezes the result (0.2497ms)
+✔ invalid chips are rejected (allowlist: esp32c3) (0.5795ms)
+✔ invalid board_id values are rejected (design 6.1 identity pattern) (0.3674ms)
+✔ unknown and near-miss partition layouts are rejected (0.3769ms)
+✔ missing fields throw missing_field with the field name (0.4351ms)
+✔ unknown fields are rejected (strict object) (0.186ms)
+✔ non-object compatibility targets are rejected (0.1936ms)
+✔ profile_bundle is explicitly unsupported in compatibilityKey (0.1854ms)
+✔ compatibilityKey works with a full parsed manifest (regression: extra fields must not break keying) (1.0696ms)
+✔ compatibilityKey ignores unrelated extra properties but still validates the tuple (0.3222ms)
+✔ parseCompatibilityTarget stays strict about unknown fields (0.127ms)
+✔ compatibilityKey revalidates its inputs at runtime (0.2122ms)
+✔ the required @revc/contracts API surface is exported (1.3762ms)
+✔ supporting constants expose the frozen M0 scope (1.2672ms)
+✔ ContractError carries a stable code and optional field (0.3672ms)
+✔ parseSemVer is part of the surface and validates (0.6083ms)
+✔ the design 16.2 example manifest parses with all fields intact (3.0713ms)
+✔ the revc-4m-v1 design layout is a valid, distinct target (0.4924ms)
+✔ a JSON string body (multipart manifest field) parses; BOM tolerated (0.4333ms)
+✔ invalid JSON text is rejected with invalid_json (0.4359ms)
+✔ non-object inputs are rejected with invalid_input (0.3316ms)
+✔ oversized JSON text is rejected (65536-char cap) (0.3053ms)
+✔ schema_version must be exactly the integer 1 (0.3934ms)
+✔ release_id identity rules: charset, length, and traversal guard (0.7873ms)
+✔ artifact_type application only; profile_bundle rejected explicitly (0.3657ms)
+✔ version fields must be valid SemVer strings (0.7906ms)
+✔ chip allowlist: esp32c3 only (0.348ms)
+✔ board_id follows the design 6.1 identity pattern (0.4206ms)
+✔ partition_layout must name one of the two frozen layouts (0.3329ms)
+✔ config_schema_min/max must be integers in [1, 65535] with min <= max (0.7177ms)
+✔ files must be an array with exactly one app.bin entry (0.5023ms)
+✔ file entry unknown fields are rejected (strict object) (0.2054ms)
+✔ files[0].path must be exactly app.bin — no other artifacts (0.4866ms)
+✔ files[0].size must be a positive safe integer (0.4601ms)
+✔ files[0].size boundary: the exact application slot capacity is the bound (0.4959ms)
+✔ files[0].sha256 must be exactly 64 lowercase hex characters (0.407ms)
+✔ files[0].url must be the exact same-origin release URL (0.7912ms)
+✔ unknown top-level fields are rejected, including __proto__ (0.2672ms)
+✔ parse result is deeply frozen; strict-mode mutation throws (0.4569ms)
+✔ parsing never mutates the input object (0.1704ms)
+✔ all five design 16.4 statuses parse (3.6985ms)
+✔ a full report parses with every field intact (0.3128ms)
+✔ code and detail are optional and null-coerced (0.6238ms)
+✔ code must be SCREAMING_SNAKE, at most 64 characters (0.7033ms)
+✔ detail is bounded to 1024 characters without control characters (0.5663ms)
+✔ status must be one of the five known statuses (0.3723ms)
+✔ slots must be ota_0 or ota_1 (0.4309ms)
+✔ attempt_id is 1-64 chars of [A-Za-z0-9._:-] with no leading separator (0.3249ms)
+✔ device_id follows the design 6.1 gateway identity pattern (no slashes) (0.3712ms)
+✔ release_id keeps its traversal-guarded identity rule (0.3942ms)
+✔ version must be valid SemVer (0.3409ms)
+✔ old_version must be null or a valid SemVer string (0.4461ms)
+✔ boot_id is exactly 16 lowercase hex characters (design 6.1) (0.3955ms)
+✔ timestamp_ms is null or a non-negative safe integer (0.6242ms)
+✔ artifact_type application only; profile_bundle rejected explicitly (0.1308ms)
+✔ unknown fields are ignored per design 6.2 (device-originated messages) (0.3027ms)
+✔ optional schema_version must be the integer 1 when present (0.1887ms)
+✔ a JSON string body parses; invalid or oversized JSON is rejected (0.5266ms)
+✔ required fields are enforced (0.3875ms)
+✔ parse result is frozen; strict-mode mutation throws (0.5749ms)
+✔ parsing never mutates the input object (0.2151ms)
+✔ SemVer 2.0.0 precedence chain from the spec is ordered ascending (2.5131ms)
+✔ core version numbers compare numerically, never lexically (0.2721ms)
+✔ numeric prerelease identifiers compare numerically without float loss (0.2096ms)
+✔ numeric prerelease identifiers rank below alphanumeric ones (0.1805ms)
+✔ a release outranks its prereleases; shorter prerelease lists rank lower (0.18ms)
+✔ build metadata is ignored for precedence (0.114ms)
+✔ equal versions compare as 0 (0.1632ms)
+✔ parseSemVer exposes the parsed components (1.0423ms)
+✔ invalid SemVer strings are rejected with invalid_semver (0.7734ms)
+✔ non-string input is rejected as invalid_semver (runtime defense) (0.4011ms)
+✔ boundary: core components up to 2^31-1 are accepted (0.2738ms)
+✔ boundary: total length up to 255 characters is accepted, 256 is not (0.2267ms)
+ℹ tests 89
+ℹ suites 0
+ℹ pass 89
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 315.5924
+
+> @revc/ota-cli@0.1.0 test
+> node --import tsx --test "test/*.test.ts"
+
+✔ --help is honored anywhere in the argv and never sends a request (33.3151ms)
+✔ unknown flags fail fast with no network (--dryrun near-miss) (6.3901ms)
+✔ duplicate flags are rejected (ARG_DUPLICATE), no network (5.3377ms)
+✔ pack --dry-run --out is refused and writes nothing (4.715ms)
+✔ every network command honors --dry-run: plan printed, zero requests (13.2281ms)
+✔ activate --dry-run enforces the URL policy exactly like real activate (6.6773ms)
+✔ bad manifests are refused identically in dry-run and real mode, zero requests (33.3684ms)
+✔ HTTP 500 with an error envelope: SERVER_500, exit 1, no success claim (27.2911ms)
+✔ HTTP 500/200 with a data envelope or empty data is NEVER reported as activated (18.3972ms)
+✔ a token reflected by the server (error or data) is redacted on stdout/stderr (17.7648ms)
+✔ unknown activation outcome: record-then-disconnect converges via the SAME id (9.7575ms)
+✔ truncated/garbage POST response body: unknown outcome (exit 4), no claims (6.6971ms)
+✔ full pipeline: publish -> activate -> status activation -> status active (70.9791ms)
+✔ same activation_id replay returns the original result (idempotent) (3.7923ms)
+✔ CAS conflict: wrong expected_active_version exits 3 with convergence hint (7.4655ms)
+✔ republishing the same release is idempotent at the server (15.9365ms)
+✔ bad image hash is refused locally before any upload (pre-flight check) (7.5605ms)
+✔ oversize image beyond the revc-4m-v1 slot is refused locally by pack (5.4922ms)
+✔ dry-run performs NO network I/O against a dead port and exits 0 (1.4689ms)
+✔ wrong service token is rejected by the server; token never appears in CLI output (8.4471ms)
+✔ missing token fails locally with TOKEN_MISSING (no request sent) (1.7394ms)
+✔ unknown activation id returns a structured 404 (no retry-with-new-id) (4.3864ms)
+✔ network timeout is reported as TIMEOUT and exits non-zero (643.9193ms)
+✔ non-JSON response body is refused (RESPONSE_NOT_JSON) (18.6726ms)
+✔ JSON body with an unexpected envelope is refused (RESPONSE_SHAPE_INVALID) (5.5328ms)
+✔ the X-Service-Token header carries the token; the URL never does (4.2894ms)
+✔ the revc-4m-v1 layout is a separate target with its own active pointer (706.8203ms)
+✔ IPv6 loopback [::1] is allowed with --dev and reaches the server (14.6656ms)
+✔ packRelease builds a contract-valid manifest from a synthetic app image (5.0496ms)
+✔ packRelease accepts both layouts with correct slot capacities (4.8171ms)
+✔ packRelease rejects an image whose descriptor chip differs from the target (2.3247ms)
+✔ packRelease rejects a descriptor version mismatch (2.434ms)
+✔ packRelease rejects a merged/bootloader image without an app descriptor (2.2011ms)
+✔ packRelease rejects a non-ESP file and an unknown layout via the shared contract (4.9896ms)
+✔ image without hash_appended flag is refused (0.2459ms)
+✔ parseEspAppImageHeader reports short buffers (0.1886ms)
+✔ HTTPS URLs are accepted everywhere (1.1157ms)
+✔ plain HTTP without --dev is refused (0.2914ms)
+✔ plain HTTP with --dev is refused for non-loopback hosts (0.4064ms)
+✔ plain HTTP with --dev is allowed for loopback hosts (0.2924ms)
+✔ URL-embedded credentials are rejected in every mode (0.2159ms)
+✔ base URL path/query/fragment and unknown schemes are rejected (0.2997ms)
+✔ token comes from file (wins) or env; empty/whitespace tokens are refused (6.5402ms)
+✔ --help exits 0 and mentions the phase separation (0.5655ms)
+✔ unknown command exits non-zero with usage on stderr (0.2655ms)
+✔ pack without required flags exits non-zero (0.4819ms)
+✔ invalid activation_id is refused before any network call (0.3495ms)
+✔ non-loopback HTTP base URL is refused even with --dev for network commands (0.3059ms)
+✔ isLoopbackHost is a strict IP-literal/localhost check (127-prefix domains are NOT loopback) (0.1902ms)
+✔ parseBaseUrl strips IPv6 brackets before the loopback check and http.request (0.0841ms)
+✔ URL-embedded credentials are rejected and never echoed back (0.4608ms)
+✔ the CLI source never disables TLS verification (1.7319ms)
+✔ an untrusted TLS certificate is rejected by default (no success, structured failure) (44.3618ms)
+✔ NODE_EXTRA_CA_CERTS trusts the throwaway CA in a fresh child process (real HTTPS round-trip) (203.9137ms)
+ℹ tests 54
+ℹ suites 0
+ℹ pass 54
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1668.3189
+--- end output ---
+exit_code: 1
+utc_end: 2026-11-16T13:52:17Z

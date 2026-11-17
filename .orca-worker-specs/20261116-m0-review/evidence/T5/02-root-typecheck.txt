@@ -1,0 +1,24 @@
+=== T5 step1: root npm run typecheck ===
+command: npm run typecheck
+cwd: F:\ESP-IDF-RevC-OTA
+utc_start: 2026-11-16T13:51:55Z
+--- output ---
+
+> revc-ota@0.1.0 typecheck
+> npm run typecheck --workspaces --if-present
+
+
+> @revc/monitor-server@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+
+> @revc/contracts@0.1.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+
+> @revc/ota-cli@0.1.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+--- end output ---
+exit_code: 0
+utc_end: 2026-11-16T13:52:01Z

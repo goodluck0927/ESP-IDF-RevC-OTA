@@ -1,0 +1,68 @@
+=== T5 step6b: hygiene final checks ===
+utc: 2026-11-16T14:03:07Z
+--- git diff --check (empty = no whitespace errors) ---
+warning: in the working copy of 'apps/monitor-server/src/activation.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/src/app.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/src/artifacts.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/src/config.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/src/contracts-api.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/src/device-api.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/src/releases.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/test/device.test.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/test/releases.test.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/monitor-server/test/symlink-guard.test.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/host_tests/test_portable.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/CMakeLists.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/fw_config.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/fw_config.h', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/main.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/maint_rpc.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/manifest.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/manifest.h', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/mini_json.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/mini_json.h', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/ota_state.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/ota_state.h', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/ota_worker.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/rpc_frame.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/semver.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/main/semver.h', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'firmware/c3/sdkconfig.defaults', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+diff_check_rc=0 (1 via grep-no-match is fine; blank = clean)
+--- working-tree changes attributable to T5 runs (vs 00 snapshot) ---
+ M README.md
+ M apps/monitor-server/src/activation.ts
+ M apps/monitor-server/src/app.ts
+ M apps/monitor-server/src/artifacts.ts
+ M apps/monitor-server/src/config.ts
+ M apps/monitor-server/src/contracts-api.ts
+ D apps/monitor-server/src/contracts-impl.ts
+ M apps/monitor-server/src/device-api.ts
+ M apps/monitor-server/src/releases.ts
+ M apps/monitor-server/test/device.test.ts
+ M apps/monitor-server/test/releases.test.ts
+ M apps/monitor-server/test/symlink-guard.test.ts
+ M firmware/c3/host_tests/test_portable.c
+ M firmware/c3/main/CMakeLists.txt
+ M firmware/c3/main/fw_config.c
+ M firmware/c3/main/fw_config.h
+ M firmware/c3/main/main.c
+ M firmware/c3/main/maint_rpc.c
+ M firmware/c3/main/manifest.c
+ M firmware/c3/main/manifest.h
+ M firmware/c3/main/mini_json.c
+ M firmware/c3/main/mini_json.h
+ M firmware/c3/main/ota_state.c
+ M firmware/c3/main/ota_state.h
+ M firmware/c3/main/ota_worker.c
+ M firmware/c3/main/rpc_frame.c
+ M firmware/c3/main/semver.c
+ M firmware/c3/main/semver.h
+ M firmware/c3/sdkconfig
+ M firmware/c3/sdkconfig.defaults
+ M package.json
+--- probe fixture regeneration effect ---
+--- credential scan (modified + new business files; expect no real secrets) ---
+NO_CREDENTIAL_PATTERNS_IN_T5_EDITED_DOCS
+exit_code: 0

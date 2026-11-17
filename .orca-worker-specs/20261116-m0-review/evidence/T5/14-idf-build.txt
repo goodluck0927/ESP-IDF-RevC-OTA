@@ -1,0 +1,55 @@
+=== T5 step3e: ESP-IDF v6.1.0 build via EIM profile (reproduces T2 R2 command) ===
+command: powershell -NoProfile -File <evidence>/T5/14-idf-build-driver.ps1  (dot-sources C:\Espressif\tools\Microsoft.v6.1.PowerShell_profile.ps1; MSYSTEM removed; idf.py -B firmware\c3\build -C firmware\c3 build)
+utc_start: 2026-11-16T13:57:05Z
+IDF PowerShell Environment
+-------------------------
+Environment variables set:
+IDF_PATH: C:\Espressif\v6.1\esp-idf
+IDF_TOOLS_PATH: C:\Espressif\tools
+IDF_PYTHON_ENV_PATH: C:\Espressif\tools\python\v6.1\venv
+
+Custom commands available:
+idf.py - Use this to run IDF commands (e.g., idf.py build)
+esptool.py
+espefuse.py
+espsecure.py
+otatool.py
+parttool.py
+
+Python environment activated.
+You can now use IDF commands and Python tools.
+eim select v6.1
+IDF_PATH=C:\Espressif\v6.1\esp-idf
+idf.py: 
+Your environment is not configured to handle Unicode characters.
+
+Recommended fix (persistent):
+ - Enable "Beta: Use Unicode UTF-8 for worldwide language support" in Windows language/region settings.
+
+If you still see issues or this warning persists, you can also try one of these workarounds:
+ - Run "chcp 65001" in the current console before running idf.py.
+ - Set PYTHONUTF8=1 before running idf.py (or set it globally).
+
+Note: "chcp 65001" must be run in each new console session unless your console/profile is configured to apply it automatically.
+[1/4] C:\WINDOWS\system32\cmd.exe /C "cd /D F:\ESP-IDF-RevC-OTA\firmware\c3\build && C:\Espressif\tools\python\v6.1\venv\Scripts\python.exe C:/Espressif/v6.1/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 partition --type app F:/ESP-IDF-RevC-OTA/firmware/c3/build/partition_table/partition-table.bin F:/ESP-IDF-RevC-OTA/firmware/c3/build/esp32c3_ota.bin"
+esp32c3_ota.bin binary size 0xf5520 bytes. Smallest app partition is 0x1f0000 bytes. 0xfaae0 bytes (51%) free.
+[2/4] Performing build step for 'bootloader'
+[1/1] C:\WINDOWS\system32\cmd.exe /C "cd /D F:\ESP-IDF-RevC-OTA\firmware\c3\build\bootloader && C:\Espressif\tools\python\v6.1\venv\Scripts\python.exe C:/Espressif/v6.1/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 bootloader 0x0 F:/ESP-IDF-RevC-OTA/firmware/c3/build/bootloader/bootloader.bin"
+Bootloader binary size 0x5330 bytes. 0x2cd0 bytes (35%) free.
+[3/4] No install step for 'bootloader'
+[4/4] Completed 'bootloader'
+Executing action: all (aliases: build)
+Running ninja in directory F:\ESP-IDF-RevC-OTA\firmware\c3\build
+Executing "ninja all"...
+
+Project build complete. To flash, run:
+ idf.py flash
+or
+ idf.py -p PORT flash
+or
+ python -m esptool --chip esp32c3 -b 460800 --before default-reset --after hard-reset write-flash --flash-mode dio --flash-size 4MB --flash-freq 40m 0x0 firmware\c3\build\bootloader\bootloader.bin 0x8000 firmware\c3\build\partition_table\partition-table.bin 0x10000 firmware\c3\build\ota_data_initial.bin 0x20000 firmware\c3\build\esp32c3_ota.bin
+or from the "F:\ESP-IDF-RevC-OTA\firmware\c3\build" directory
+ python -m esptool --chip esp32c3 -b 460800 --before default-reset --after hard-reset write-flash "@flash_args"
+IDF_BUILD_EXIT=0
+powershell_exit: 0
+utc_end: 2026-11-16T13:57:12Z

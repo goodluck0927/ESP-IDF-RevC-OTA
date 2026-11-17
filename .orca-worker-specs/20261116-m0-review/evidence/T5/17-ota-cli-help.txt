@@ -1,0 +1,68 @@
+=== T5 step5: ota-cli --help (zero-network surface) ===
+command: npm run ota -- --help
+utc_start: 2026-11-16T13:57:50Z
+
+> revc-ota@0.1.0 ota
+> tsx tools/ota-cli/src/bin.ts --help
+
+revc-ota — RevC M0 application-OTA publisher CLI (software only; no flashing)
+
+usage: revc-ota <command> [options]
+
+global options:
+  --base-url <url>     monitor server origin (default deployment uses HTTPS;
+                       plain HTTP is accepted ONLY with --dev and a loopback
+                       host)
+  --token-file <path>  file containing the X-Service-Token (env:
+                       OTA_SERVICE_TOKEN also works; file wins). The token is
+                       never written to output or logs and URL credentials are
+                       rejected.
+  --dev                allow plain HTTP for loopback hosts (development only)
+  --dry-run            validate locally and print the plan; no network, no
+                       activation
+  --timeout-ms <n>     network timeout, default 30000
+  --help               show this help
+
+commands:
+  pack --image <app.bin> --release-id <id> --version <semver>
+       --chip <chip> --board-id <id> --partition-layout <layout>
+       [--config-schema-min <n>] [--config-schema-max <n>]
+       [--min-bootstrap-version <semver>] [--out <manifest.json>]
+      Read the app image, verify the ESP header/app descriptor (chip id and
+      descriptor version must match), compute size+SHA-256, build the
+      manifest and validate it with the shared contracts. Prints the
+      manifest JSON.
+
+  publish --manifest <manifest.json> --image <app.bin>
+      Upload manifest + app.bin as the multipart {manifest, file} fields of
+      POST /internal/v1/ota/releases. Success means the release is STORED on
+      the server — it does NOT mean any device upgraded.
+
+  activate --release-id <id> --activation-id <uuid>
+       [--expected-active-version <semver|null>]
+       --chip <chip> --board-id <id> --partition-layout <layout>
+      Move the active pointer with POST .../activate. activation_id is
+      caller-provided and reusable: replaying the identical request returns
+      the original result; a DIFFERENT request with the same id is a 409 and
+      this CLI never invents a new id. expected_active_version defaults to
+      null (first activation); pass the currently active version afterwards.
+
+  status activation --activation-id <uuid>
+      GET /internal/v1/ota/activations/<id> — the original recorded result
+      (idempotent recovery for lost responses; use the SAME id, never a new
+      one).
+
+  status active --chip <chip> --board-id <id> --partition-layout <layout>
+      GET /internal/v1/ota/active — the current active release for the
+      compatibility target.
+
+examples:
+  revc-ota pack --image build/app.bin --release-id rel-1 --version 1.2.3 \
+      --chip esp32c3 --board-id revc-v1 --partition-layout legacy-c3-4m-v1
+  revc-ota publish --manifest rel-1.json --image build/app.bin \
+      --base-url https://ota.example.com --token-file secrets/svc.token
+  revc-ota activate --release-id rel-1 --activation-id <uuid> \
+      --expected-active-version 1.2.2 \
+      --chip esp32c3 --board-id revc-v1 --partition-layout legacy-c3-4m-v1
+exit_code: 0
+utc_end: 2026-11-16T13:57:52Z
