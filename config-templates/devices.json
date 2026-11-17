@@ -1,0 +1,24 @@
+{
+  "_comment": [
+    "TEMPLATE ONLY — placeholders, not real credentials.",
+    "Device registry for the monitor server (referenced by devices_file in",
+    "monitor-server.json). Copy outside the repository and replace every",
+    "<...> placeholder. The schema is strict: unknown top-level fields and",
+    "unknown per-device fields are rejected at startup.",
+    "Each device token must be at least 24 characters, must differ from the",
+    "service token, and must not be shared between devices.",
+    "partition_layout is one of the two frozen M0 layouts:",
+    "  legacy-c3-4m-v1 — app slot 0x1f0000 (2031616 bytes)",
+    "  revc-4m-v1     — app slot 0x180000 (1572864 bytes)",
+    "The two are distinct compatibility targets and are never interchangeable."
+  ],
+  "registry": [
+    {
+      "device_id": "<device-id>",
+      "token": "<device-token-at-least-24-chars>",
+      "chip": "esp32c3",
+      "board_id": "revc-v1",
+      "partition_layout": "legacy-c3-4m-v1"
+    }
+  ]
+}

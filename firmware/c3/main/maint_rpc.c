@@ -24,6 +24,7 @@
 #include "mbedtls/x509_crt.h"
 #include "maint_auth.h"
 #include "mini_json.h"
+#include "ev_ring.h"
 #include "net_link.h"
 #include "nvs.h"
 #include "ota_state.h"
@@ -35,15 +36,16 @@
 static const char *TAG = "maint_rpc";
 
 /* ---------------- tuning ---------------- */
-#define RPC_TASK_STACK 6144
+#define RPC_TASK_STACK 16384
 #define RPC_RX_BUF     512
 #define TX_TIMEOUT_MS  500
 #define REPLAY_TTL_MS  (10u * 60u * 1000u)
 #define REPLAY_RESP_MAX 200
 #define REPLAY_CAP     64
-#define EV_RING_CAP    16
-#define EV_TEXT_MAX    96
 #define ID_MAX         40
+
+/* forward declaration: used by maint_rpc_eventf above its definition */
+static int json_esc(char *out, size_t cap, const char *s);
 
 /* ---------------- state ---------------- */
 typedef struct {
@@ -57,14 +59,24 @@ typedef struct {
 static replay_ent_t s_replay[REPLAY_CAP];
 static uint8_t s_replay_n;
 
-static char s_ev_ring[EV_RING_CAP][EV_TEXT_MAX];
-static uint8_t s_ev_head;
-static uint8_t s_ev_count;
-static uint16_t s_ev_seq;
+/* Event ring (T2-R1 #5): written by several tasks, read/transmitted by the
+ * RPC task only. All ring accesses are bounded memory updates under the
+ * spinlock; formatting and USB writes happen OUTSIDE it. */
+static ev_ring_t s_ev;
+static portMUX_TYPE s_ev_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void ev_lock_enter(void *arg)
+{
+    portENTER_CRITICAL((portMUX_TYPE *)arg);
+}
+
+static void ev_lock_exit(void *arg)
+{
+    portEXIT_CRITICAL((portMUX_TYPE *)arg);
+}
 
 static rpc_decoder_t s_dec;
 static TaskHandle_t s_task;
-static portMUX_TYPE s_tx_mux = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_last_loop_ms;
 static bool s_time_set_maint;
 static bool s_started;
@@ -76,14 +88,27 @@ static uint64_t now_ms(void)
 
 /* ---------------- tx ---------------- */
 
+/* T2-R1 #5: the USB Serial/JTAG driver takes a mutex and waits on a ring
+ * buffer inside usb_serial_jtag_write_bytes(), so calling it from inside
+ * portENTER_CRITICAL() can block the whole core for up to TX_TIMEOUT_MS.
+ * Serialization now uses a task-level mutex: the critical section only
+ * copies the encoded frame into the shared buffer, the USB write happens
+ * outside any critical section. */
+static SemaphoreHandle_t s_tx_mutex;
+
 static int tx_frame(uint8_t flags, const uint8_t *payload, size_t len)
 {
-    uint8_t frame[RPC_MAX_FRAME];
+    static uint8_t frame[RPC_MAX_FRAME];
     size_t flen = 0;
     if (rpc_frame_encode(frame, sizeof(frame), flags, payload, len, &flen) != 0) {
         return -1;
     }
-    portENTER_CRITICAL(&s_tx_mux);
+    if (s_tx_mutex == NULL) {
+        return -1; /* not started: nothing can be sent */
+    }
+    if (xSemaphoreTake(s_tx_mutex, pdMS_TO_TICKS(TX_TIMEOUT_MS)) != pdTRUE) {
+        return -1;
+    }
     size_t sent = 0;
     while (sent < flen) {
         int n = usb_serial_jtag_write_bytes(&frame[sent], flen - sent,
@@ -93,7 +118,7 @@ static int tx_frame(uint8_t flags, const uint8_t *payload, size_t len)
         }
         sent += (size_t)n;
     }
-    portEXIT_CRITICAL(&s_tx_mux);
+    xSemaphoreGive(s_tx_mutex);
     return sent == flen ? 0 : -1;
 }
 
@@ -105,26 +130,44 @@ void maint_rpc_eventf(const char *sev, const char *fmt, ...)
     vsnprintf(text, sizeof(text), fmt, ap);
     va_end(ap);
 
-    /* ring store (plain text) */
-    s_ev_seq++;
-    s_ev_ring[s_ev_head][0] = '\0';
-    strncat(s_ev_ring[s_ev_head], text, EV_TEXT_MAX - 1);
-    s_ev_head = (uint8_t)((s_ev_head + 1) % EV_RING_CAP);
-    if (s_ev_count < EV_RING_CAP) {
-        s_ev_count++;
+    const char *sev_str = (sev != NULL && sev[0] != '\0') ? sev : "i";
+
+    /* Ring store: bounded memory update under the ring lock (T2-R1 #5).
+     * The RPC task is the single owner of the event TX path: it drains the
+     * ring and sends the event frames, so frames from different producers
+     * can never interleave. */
+    ev_ring_produce(&s_ev, text, sev_str, now_ms());
+
+    ESP_LOGI(TAG, "ev[%s] %s", sev_str, text);
+}
+
+/* Send one pending event frame. Called only by the RPC task (single owner).
+ * Returns true when a frame was sent. */
+static bool tx_next_event(void)
+{
+    ev_event_t ev;
+    if (!ev_ring_take_for_send(&s_ev, &ev)) {
+        return false;
     }
-
-    ESP_LOGI(TAG, "ev[%s] %s", sev != NULL ? sev : "i", text);
-
-    /* event frame: JSON body */
-    char body[EV_TEXT_MAX + 80];
+    char esc[EV_TEXT_MAX * 2 + 4];
+    char body[EV_TEXT_MAX * 2 + 80];
+    if (json_esc(esc, sizeof(esc), ev.text) < 0) {
+        ev_ring_note_tx_failed(&s_ev);
+        return false;
+    }
     int blen = snprintf(body, sizeof(body),
-                        "{\"ev\":\"%s\",\"sev\":\"%s\",\"t\":%llu,\"seq\":%u}",
-                        text, sev != NULL ? sev : "i",
-                        (unsigned long long)now_ms(), s_ev_seq);
-    if (blen > 0) {
-        tx_frame(RPC_FLAG_EVENT, (const uint8_t *)body, (size_t)blen);
+                        "{\"ev\":%s,\"sev\":\"%s\",\"t\":%llu,\"seq\":%u}", esc,
+                        ev.sev, (unsigned long long)ev.t_ms,
+                        (unsigned)ev.seq);
+    if (blen <= 0 || (size_t)blen >= sizeof(body)) {
+        ev_ring_note_tx_failed(&s_ev);
+        return false;
     }
+    if (tx_frame(RPC_FLAG_EVENT, (const uint8_t *)body, (size_t)blen) != 0) {
+        ev_ring_note_tx_failed(&s_ev);
+        return false;
+    }
+    return true;
 }
 
 /* ---------------- JSON helpers ---------------- */
@@ -265,27 +308,13 @@ static fw_cfg_err_t wrap_and_unpack(const char *body, size_t body_len,
                                     fw_config_t *out)
 {
     static uint8_t blob[CFG_BLOB_MAX]; /* ~2.4KB static, single-task use */
-    if (body_len == 0 || body_len > CFG_BODY_MAX) {
-        return CFG_ERR_JSON;
+    size_t blob_len = 0;
+    fw_cfg_err_t we = fw_config_wrap_raw_json(body, body_len, blob,
+                                               sizeof(blob), &blob_len);
+    if (we != CFG_OK) {
+        return we;
     }
-    memcpy(&blob[CFG_BLOB_HEADER_LEN], body, body_len);
-    blob[0] = 'R';
-    blob[1] = 'C';
-    blob[2] = 'F';
-    blob[3] = 'G';
-    blob[4] = CFG_FORMAT_VERSION;
-    blob[5] = (uint8_t)(CFG_SCHEMA_VERSION & 0xFF);
-    blob[6] = (uint8_t)((CFG_SCHEMA_VERSION >> 8) & 0xFF);
-    blob[7] = (uint8_t)(body_len & 0xFF);
-    blob[8] = (uint8_t)((body_len >> 8) & 0xFF);
-    blob[9] = (uint8_t)((body_len >> 16) & 0xFF);
-    blob[10] = (uint8_t)((body_len >> 24) & 0xFF);
-    uint32_t crc = fw_crc32(blob, body_len);
-    blob[11] = (uint8_t)(crc & 0xFF);
-    blob[12] = (uint8_t)((crc >> 8) & 0xFF);
-    blob[13] = (uint8_t)((crc >> 16) & 0xFF);
-    blob[14] = (uint8_t)((crc >> 24) & 0xFF);
-    return fw_config_unpack(blob, CFG_BLOB_HEADER_LEN + body_len, out);
+    return fw_config_unpack(blob, blob_len, out);
 }
 
 /* Structural CA check via mbedtls (coordinator requirement #5). */
@@ -435,13 +464,14 @@ static int h_status(char *resp, size_t cap)
     if (pos < 0 || (size_t)pos >= cap) {
         return pos;
     }
-    /* recent events, oldest first */
+    /* recent events, oldest first (snapshot taken under the ring lock, then
+     * formatted outside it - T2-R1 #5) */
+    ev_event_t evs[EV_RING_CAP];
+    int evn = ev_ring_snapshot_newest_first(&s_ev, evs, EV_RING_CAP);
     int first = 1;
-    for (uint8_t i = 0; i < s_ev_count; i++) {
-        uint8_t idx = (uint8_t)((s_ev_head + EV_RING_CAP - 1 - i) % EV_RING_CAP);
-        const char *txt = s_ev_ring[idx];
+    for (int i = evn - 1; i >= 0; i--) {
         char esc[EV_TEXT_MAX * 2 + 4];
-        if (json_esc(esc, sizeof(esc), txt) < 0) {
+        if (json_esc(esc, sizeof(esc), evs[i].text) < 0) {
             continue;
         }
         int w = snprintf(&resp[pos], cap - pos, "%s%s", first ? "" : ",", esc);
@@ -628,7 +658,11 @@ static void handle_frame(const uint8_t *payload, size_t plen)
     mj_str(&doc, opv, op, sizeof(op));
     const mj_value *idv = mj_get(&doc, root, "id");
     if (idv != NULL && idv->type == MJ_STRING) {
-        mj_str(&doc, idv, id, sizeof(id)); /* truncates safely */
+        /* mj_str is strict now: an over-length id fails and leaves id[] as
+         * "" (fail-closed, replay cache disabled for this request) instead
+         * of the old silent truncation that could alias two different
+         * request ids onto one replay-cache entry (T2-R2 #1). */
+        (void)mj_str(&doc, idv, id, sizeof(id));
     }
     const mj_value *p = mj_get(&doc, root, "p");
     if (p == NULL || p->type != MJ_OBJECT) {
@@ -751,6 +785,9 @@ static void rpc_task(void *arg)
     int disconnect_misses = 0;
     for (;;) {
         s_last_loop_ms = esp_timer_get_time() / 1000;
+        /* drain pending events first: this task owns the event TX path */
+        while (tx_next_event()) {
+        }
         int n = usb_serial_jtag_read_bytes(rbuf, sizeof(rbuf),
                                            pdMS_TO_TICKS(50));
         if (n > 0) {
@@ -783,9 +820,16 @@ esp_err_t maint_rpc_start(void)
     rpc_decoder_reset(&s_dec);
     memset(s_replay, 0, sizeof(s_replay));
     s_replay_n = 0;
-    s_ev_head = 0;
-    s_ev_count = 0;
-    s_ev_seq = 0;
+    ev_ring_init(&s_ev, ev_lock_enter, ev_lock_exit, &s_ev_mux);
+    /* Task-level mutex: serializes whole frames on the USB link without
+     * blocking inside a critical section (T2-R1 #5). */
+    if (s_tx_mutex == NULL) {
+        s_tx_mutex = xSemaphoreCreateMutex();
+        if (s_tx_mutex == NULL) {
+            s_started = false;
+            return ESP_ERR_NO_MEM;
+        }
+    }
     if (xTaskCreate(&rpc_task, "maint_rpc", RPC_TASK_STACK, NULL,
                     tskIDLE_PRIORITY + 3, &s_task) != pdPASS) {
         return ESP_ERR_NO_MEM;

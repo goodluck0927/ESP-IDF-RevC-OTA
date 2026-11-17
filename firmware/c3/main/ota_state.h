@@ -28,14 +28,28 @@
 extern "C" {
 #endif
 
+/* Field limits follow packages/contracts (single semantic source) so any
+ * manifest-validated string persists untruncated:
+ *   attempt_id  "<boot_id16>-NNN"  (boot_id 16 hex + '-' + 3 digits)
+ *   release_id  <= 127 (RELEASE_ID_PATTERN, shared.ts)
+ *   version     <= 255 (MAX_TOTAL_LENGTH, semver.ts)
+ *   labels      partition labels <= 7 (slot A/B style names)
+ *   sha256      64 lowercase hex + NUL
+ * Records written before the expansion (release 48 / version 24) are
+ * migrated on read - see OTA_ATTEMPT_REC_V1_SIZE in ota_state.c. */
 #define OTA_ATTEMPT_ID_MAX 40
-#define OTA_RELEASE_MAX    48
-#define OTA_VERSION_MAX    24
+#define OTA_RELEASE_MAX    128
+#define OTA_VERSION_MAX    256
 #define OTA_LABEL_MAX      8
 #define OTA_SHA_MAX        65
 #define OTA_BLOCKLIST_CAP  4
 #define OTA_REPORT_CAP     8
-#define OTA_REPORT_MAX     460
+/* Worst-case report JSON (T2-R2 #1): attempt_id 40, device_id 48,
+ * release_id 127, version 255, boot_id 16, status 14, code 48,
+ * detail 96 - all +2 for quotes, keys 147, braces/NUL 3 -> 1106; 1280
+ * leaves margin. Queue cost in NVS: 8 * (ceil(1280/32)+1) = 328 entries,
+ * inside the 6-page/24KB partition budget (see docs/firmware-m0.md). */
+#define OTA_REPORT_MAX     1280
 
 typedef enum {
     OTA_STAGE_NONE = 0,

@@ -30,6 +30,30 @@ typedef struct {
 
 static ota_attempt_rec_t s_attempt;
 
+/* Pre-expansion attempt-record layout (release 48 / version 24 buffers).
+ * Kept as an exact separate type so durable records written by earlier
+ * firmware keep their meaning after the field-limit expansion (T2-R2 #5:
+ * never silently drop durable state on a format change). */
+typedef struct {
+    char attempt_id[40];
+    char release_id[48];
+    char version[24];
+    char sha256[65];
+    char target_label[8];
+    char old_label[8];
+    char old_version[24];
+    uint8_t stage;
+    uint8_t reported_failed;
+    uint64_t started_epoch_s;
+} ota_attempt_rec_v1_t;
+#define OTA_ATTEMPT_REC_V1_SIZE sizeof(ota_attempt_rec_v1_t)
+
+static uint32_t crc_le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
 static uint32_t rec_crc(const void *body, size_t len)
 {
     return fw_crc32(body, len);
@@ -46,20 +70,51 @@ esp_err_t ota_state_init(void)
     if (err != ESP_OK) {
         return err;
     }
-    /* attempt record: blob = magic 'RATT' + struct + crc32 u32 */
-    uint8_t buf[sizeof(ota_attempt_rec_t) + 8];
+    /* attempt record: blob = magic 'RATT' + struct + crc32 u32. Two layouts
+     * are possible: the current struct or the pre-expansion v1 (release 48 /
+     * version 24). Both are accepted; a valid v1 record is migrated field by
+     * field so an in-flight OTA attempt survives a firmware update. Only a
+     * record that matches NEITHER layout (or fails its CRC) is dropped, and
+     * that is logged, counted as one corrupt read - never silent. */
+    uint8_t buf[8 + sizeof(ota_attempt_rec_t)];
     size_t len = sizeof(buf);
     err = nvs_get_blob(h, KEY_ATTEMPT, buf, &len);
-    if (err == ESP_OK && len >= sizeof(buf) &&
-        memcmp(buf, "RATT", 4) == 0 &&
+    if (err == ESP_OK && len == sizeof(buf) && memcmp(buf, "RATT", 4) == 0 &&
         rec_crc(&buf[4], sizeof(ota_attempt_rec_t)) ==
-            ((uint32_t)buf[4 + sizeof(ota_attempt_rec_t)] |
-             ((uint32_t)buf[5 + sizeof(ota_attempt_rec_t)] << 8) |
-             ((uint32_t)buf[6 + sizeof(ota_attempt_rec_t)] << 16) |
-             ((uint32_t)buf[7 + sizeof(ota_attempt_rec_t)] << 24))) {
+            crc_le(&buf[4 + sizeof(ota_attempt_rec_t)])) {
         memcpy(&s_attempt, &buf[4], sizeof(s_attempt));
         ESP_LOGI(TAG, "attempt resume: %s stage=%d rel=%s", s_attempt.attempt_id,
                  s_attempt.stage, s_attempt.release_id);
+    } else if (err == ESP_OK && len == 8 + OTA_ATTEMPT_REC_V1_SIZE) {
+        uint8_t v1buf[8 + OTA_ATTEMPT_REC_V1_SIZE];
+        size_t v1len = sizeof(v1buf);
+        if (nvs_get_blob(h, KEY_ATTEMPT, v1buf, &v1len) == ESP_OK &&
+            v1len == sizeof(v1buf) && memcmp(v1buf, "RATT", 4) == 0 &&
+            rec_crc(&v1buf[4], OTA_ATTEMPT_REC_V1_SIZE) ==
+                crc_le(&v1buf[4 + OTA_ATTEMPT_REC_V1_SIZE])) {
+            ota_attempt_rec_v1_t v1;
+            memcpy(&v1, &v1buf[4], sizeof(v1));
+            memset(&s_attempt, 0, sizeof(s_attempt));
+            memcpy(s_attempt.attempt_id, v1.attempt_id, sizeof(v1.attempt_id));
+            memcpy(s_attempt.release_id, v1.release_id, sizeof(v1.release_id));
+            memcpy(s_attempt.version, v1.version, sizeof(v1.version));
+            memcpy(s_attempt.sha256, v1.sha256, sizeof(v1.sha256));
+            memcpy(s_attempt.target_label, v1.target_label,
+                   sizeof(v1.target_label));
+            memcpy(s_attempt.old_label, v1.old_label, sizeof(v1.old_label));
+            memcpy(s_attempt.old_version, v1.old_version,
+                   sizeof(v1.old_version));
+            s_attempt.stage = v1.stage;
+            s_attempt.reported_failed = v1.reported_failed;
+            s_attempt.started_epoch_s = v1.started_epoch_s;
+            ESP_LOGW(TAG,
+                     "attempt record migrated from v1 layout: %s stage=%d "
+                     "rel=%s",
+                     s_attempt.attempt_id, s_attempt.stage,
+                     s_attempt.release_id);
+        } else {
+            ESP_LOGW(TAG, "attempt record corrupt, ignored");
+        }
     } else if (err == ESP_OK) {
         ESP_LOGW(TAG, "attempt record corrupt, ignored");
     }
@@ -115,12 +170,31 @@ static esp_err_t attempt_write(nvs_handle_t h)
     return err;
 }
 
+/* T2-R2 #1: an input that would not fit its record field is a hard error -
+ * a silently truncated attempt id / release / version would corrupt the
+ * durable trail and desync it from the report JSON. Callers pass
+ * manifest-validated strings (release <= 127, version <= 255, sha 64 hex,
+ * labels <= 7, boot_id exactly 16 hex), so this only fires on misuse. */
+static bool str_fits(const char *s, size_t cap)
+{
+    return s != NULL && strlen(s) < cap;
+}
+
 esp_err_t ota_state_begin_attempt(const char *boot_id, unsigned seq,
                                   const char *release_id, const char *version,
                                   const char *sha256, const char *target_label,
                                   const char *old_label, const char *old_version,
                                   uint64_t epoch_s)
 {
+    if (!str_fits(boot_id, 17) || /* "%.16s-%03u" needs <= 16 + '-' + 3 */
+        !str_fits(release_id, sizeof(s_attempt.release_id)) ||
+        !str_fits(version, sizeof(s_attempt.version)) ||
+        !str_fits(sha256, sizeof(s_attempt.sha256)) ||
+        !str_fits(target_label, sizeof(s_attempt.target_label)) ||
+        !str_fits(old_label, sizeof(s_attempt.old_label)) ||
+        !str_fits(old_version, sizeof(s_attempt.old_version))) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     memset(&s_attempt, 0, sizeof(s_attempt));
     snprintf(s_attempt.attempt_id, sizeof(s_attempt.attempt_id), "%.16s-%03u",
              boot_id, seq % 1000u);
@@ -200,6 +274,12 @@ esp_err_t ota_state_clear_attempt(void)
 
 esp_err_t ota_state_blocklist_add(const char *release_id, const char *sha256)
 {
+    /* fail closed rather than silently truncating the "%s|%s" blob
+     * (T2-R2 #1); callers pass manifest-validated release/sha strings */
+    if (!str_fits(release_id, OTA_RELEASE_MAX) ||
+        !str_fits(sha256, OTA_SHA_MAX)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     if (ota_state_blocklist_hit(release_id, sha256)) {
         return ESP_OK;
     }
@@ -312,9 +392,12 @@ static esp_err_t rep_hdr_read(nvs_handle_t h, rep_hdr_t *hd)
     hd->head = 0;
     hd->count = 0;
     hd->seq = 0;
+    /* accept any record at least the current 6-byte header so a future
+     * extension (longer header) cannot strand the queue on downgrade;
+     * extra bytes are ignored, the layout stays prefix-compatible */
     uint8_t buf[8];
     size_t len = sizeof(buf);
-    if (nvs_get_blob(h, KEY_REP_HD, buf, &len) == ESP_OK && len == 6) {
+    if (nvs_get_blob(h, KEY_REP_HD, buf, &len) == ESP_OK && len >= 6) {
         hd->head = buf[0];
         hd->count = buf[1];
         hd->seq = (uint32_t)buf[2] | ((uint32_t)buf[3] << 8) |

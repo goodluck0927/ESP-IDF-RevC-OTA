@@ -15,6 +15,7 @@
 #include "esp_sntp.h"
 #include "esp_wifi.h"
 #include "esp_log.h"
+#include "maint_rpc.h"
 #include "nvs_flash.h"
 
 static const char *TAG = "net_link";
@@ -23,6 +24,27 @@ static bool s_got_ip;
 static bool s_time_trusted;
 static bool s_started;
 static bool s_sntp_ready;
+static int s_wifi_retries;
+
+static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id,
+                          void *data)
+{
+    (void)arg;
+    (void)base;
+    if (id == WIFI_EVENT_STA_START) {
+        ESP_LOGI(TAG, "wifi sta started");
+        esp_wifi_connect();
+    } else if (id == WIFI_EVENT_STA_CONNECTED) {
+        s_wifi_retries = 0;
+    } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t *ev = data;
+        ESP_LOGW(TAG, "wifi disconnected reason=%d", ev->reason);
+        maint_rpc_eventf("w", "wifi disconnected reason=%d", ev->reason);
+        if (s_wifi_retries++ < 8) {
+            esp_wifi_connect();
+        }
+    }
+}
 
 static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -65,6 +87,9 @@ esp_err_t net_link_start(const fw_config_t *cfg)
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return err;
     }
+    esp_netif_create_default_wifi_sta();
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                               &on_wifi_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                &on_got_ip, NULL));
 
@@ -82,7 +107,8 @@ esp_err_t net_link_start(const fw_config_t *cfg)
     strlcpy((char *)wc.sta.ssid, cfg->wifi.ssid, sizeof(wc.sta.ssid));
     strlcpy((char *)wc.sta.password, cfg->wifi.password,
             sizeof(wc.sta.password));
-    wc.sta.pmf_cfg.capable = true;
+    wc.sta.threshold.authmode = WIFI_AUTH_WPA_WPA2_PSK;
+    wc.sta.pmf_cfg.capable = false;
     wc.sta.pmf_cfg.required = false;
     err = esp_wifi_set_config(WIFI_IF_STA, &wc);
     if (err != ESP_OK) {

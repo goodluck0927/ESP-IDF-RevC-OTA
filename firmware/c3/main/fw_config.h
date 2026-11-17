@@ -109,6 +109,13 @@ const char *fw_config_err_name(fw_cfg_err_t e);
 fw_cfg_err_t fw_config_pack(const fw_config_t *cfg, uint8_t *out, size_t cap,
                             size_t *out_len);
 
+/* Wrap a caller-supplied JSON body (as sent by config.stage maintenance RPC)
+ * into the blob envelope: RCFG header + crc32(body). The CRC window is the
+ * body only - NOT the header - exactly what fw_config_unpack verifies. */
+fw_cfg_err_t fw_config_wrap_raw_json(const char *body_json, size_t body_len,
+                                     uint8_t *blob, size_t cap,
+                                     size_t *out_len);
+
 /* Unpack + CRC + JSON parse + schema checks. */
 fw_cfg_err_t fw_config_unpack(const uint8_t *blob, size_t len, fw_config_t *out);
 

@@ -5,7 +5,7 @@
  * import/activation, append-only reports and audits. `app.close()`
  * releases the database. All secrets stay in memory only.
  */
-import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import multipart from '@fastify/multipart';
 import { assignRequestId, otaErrorHandler, otaNotFoundHandler, sendOk } from './http.ts';
 import {
@@ -30,7 +30,7 @@ import {
 } from './releases.ts';
 import { activateRelease, getActivationResult, getActiveView } from './activation.ts';
 import { appendDeviceReport, getDeviceManifest, serveDeviceArtifact } from './device-api.ts';
-import { BOARD_ID_PATTERN, CHIP_PATTERN, DEVICE_ID_PATTERN } from './contracts-impl.ts';
+import { BOARD_ID_PATTERN, CHIP_PATTERN, DEVICE_ID_PATTERN } from './contracts-api.ts';
 
 export type { OtaServerDevice } from './auth.ts';
 
@@ -121,17 +121,22 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
   const serviceAuth: ServiceAuth = createServiceAuth(options.serviceToken);
 
   const logger = options.serverOptions?.logger ?? false;
+  // Fastify 5 deprecates the top-level `disableRequestLogging` flag
+  // (FSTDEP023). The supported equivalent is a LogController instance:
+  // fastify adopts it as its request-log controller and suppresses the
+  // request-lifecycle log lines exactly like the old flag did.
+  const requestLogController = new LogController({ disableRequestLogging: true });
   const app: FastifyInstance = options.serverOptions?.https === undefined
     ? Fastify({
         logger,
         bodyLimit: 64 * 1024,
-        disableRequestLogging: true,
+        logController: requestLogController,
       })
     : Fastify({
         logger,
         https: options.serverOptions.https,
         bodyLimit: 64 * 1024,
-        disableRequestLogging: true,
+        logController: requestLogController,
       }) as FastifyInstance;
 
   app.decorate('ota', {
@@ -172,15 +177,14 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
     { preHandler: requireServiceAuth },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const upload = await readReleaseMultipart(request, artifactDir);
-      let consumed = false;
       try {
         const result = importRelease(db, artifactDir, upload.manifestText, upload.staged, request.requestId);
-        consumed = true;
         return sendOk(reply, result.statusCode, result.data);
       } finally {
-        if (!consumed) {
-          discardStaged(upload.staged);
-        }
+        // The staged temp file is always dropped here: importRelease either
+        // moved it into artifact storage (nothing left to remove) or failed,
+        // and a failed import must not leak the upload file.
+        discardStaged(upload.staged);
       }
     },
   );

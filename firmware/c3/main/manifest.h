@@ -18,13 +18,18 @@
 extern "C" {
 #endif
 
-#define MANIFEST_MAX_FILES       2
+/* Field limits mirror packages/contracts/src (single semantic source):
+ *   release_id 1..127 chars (RELEASE_ID_PATTERN, shared.ts)
+ *   version / min_bootstrap_version <= 255 chars (MAX_TOTAL_LENGTH, semver.ts)
+ *   board_id <= 48 chars (LOWERCASE_ID_PATTERN, shared.ts)
+ * Buffers are limit + NUL. */
+#define MANIFEST_MAX_FILES       1    /* shared: files contains exactly one entry */
 #define MANIFEST_PATH_MAX        48
-#define MANIFEST_URL_MAX         160
+#define MANIFEST_URL_MAX         160  /* canonical URL worst case: 21+127+8 + NUL */
 #define MANIFEST_SHA256_HEX_LEN  64
-#define MANIFEST_VERSION_MAX     24
-#define MANIFEST_RELEASE_MAX     48
-#define MANIFEST_ID_MAX          32
+#define MANIFEST_VERSION_MAX     256  /* 255 + NUL */
+#define MANIFEST_RELEASE_MAX     128  /* 127 + NUL */
+#define MANIFEST_ID_MAX          49   /* 48 + NUL (board_id / chip / partition_layout) */
 
 /* Error codes (stable strings exposed via manifest_err_name). */
 typedef enum {
@@ -82,8 +87,8 @@ typedef struct {
     uint32_t slot_size;
 } manifest_device_info_t;
 
-/* Parse JSON into out (uses doc as scratch arena; doc must stay alive while
- * out string fields are read? No - all fields are copied into out). */
+/* Parse JSON into out (uses doc as scratch arena; every accepted field is
+ * fully copied into out, so out outlives doc independently). */
 manifest_err_t manifest_parse(const char *buf, size_t len, mj_doc *doc,
                               ota_manifest_t *out);
 

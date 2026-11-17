@@ -1,0 +1,22 @@
+{
+  "_comment": [
+    "TEMPLATE ONLY — placeholders, not real credentials.",
+    "Copy this file to a location OUTSIDE the repository (e.g. /etc/revc-ota/server.json)",
+    "and replace every <...> placeholder. Never commit a filled-in copy.",
+    "The schema is strict: unknown keys are rejected at startup, so remove the",
+    "_comment array before using the file.",
+    "All paths must be ABSOLUTE.",
+    "public_url must be https:// (the device fleet never talks plain HTTP)."
+  ],
+  "db_path": "/var/lib/revc-ota/ota.sqlite3",
+  "artifact_dir": "/var/lib/revc-ota/artifacts",
+  "service_token_file": "/etc/revc-ota/service.token",
+  "devices_file": "/etc/revc-ota/devices.json",
+  "listen_host": "127.0.0.1",
+  "listen_port": 8433,
+  "public_url": "https://<ota-host>:8443",
+  "tls_cert_file": "/etc/revc-ota/tls/server.crt",
+  "tls_key_file": "/etc/revc-ota/tls/server.key",
+  "allow_loopback_reverse_proxy": false,
+  "log_level": "info"
+}

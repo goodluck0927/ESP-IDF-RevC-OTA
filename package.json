@@ -16,6 +16,11 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "dev:ota": "tsx apps/monitor-server/src/start.ts --dev",
-    "start:ota": "tsx apps/monitor-server/src/start.ts"
+    "start:ota": "tsx apps/monitor-server/src/start.ts",
+    "ota": "tsx tools/ota-cli/src/bin.ts",
+    "ota:help": "tsx tools/ota-cli/src/bin.ts --help",
+    "ota:test": "npm run test -w @revc/ota-cli",
+    "ota:typecheck": "npm run typecheck -w @revc/ota-cli",
+    "ota:demo": "npm run demo:e2e -w @revc/ota-cli"
   }
 }

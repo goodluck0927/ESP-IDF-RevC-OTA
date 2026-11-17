@@ -11,7 +11,7 @@ import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { OtaError } from './errors.ts';
-import { RELEASE_ID_PATTERN } from './contracts-impl.ts';
+import { RELEASE_ID_PATTERN } from './contracts-api.ts';
 
 export const STAGING_DIR_NAME = '.staging';
 
@@ -79,13 +79,30 @@ export async function saveStagedFileFromStream(stream: Readable, stagingPath: st
     },
   });
   const out = fs.createWriteStream(stagingPath, { flags: 'wx' });
+  // Track whether the write stream has fully closed ('close' fires after the
+  // underlying fd is released). destroy() only schedules that; unlinking a
+  // file whose fd is still open fails on Windows (EPERM/EBUSY) and would
+  // leak the staged temp until the next boot.
+  let outClosed = false;
+  out.once('close', () => {
+    outClosed = true;
+  });
   try {
     await pipeline(stream, counter, out);
+    // The fsync is part of the same staging guarantee: if it fails (e.g. EIO)
+    // the caller never receives a StagedFile, so this function owns the .part
+    // cleanup and must not leave it behind. Rethrow the original error.
+    fsyncFile(stagingPath);
   } catch (err) {
     try {
       out.destroy();
     } catch {
       /* ignore */
+    }
+    if (!outClosed) {
+      await new Promise<void>((resolve) => {
+        out.once('close', () => resolve());
+      });
     }
     try {
       fs.rmSync(stagingPath, { force: true });
@@ -94,7 +111,6 @@ export async function saveStagedFileFromStream(stream: Readable, stagingPath: st
     }
     throw err;
   }
-  fsyncFile(stagingPath);
   return { path: stagingPath, size, sha256: hash.digest('hex') };
 }
 
@@ -221,6 +237,48 @@ export function resolveArtifactPath(artifactDir: string, releaseId: string, file
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new OtaError(500, 'ARTIFACT_MISSING', 'artifact path does not resolve to a regular file', {});
+  }
+  // The string-prefix containment above cannot see reparse points: a
+  // junction (creatable without admin rights on Windows) or symlinked
+  // release *directory* keeps the lexical path inside root while the real
+  // file lives outside. Compare real (fully resolved) paths instead, so the
+  // whole directory chain is verified to stay inside the real artifact root.
+  let realResolved: string;
+  let realRoot: string;
+  try {
+    realResolved = fs.realpathSync(resolved);
+    realRoot = fs.realpathSync(root);
+  } catch {
+    throw new OtaError(500, 'ARTIFACT_MISSING', 'artifact file is missing from storage', {});
+  }
+  const realPrefix = realRoot + path.sep;
+  if (realResolved !== realRoot && !realResolved.startsWith(realPrefix)) {
+    throw new OtaError(400, 'FILE_NOT_ALLOWED', 'artifact path resolves outside the artifact directory', {});
+  }
+  // Real-path containment alone still accepts a junction whose target lies
+  // *inside* the root: release A re-pointed at sibling release B serves B's
+  // bytes while the DB integrity headers still describe A. Mirror the write
+  // path (assertNoSymlinkInDirChain) and refuse any link in the release
+  // directory chain, wherever the target resolves. Runs after the real-path
+  // containment on purpose, so a root-escaping link keeps its existing
+  // "resolves outside" 400 result.
+  let chain = realRoot;
+  for (const part of releaseId.split(path.sep).filter((p) => p.length > 0)) {
+    chain = path.join(chain, part);
+    let chainStat: fs.Stats;
+    try {
+      chainStat = fs.lstatSync(chain);
+    } catch {
+      throw new OtaError(500, 'ARTIFACT_MISSING', 'artifact file is missing from storage', {});
+    }
+    if (chainStat.isSymbolicLink()) {
+      throw new OtaError(
+        400,
+        'FILE_NOT_ALLOWED',
+        'artifact release directory chain contains a link; refusing to follow',
+        {},
+      );
+    }
   }
   return resolved;
 }

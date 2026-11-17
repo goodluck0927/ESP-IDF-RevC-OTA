@@ -3,19 +3,17 @@
  *
  * Covers the modules with zero ESP-IDF dependencies:
  *   crc32 (IEEE vectors + streaming), semver (strict parse/compare),
- *   mini_json (strict parser), rpc_frame (codec/resync),
- *   manifest (parse+validate policy), fw_config (pack/unpack/validate/mask).
+ *   mini_json (strict parser + mj_escape_str), rpc_frame (codec/resync),
+ *   manifest (parse+validate policy), fw_config (pack/unpack/validate/mask/
+ *   wrap_raw_json), ev_ring (bounded concurrent event ring), confirm_policy
+ *   (confirmation decision matrix).
  *
- * Build (any C17 compiler):
+ * Build (any C17 compiler) and run for real via run_host_tests.ps1, or:
  *   cc -std=c17 -DFW_HOST_BUILD -I../main \
  *      test_portable.c ../main/crc32.c ../main/semver.c \
  *      ../main/mini_json.c ../main/rpc_frame.c ../main/manifest.c \
- *      ../main/fw_config.c -o test_portable && ./test_portable
- *
- * On the authoring machine no host C compiler exists (checked: gcc/cc/clang
- * cl all absent; WSL gcc absent) - the Python check_vectors.py provides
- * independent cross-validation of the CRC vectors meanwhile; the C suite
- * itself was NOT executed there. Report honestly: compiled==unverified.
+ *      ../main/fw_config.c ../main/ev_ring.c ../main/confirm_policy.c \
+ *      -o test_portable && ./test_portable
  *
  * Copyright (c) 2025 ESP-IDF-RevC-OTA project authors.
  * SPDX-License-Identifier: Apache-2.0
@@ -24,7 +22,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "confirm_policy.h"
 #include "crc32.h"
+#include "ev_ring.h"
 #include "fw_config.h"
 #include "manifest.h"
 #include "mini_json.h"
@@ -116,6 +116,35 @@ static void test_semver(void)
     CHECK(fw_semver_compare("1.2.3-alpha", "1.2.3-beta") == -1);
     /* build metadata ignored */
     CHECK(fw_semver_compare("1.2.3+b1", "1.2.3+b2") == 0);
+
+    /* T2-R2 #2: numeric components are capped at 2^31-1 (shared
+     * MAX_NUMERIC_COMPONENT) BEFORE accumulation - the old unsigned long
+     * accumulator wrapped 4294967297 -> 1 on 32-bit and accepted it */
+    CHECK(fw_semver_parse("2147483647.0.0", &v));
+    CHECK(fw_semver_parse("1.2147483647.0", &v));
+    CHECK(fw_semver_parse("1.2.2147483647", &v));
+    CHECK(!fw_semver_parse("2147483648.0.0", &v));
+    CHECK(!fw_semver_parse("1.2.4294967296", &v));
+    CHECK(!fw_semver_parse("1.2.4294967297", &v));
+    /* leading-zero numeric prerelease identifiers stay invalid */
+    CHECK(!fw_semver_parse("1.2.3-01", &v));
+    CHECK(fw_semver_parse("1.2.3-0a", &v));
+
+    /* T2-R2 #2: build metadata must contain only non-empty segments */
+    CHECK(!fw_semver_parse("1.2.3+a..b", &v));
+    CHECK(!fw_semver_parse("1.2.3+a.", &v));
+    CHECK(!fw_semver_parse("1.2.3+.a", &v));
+    CHECK(fw_semver_parse("1.2.3+ab-", &v));
+
+    /* T2-R2 #2: total length cap 255 (shared MAX_TOTAL_LENGTH) */
+    char big[300];
+    memset(big, 'a', sizeof(big));
+    memcpy(big, "1.2.3-", 6);
+    big[255] = '\0'; /* 6 + 249 = 255 chars: legal */
+    CHECK(fw_semver_parse(big, &v));
+    big[255] = 'a';
+    big[256] = '\0'; /* 256 chars: rejected, not truncated */
+    CHECK(!fw_semver_parse(big, &v));
 }
 
 /* ---------------- mini_json ---------------- */
@@ -171,6 +200,27 @@ static void test_mini_json(void)
     nested[p] = '\0';
     (void)deep;
     CHECK(mj_parse(&doc, nested, p) == MJ_ERR_DEPTH);
+
+    /* T2-R2 #1: escaped U+0000 is rejected in values AND keys - every
+     * string accessor is NUL-terminated, so an embedded NUL would change
+     * what consumers read ("a\u0000b" used to parse and then read as "a") */
+    CHECK(mj_parse(&doc, "{\"a\":\"x\\u0000y\"}",
+                   strlen("{\"a\":\"x\\u0000y\"}")) == MJ_ERR_NUL);
+    CHECK(mj_parse(&doc, "{\"a\\u0000b\":1}",
+                   strlen("{\"a\\u0000b\":1}")) == MJ_ERR_NUL);
+
+    /* T2-R2 #1: mj_str is strict - an over-length value fails with the
+     * output buffer untouched instead of silently truncating */
+    CHECK(mj_parse(&doc, "{\"a\":\"0123456789abcde\"}",
+                   strlen("{\"a\":\"0123456789abcde\"}")) == MJ_OK);
+    const mj_value *over = mj_get(&doc, mj_root(&doc), "a");
+    char small[8];
+    memset(small, 'Q', sizeof(small));
+    CHECK(over != NULL && !mj_str(&doc, over, small, sizeof(small)));
+    CHECK(small[0] == 'Q'); /* untouched by the failed copy */
+    char fits[18];
+    CHECK(mj_str(&doc, over, fits, sizeof(fits)));
+    CHECK_STR_EQ(fits, "0123456789abcde");
 }
 
 /* ---------------- rpc_frame ---------------- */
@@ -222,6 +272,7 @@ static void test_rpc_frame(void)
     for (size_t i = 0; i < flen; i++) {
         r = rpc_decoder_feed(&dec, &frame[i], 1, on_frame, NULL);
     }
+    CHECK(r == RPC_DEC_OK);
     CHECK(s_got_frames == 1);
 
     /* corrupted CRC -> BAD_CRC, decoder still usable afterwards */
@@ -232,6 +283,19 @@ static void test_rpc_frame(void)
           RPC_DEC_BAD_CRC);
     CHECK(dec.frames_bad_crc == 1 && s_got_frames == 0);
     frame[flen - 1] ^= 0xFF;
+
+    /* zero-length payload frame round-trip (plen=0 skips straight to CRC) */
+    rpc_decoder_reset(&dec);
+    s_got_frames = 0;
+    uint8_t eframe[64];
+    size_t empty_flen = 0;
+    CHECK(rpc_frame_encode(eframe, sizeof(eframe), RPC_FLAG_RESPONSE,
+                           (const uint8_t *)"", 0, &empty_flen) == 0);
+    CHECK(empty_flen == RPC_FRAME_OVERHEAD);
+    CHECK(rpc_decoder_feed(&dec, eframe, empty_flen, on_frame, NULL) ==
+          RPC_DEC_OK);
+    CHECK(s_got_frames == 1 && s_last_payload[0] == '\0');
+    CHECK(dec.frames_ok == 1);
 
     /* resync: boot-log garbage, then two valid frames */
     rpc_decoder_reset(&dec);
@@ -255,6 +319,24 @@ static void test_rpc_frame(void)
     CHECK(strcmp(s_last_payload, pl2) == 0 &&
           s_last_flags == RPC_FLAG_EVENT);
 
+    /* bad-CRC frame followed by a valid frame in ONE feed: BAD_CRC is the
+     * first notable result and the decoder still resyncs and delivers */
+    rpc_decoder_reset(&dec);
+    s_got_frames = 0;
+    static uint8_t two[2 * RPC_MAX_FRAME];
+    size_t corrupt_len = 0;
+    CHECK(rpc_frame_encode(two, sizeof(two), RPC_FLAG_RESPONSE,
+                           (const uint8_t *)pl, strlen(pl), &corrupt_len) == 0);
+    two[corrupt_len - 1] ^= 0xFF; /* corrupt the first frame's CRC */
+    size_t good_len = 0;
+    CHECK(rpc_frame_encode(&two[corrupt_len], sizeof(two) - corrupt_len,
+                           RPC_FLAG_EVENT, (const uint8_t *)pl2,
+                           strlen(pl2), &good_len) == 0);
+    CHECK(rpc_decoder_feed(&dec, two, corrupt_len + good_len, on_frame, NULL) ==
+          RPC_DEC_BAD_CRC);
+    CHECK(s_got_frames == 1 && dec.frames_ok == 1 &&
+          dec.frames_bad_crc == 1);
+
     /* oversized length -> BAD_LEN */
     rpc_decoder_reset(&dec);
     uint8_t bad[16] = { RPC_MAGIC0, RPC_MAGIC1, RPC_VERSION, 0x00 };
@@ -263,13 +345,18 @@ static void test_rpc_frame(void)
     CHECK(rpc_decoder_feed(&dec, bad, sizeof(bad), on_frame, NULL) ==
           RPC_DEC_BAD_LEN);
 
-    /* reserved flag bits -> BAD_FLAGS */
+    /* reserved flag bits: encoder refuses them (design §15.2 "其余必须0"),
+     * decoder must still reject a hand-built frame that carries one */
     rpc_decoder_reset(&dec);
     s_got_frames = 0;
+    uint8_t badflags[64];
     size_t badflen = 0;
-    CHECK(rpc_frame_encode(bad, sizeof(bad), 0x08 /* reserved */,
+    CHECK(rpc_frame_encode(badflags, sizeof(badflags), 0x08 /* reserved */,
+                           (const uint8_t *)pl, strlen(pl), &badflen) == -1);
+    CHECK(rpc_frame_encode(badflags, sizeof(badflags), 0,
                            (const uint8_t *)pl, strlen(pl), &badflen) == 0);
-    CHECK(rpc_decoder_feed(&dec, bad, badflen, on_frame, NULL) ==
+    badflags[3] |= 0x08; /* decoder checks flags before CRC, stale CRC is ok */
+    CHECK(rpc_decoder_feed(&dec, badflags, badflen, on_frame, NULL) ==
           RPC_DEC_BAD_FLAGS);
     CHECK(s_got_frames == 0);
 
@@ -277,6 +364,21 @@ static void test_rpc_frame(void)
     CHECK(rpc_frame_encode(frame, sizeof(frame), 0,
                            (const uint8_t *)pl, RPC_MAX_PAYLOAD + 1,
                            &flen) == -1);
+
+    /* T2-R2 #4 (EXEC-4): NULL payload with a non-zero length is an explicit
+     * encoder error - the old path skipped the memcpy but still CRCed
+     * payload_len bytes of uninitialized memory */
+    CHECK(rpc_frame_encode(frame, sizeof(frame), RPC_FLAG_RESPONSE, NULL, 5,
+                           &flen) == -1);
+    /* NULL with length 0 stays legal and round-trips as an empty frame */
+    size_t nulllen = 0;
+    CHECK(rpc_frame_encode(eframe, sizeof(eframe), RPC_FLAG_RESPONSE, NULL, 0,
+                           &nulllen) == 0);
+    rpc_decoder_reset(&dec);
+    s_got_frames = 0;
+    CHECK(rpc_decoder_feed(&dec, eframe, nulllen, on_frame, NULL) ==
+          RPC_DEC_OK);
+    CHECK(s_got_frames == 1 && s_last_payload[0] == '\0');
 }
 
 /* ---------------- manifest ---------------- */
@@ -284,11 +386,12 @@ static void test_rpc_frame(void)
 static const char *VALID_MANIFEST =
     "{\"schema_version\":1,\"release_id\":\"rel-2025-001\","
     "\"artifact_type\":\"application\",\"version\":\"1.2.3\","
+    "\"min_bootstrap_version\":\"0.1.0\","
     "\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\","
     "\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,"
     "\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\","
     "\"size\":1048576,\"sha256\":"
-    "\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\","
+    "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
     "\"url\":\"/device/v1/ota/files/rel-2025-001/app.bin\"}]}";
 
 static manifest_device_info_t dev_info(void)
@@ -311,6 +414,44 @@ static manifest_err_t try_parse(const char *json, ota_manifest_t *m,
     return manifest_parse(json, strlen(json), doc, m);
 }
 
+/* Assemble a manifest JSON for boundary cases; minbs==NULL omits the
+ * min_bootstrap_version field entirely. Returns 0 on truncation. */
+static size_t mk_manifest(char *out, size_t cap, const char *release_id,
+                          const char *version, const char *minbs,
+                          long long schema_version, long long cmin,
+                          long long cmax, const char *sha, const char *url)
+{
+    char head[512];
+    int n = snprintf(head, sizeof(head),
+                     "{\"schema_version\":%lld,\"release_id\":\"%s\","
+                     "\"artifact_type\":\"application\",\"version\":\"%s\",",
+                     schema_version, release_id, version);
+    if (n < 0 || (size_t)n >= sizeof(head)) {
+        return 0;
+    }
+    size_t pos = (size_t)n;
+    if (minbs != NULL) {
+        n = snprintf(&head[pos], sizeof(head) - pos,
+                     "\"min_bootstrap_version\":\"%s\",", minbs);
+        if (n < 0 || (size_t)n >= sizeof(head) - pos) {
+            return 0;
+        }
+        pos += (size_t)n;
+    }
+    n = snprintf(out, cap,
+                 "%s"
+                 "\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\","
+                 "\"partition_layout\":\"legacy-c3-4m-v1\","
+                 "\"config_schema_min\":%lld,\"config_schema_max\":%lld,"
+                 "\"files\":[{\"path\":\"app.bin\",\"size\":1,"
+                 "\"sha256\":\"%s\",\"url\":\"%s\"}]}",
+                 head, cmin, cmax, sha, url);
+    if (n < 0 || (size_t)n >= cap) {
+        return 0;
+    }
+    return (size_t)n;
+}
+
 static void test_manifest(void)
 {
     mj_doc doc;
@@ -327,6 +468,21 @@ static void test_manifest(void)
     CHECK(!manifest_is_newer(&m, "1.2.3"));
     CHECK(!manifest_is_newer(&m, "1.2.4"));
 
+    /* Device HTTP responses wrap payloads in {"data":...,"request_id":...}.
+     * Accept only an object data envelope; malformed envelopes still fail at
+     * schema_version rather than being interpreted as manifests. */
+    static char envelope[1024];
+    int envelope_len = snprintf(envelope, sizeof(envelope),
+                                "{\"data\":%s,\"request_id\":\"req-1\"}",
+                                VALID_MANIFEST);
+    CHECK(envelope_len > 0 && (size_t)envelope_len < sizeof(envelope));
+    CHECK(try_parse(envelope, &m, &doc) == MANIFEST_OK);
+    CHECK_STR_EQ(m.release_id, "rel-2025-001");
+    CHECK(try_parse("{\"data\":\"broken\",\"request_id\":\"req-2\"}",
+                    &m, &doc) == MANIFEST_ERR_SCHEMA_VERSION);
+    CHECK(try_parse("{\"request_id\":\"req-3\"}", &m, &doc) ==
+          MANIFEST_ERR_SCHEMA_VERSION);
+
     /* profile_bundle explicitly rejected in M0 */
     static char pb[512];
     snprintf(pb, sizeof(pb),
@@ -336,7 +492,7 @@ static void test_manifest(void)
              "\"partition_layout\":\"legacy-c3-4m-v1\","
              "\"config_schema_min\":1,\"config_schema_max\":1,"
              "\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":"
-             "\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+             "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
              "AAAA\",\"url\":\"/device/v1/ota/files/rel-b/app.bin\"}]}");
     manifest_err_t pe = try_parse(pb, &m, &doc);
     CHECK(pe == MANIFEST_ERR_ARTIFACT_TYPE || pe == MANIFEST_ERR_PROFILE_BUNDLE);
@@ -346,25 +502,29 @@ static void test_manifest(void)
         manifest_err_t want;
     } cases[] = {
         /* wrong chip */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32s3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_CHIP },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32s3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_CHIP },
         /* wrong board */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"other\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_BOARD },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"other\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_BOARD },
         /* wrong layout */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"revc-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_LAYOUT },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"revc-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_LAYOUT },
         /* schema outside device range */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":2,\"config_schema_max\":2,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_CONFIG_SCHEMA },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":2,\"config_schema_max\":2,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_CONFIG_SCHEMA },
         /* bootstrap too new */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"min_bootstrap_version\":\"9.9.9\",\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_BOOTSTRAP },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"min_bootstrap_version\":\"9.9.9\",\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_BOOTSTRAP },
         /* path not app.bin */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"evil.bin\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_FILE },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"evil.bin\",\"size\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_FILE },
         /* traversal url */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"/device/v1/ota/../secret/app.bin\"}]}", MANIFEST_ERR_URL },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/../secret/app.bin\"}]}", MANIFEST_ERR_URL },
         /* non-same-origin absolute url */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"https://evil.example/app.bin\"}]}", MANIFEST_ERR_URL },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"https://evil.example/app.bin\"}]}", MANIFEST_ERR_URL },
         /* bad sha charset */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"ZZZZ\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_SHA },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"ZZZZ\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_SHA },
         /* size beyond slot */
-        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":9999999,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_SIZE },
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":9999999,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_SIZE },
+        /* size exactly at the slot boundary: accepted */
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":2031616,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_OK },
+        /* zero-size artifact rejected */
+        { "{\"schema_version\":1,\"release_id\":\"r\",\"artifact_type\":\"application\",\"version\":\"9.0.0\",\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\",\"board_id\":\"revc-v1\",\"partition_layout\":\"legacy-c3-4m-v1\",\"config_schema_min\":1,\"config_schema_max\":1,\"files\":[{\"path\":\"app.bin\",\"size\":0,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"/device/v1/ota/files/r/app.bin\"}]}", MANIFEST_ERR_SIZE },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         manifest_err_t e = try_parse(cases[i].json, &m, &doc);
@@ -383,10 +543,140 @@ static void test_manifest(void)
     d.partition_layout = NULL;
     CHECK(try_parse(VALID_MANIFEST, &m, &doc) == MANIFEST_OK);
     CHECK(manifest_validate(&m, &d) == MANIFEST_ERR_LAYOUT);
+    d.partition_layout = "legacy-c3-4m-v1"; /* restore for the cases below */
 
-    /* sha compare is case-insensitive */
-    CHECK(manifest_sha_equal("ABCD", "abcd"));
-    CHECK(!manifest_sha_equal("ABCD", "abce"));
+    /* sha compare is plain equality over strict lowercase hex64
+     * (uppercase is rejected at parse upstream, never normalized) */
+    const char *sha_lower = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            "aaaaaaaaaaaaaaaaaaaaaaaa";
+    const char *sha_other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            "aaaaaaaaaaaaaaaaaaaaaaab";
+    CHECK(!manifest_sha_equal(sha_lower, sha_other));
+    /* not hex64-shaped inputs compare unequal */
+    CHECK(!manifest_sha_equal(sha_lower, "ABCD"));
+    CHECK(!manifest_sha_equal("ABCD", "ABCD"));
+
+    /* ---- T2-R2 #3: shared-contract boundary regressions ---- */
+    static char mb[1600];
+    static const char *SHA64 =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    static const char *SHA64_UPPER =
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    manifest_device_info_t dhi = dev_info();
+    dhi.config_schema = 65535;
+
+    /* release_id at the 127-char shared maximum with the matching
+     * canonical url: accepted end to end */
+    char rel127[128];
+    memset(rel127, '0', sizeof(rel127) - 1);
+    rel127[126] = '1';
+    rel127[127] = '\0';
+    char url_canon[192];
+    CHECK(snprintf(url_canon, sizeof(url_canon),
+                   "/device/v1/ota/files/%s/app.bin", rel127) > 0);
+    CHECK(mk_manifest(mb, sizeof(mb), rel127, "1.2.3", "0.1.0", 1, 1, 1,
+                      SHA64, url_canon) > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_OK);
+    CHECK(manifest_validate(&m, &d) == MANIFEST_OK);
+
+    /* one over the maximum: rejected, not truncated */
+    char rel128[129];
+    memcpy(rel128, rel127, 127);
+    rel128[127] = '2';
+    rel128[128] = '\0';
+    CHECK(mk_manifest(mb, sizeof(mb), rel128, "1.2.3", "0.1.0", 1, 1, 1,
+                      SHA64, "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_FIELD);
+
+    /* release_id charset per shared RELEASE_ID_PATTERN */
+    CHECK(mk_manifest(mb, sizeof(mb), "R100", "1.2.3", "0.1.0", 1, 1, 1,
+                      SHA64, "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_FIELD);
+    CHECK(mk_manifest(mb, sizeof(mb), "r..x", "1.2.3", "0.1.0", 1, 1, 1,
+                      SHA64, "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_FIELD);
+    CHECK(mk_manifest(mb, sizeof(mb), ".hidden", "1.2.3", "0.1.0", 1, 1, 1,
+                      SHA64, "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_FIELD);
+
+    /* schema_version compared BEFORE narrowing: 2^32+1 must not wrap to 1 */
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "0.1.0", 4294967297LL, 1,
+                      1, SHA64, "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_SCHEMA_VERSION);
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "0.1.0", 2, 1, 1, SHA64,
+                      "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_SCHEMA_VERSION);
+
+    /* config schema range is 1..65535 (shared CONFIG_SCHEMA limits) */
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "0.1.0", 1, 65535, 65535,
+                      SHA64, "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_OK);
+    CHECK(manifest_validate(&m, &dhi) == MANIFEST_OK);
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "0.1.0", 1, 1, 65536,
+                      SHA64, "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_RANGE);
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "0.1.0", 1, 0, 1, SHA64,
+                      "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_RANGE);
+
+    /* min_bootstrap_version is required and must be valid SemVer */
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", NULL, 1, 1, 1, SHA64,
+                      "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_FIELD);
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "", 1, 1, 1, SHA64,
+                      "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_FIELD);
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "abc", 1, 1, 1, SHA64,
+                      "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_VERSION);
+
+    /* url must equal the canonical form for the manifest's release_id */
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "0.1.0", 1, 1, 1, SHA64,
+                      "/device/v1/ota/files/other-release/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_OK);
+    CHECK(manifest_validate(&m, &d) == MANIFEST_ERR_URL);
+
+    /* sha: 65 chars and uppercase are both rejected at parse */
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "0.1.0", 1, 1, 1,
+                      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                      "aaaaaaaaaaaaaaaaa", /* 65 chars */
+                      "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_SHA);
+    CHECK(mk_manifest(mb, sizeof(mb), "r", "1.2.3", "0.1.0", 1, 1, 1,
+                      SHA64_UPPER, "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_SHA);
+
+    /* version: 255-char SemVer accepted; 256 chars rejected, not truncated */
+    char ver255[256];
+    memset(ver255, 'a', sizeof(ver255));
+    memcpy(ver255, "1.2.3-", 6);
+    ver255[255] = '\0';
+    CHECK(mk_manifest(mb, sizeof(mb), "r", ver255, "0.1.0", 1, 1, 1, SHA64,
+                      "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_OK);
+    CHECK(manifest_validate(&m, &d) == MANIFEST_OK);
+    char ver256[257];
+    memset(ver256, 'a', sizeof(ver256));
+    memcpy(ver256, "1.2.3-", 6);
+    ver256[256] = '\0';
+    CHECK(mk_manifest(mb, sizeof(mb), "r", ver256, "0.1.0", 1, 1, 1, SHA64,
+                      "/device/v1/ota/files/r/app.bin") > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_FIELD);
+
+    /* files[] with two entries: shared allows exactly one */
+    CHECK(snprintf(mb, sizeof(mb),
+                   "{\"schema_version\":1,\"release_id\":\"r\","
+                   "\"artifact_type\":\"application\",\"version\":\"1.2.3\","
+                   "\"min_bootstrap_version\":\"0.1.0\",\"chip\":\"esp32c3\","
+                   "\"board_id\":\"revc-v1\",\"partition_layout\":"
+                   "\"legacy-c3-4m-v1\",\"config_schema_min\":1,"
+                   "\"config_schema_max\":1,\"files\":["
+                   "{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"%s\","
+                   "\"url\":\"/device/v1/ota/files/r/app.bin\"},"
+                   "{\"path\":\"app.bin\",\"size\":1,\"sha256\":\"%s\","
+                   "\"url\":\"/device/v1/ota/files/r/app.bin\"}]}",
+                   SHA64, SHA64) > 0);
+    CHECK(try_parse(mb, &m, &doc) == MANIFEST_ERR_FILE);
 }
 
 /* ---------------- fw_config ---------------- */
@@ -471,6 +761,12 @@ static void test_fw_config(void)
     v.ntp.interval_ms = 15000; /* exactly at the floor: accepted */
     CHECK(fw_config_validate(&v, NULL, NULL) == CFG_OK);
     v = sample_config();
+    v.ntp.interval_ms = 86400000; /* exactly at the 24 h ceiling: accepted */
+    CHECK(fw_config_validate(&v, NULL, NULL) == CFG_OK);
+    v = sample_config();
+    v.ntp.interval_ms = 86400001; /* above the 24 h ceiling */
+    CHECK(fw_config_validate(&v, NULL, NULL) == CFG_ERR_NTP_INTERVAL);
+    v = sample_config();
     strcpy(v.ota.base_url, "http://ota.example.internal");
     CHECK(fw_config_validate(&v, NULL, NULL) == CFG_ERR_OTA_URL);
     v = sample_config();
@@ -509,6 +805,191 @@ static void test_fw_config(void)
     CHECK(fw_config_masked_json(&empty, mj, sizeof(mj)));
     CHECK(strstr(mj, "\"wifi\":null") != NULL);
     CHECK(strstr(mj, "\"ota\":null") != NULL);
+
+    /* partially provisioned config is NOT factory state: empty gateway_id
+     * with any section present must still be rejected */
+    fw_config_t partial = empty;
+    partial.wifi_present = true;
+    strcpy(partial.wifi.ssid, "factory-net");
+    CHECK(fw_config_validate(&partial, NULL, NULL) == CFG_ERR_GATEWAY_ID);
+    /* on-device identity binding: even the factory default can never pass
+     * the real board/layout expectation, so it cannot be committed on-device */
+    CHECK(fw_config_validate(&empty, "revc-v1", NULL) == CFG_ERR_BOARD);
+    CHECK(fw_config_validate(&empty, NULL, "legacy-c3-4m-v1") ==
+          CFG_ERR_LAYOUT);
+
+    /* T2-R1 #1 regression: only the true unconfigured template may take the
+     * factory early-exit. Mutating any identity field (revision, chip
+     * binding) must fall through to full validation and fail instead of
+     * silently validating as factory state (coordinator repro:
+     * revision=999 + chip=esp8266 used to validate=ok) */
+    fw_config_t notfactory = empty;
+    notfactory.revision = 999;
+    strcpy(notfactory.chip_binding, "esp8266");
+    CHECK(fw_config_validate(&notfactory, NULL, NULL) == CFG_ERR_GATEWAY_ID);
+    notfactory = empty;
+    strcpy(notfactory.chip_binding, "esp8266");
+    CHECK(fw_config_validate(&notfactory, NULL, NULL) == CFG_ERR_GATEWAY_ID);
+    /* a wrong chip binding on an otherwise complete config is a mismatch */
+    v = sample_config();
+    strcpy(v.chip_binding, "esp8266");
+    CHECK(fw_config_validate(&v, NULL, NULL) == CFG_ERR_CHIP);
+
+    /* T2-R1 #2 regression: interval values outside uint32_t are rejected
+     * BEFORE narrowing - 4294982296 wraps to exactly 15000 (the NTP floor)
+     * under a uint32_t cast, which used to validate=ok */
+    const char *wrap_ntp =
+        "{\"schema_version\":1,\"gateway_id\":\"\",\"board_id\":\"\","
+        "\"partition_layout\":\"\",\"chip_binding\":\"\",\"revision\":0,"
+        "\"ntp\":{\"server\":\"pool.example.internal\",\"port\":123,"
+        "\"interval_ms\":4294982296}}";
+    CHECK(fw_config_wrap_raw_json(wrap_ntp, strlen(wrap_ntp), blob,
+                                  sizeof(blob), &blen) == CFG_OK);
+    CHECK(fw_config_unpack(blob, blen, &back) == CFG_ERR_NTP_INTERVAL);
+    const char *wrap_ota =
+        "{\"schema_version\":1,\"gateway_id\":\"\",\"board_id\":\"\","
+        "\"partition_layout\":\"\",\"chip_binding\":\"\",\"revision\":0,"
+        "\"ota\":{\"base_url\":\"https://ota.example.internal\","
+        "\"device_token\":\"0123456789abcdef0123456789abcdef\","
+        "\"trust_ca_pem\":\"-----BEGIN CERTIFICATE-----\\nMIIB\\n"
+        "-----END CERTIFICATE-----\\n\","
+        "\"check_interval_ms\":4294967296}}";
+    CHECK(fw_config_wrap_raw_json(wrap_ota, strlen(wrap_ota), blob,
+                                  sizeof(blob), &blen) == CFG_OK);
+    CHECK(fw_config_unpack(blob, blen, &back) == CFG_ERR_OTA_INTERVAL);
+    const char *neg_ntp =
+        "{\"schema_version\":1,\"gateway_id\":\"\",\"board_id\":\"\","
+        "\"partition_layout\":\"\",\"chip_binding\":\"\",\"revision\":0,"
+        "\"ntp\":{\"server\":\"pool.example.internal\",\"port\":123,"
+        "\"interval_ms\":-15000}}";
+    CHECK(fw_config_wrap_raw_json(neg_ntp, strlen(neg_ntp), blob,
+                                  sizeof(blob), &blen) == CFG_OK);
+    CHECK(fw_config_unpack(blob, blen, &back) == CFG_ERR_NTP_INTERVAL);
+
+    /* T2-R1 #3 regression: masked JSON must stay parseable when external
+     * strings carry quotes/backslashes (the coordinator repro queued a
+     * legal quoted SSID and got unparseable output), and values must
+     * survive the blob round-trip unharmed */
+    mj_doc mjdoc;
+    v = sample_config();
+    strcpy(v.wifi.ssid, "quote\"and\\slash");
+    CHECK(fw_config_pack(&v, blob, sizeof(blob), &blen) == CFG_OK);
+    CHECK(fw_config_unpack(blob, blen, &back) == CFG_OK);
+    CHECK_STR_EQ(back.wifi.ssid, "quote\"and\\slash");
+    CHECK(fw_config_masked_json(&back, mj, sizeof(mj)));
+    CHECK(mj_parse(&mjdoc, mj, strlen(mj)) == MJ_OK);
+    CHECK(strstr(mj, "quote\\\"and\\\\slash") != NULL);
+}
+
+/* ---------------- ev_ring (T2-R1 #5) ---------------- */
+
+/* counter lock: proves the bounded-critical-section contract holds without
+ * any real RTOS (host suite is single-threaded; the callbacks model what
+ * portENTER_CRITICAL/exit wrap on target) */
+static int s_lock_depth;
+static void lock_enter(void *arg)
+{
+    (void)arg;
+    s_lock_depth++;
+}
+
+static void lock_exit(void *arg)
+{
+    (void)arg;
+    s_lock_depth--;
+}
+
+static void test_ev_ring(void)
+{
+    ev_ring_t ring;
+    ev_event_t ev;
+    uint32_t dropped = 99, tx_failed = 99;
+
+    ev_ring_init(&ring, lock_enter, lock_exit, NULL);
+    CHECK(ev_ring_pending(&ring) == 0);
+    CHECK(!ev_ring_take_for_send(&ring, &ev));
+    ev_ring_stats(&ring, &dropped, &tx_failed);
+    CHECK(dropped == 0 && tx_failed == 0);
+
+    /* produce/take round-trip preserves text/sev/timestamp and assigns
+     * 1-based sequence numbers */
+    CHECK(ev_ring_produce(&ring, "ota download ok", "info", 1000) == 1);
+    CHECK(ev_ring_produce(&ring, "ota verify ok", "info", 1100) == 2);
+    CHECK(ev_ring_pending(&ring) == 2);
+    CHECK(ev_ring_take_for_send(&ring, &ev));
+    CHECK_STR_EQ(ev.text, "ota download ok");
+    CHECK_STR_EQ(ev.sev, "info");
+    CHECK(ev.t_ms == 1000 && ev.seq == 1);
+    CHECK(ev_ring_pending(&ring) == 1);
+    CHECK(ev_ring_take_for_send(&ring, &ev));
+    CHECK(ev.seq == 2);
+    CHECK(!ev_ring_take_for_send(&ring, &ev));
+
+    /* history retention: consumed events stay visible in the snapshot,
+     * newest first (status.get contract) */
+    ev_event_t snap[EV_RING_CAP];
+    int n = ev_ring_snapshot_newest_first(&ring, snap, EV_RING_CAP);
+    CHECK(n == 2);
+    CHECK_STR_EQ(snap[0].text, "ota verify ok");
+    CHECK_STR_EQ(snap[1].text, "ota download ok");
+
+    /* tx failure accounting: consumed either way, counted when noted */
+    CHECK(ev_ring_produce(&ring, "reboot scheduled", "warn", 1200) == 3);
+    CHECK(ev_ring_take_for_send(&ring, &ev));
+    CHECK(ev_ring_pending(&ring) == 0);
+    ev_ring_note_tx_failed(&ring);
+    ev_ring_stats(&ring, &dropped, &tx_failed);
+    CHECK(dropped == 0 && tx_failed == 1);
+
+    /* overwrite-oldest: beyond EV_RING_CAP the oldest pending event is
+     * dropped and counted, pending count stays capped */
+    ev_ring_init(&ring, NULL, NULL, NULL);
+    for (int i = 0; i < EV_RING_CAP + 4; i++) {
+        char text[EV_TEXT_MAX];
+        snprintf(text, sizeof(text), "event-%d", i);
+        (void)ev_ring_produce(&ring, text, "info", (uint64_t)i);
+    }
+    CHECK(ev_ring_pending(&ring) == EV_RING_CAP);
+    ev_ring_stats(&ring, &dropped, &tx_failed);
+    CHECK(dropped == 4);
+    /* the four oldest (event-0..3) are gone; event-4 is the next to send */
+    CHECK(ev_ring_take_for_send(&ring, &ev));
+    CHECK_STR_EQ(ev.text, "event-4");
+    /* seq numbers keep counting: event-4 was the 5th event produced */
+    CHECK(ev.seq == 5);
+
+    /* truncation guard: over-long text/sev are clipped at the buffer size
+     * (documented producer behavior), not overflowing */
+    ev_ring_init(&ring, NULL, NULL, NULL);
+    char big_text[200];
+    memset(big_text, 'x', sizeof(big_text));
+    big_text[sizeof(big_text) - 1] = '\0';
+    (void)ev_ring_produce(&ring, big_text, "critical+", 0);
+    CHECK(ev_ring_take_for_send(&ring, &ev));
+    CHECK(strlen(ev.text) == EV_TEXT_MAX - 1);
+    CHECK(strlen(ev.sev) == EV_SEV_MAX - 1);
+    CHECK(ev.text[EV_TEXT_MAX - 1] == '\0');
+
+    /* every public path ran its bounded critical section symmetrically */
+    CHECK(s_lock_depth == 0);
+}
+
+/* ---------------- confirm_policy (T2-R1 #4) ---------------- */
+
+static void test_confirm_policy(void)
+{
+    /* selftest failed: roll back no matter what the mark reports */
+    CHECK(confirm_policy_decide(false, 0) == CONFIRM_ROLLBACK);
+    CHECK(confirm_policy_decide(false, -1) == CONFIRM_ROLLBACK);
+
+    /* selftest ok + durable mark ok: confirm */
+    CHECK(confirm_policy_decide(true, 0) == CONFIRM_CONFIRMED);
+
+    /* selftest ok but mark_app_valid failed: the old code advanced the
+     * stage and reported "applied" anyway - this is the T2-R1 #4 defect;
+     * the policy must now keep the image pending-verify */
+    CHECK(confirm_policy_decide(true, -1) == CONFIRM_MARK_FAILED);
+    CHECK(confirm_policy_decide(true, 5) == CONFIRM_MARK_FAILED);
 }
 
 int main(void)
@@ -519,6 +1000,8 @@ int main(void)
     test_rpc_frame();
     test_manifest();
     test_fw_config();
+    test_ev_ring();
+    test_confirm_policy();
 
     printf("%d checks, %d failed\n", s_run, s_fail);
     return s_fail == 0 ? 0 : 1;

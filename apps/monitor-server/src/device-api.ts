@@ -16,13 +16,13 @@ import { nowMs, stableStringify, type OtaDatabase } from './db.ts';
 import {
   assertSemVer,
   compareSemVer,
-  parseApplicationManifest,
-  parseOtaReport,
+  parseManifest,
+  parseReport,
   isTerminalReportStatus,
-  UUID_PATTERN,
+  ATTEMPT_ID_PATTERN,
   type ApplicationManifest,
   type OtaReport,
-} from './contracts-impl.ts';
+} from './contracts-api.ts';
 import { getReleaseRow, type ReleaseRow } from './releases.ts';
 import { getActivePointer } from './activation.ts';
 import { resolveArtifactPath } from './artifacts.ts';
@@ -132,7 +132,7 @@ export function getDeviceManifest(
       release_id: active.release_id,
     });
   }
-  const manifest = parseApplicationManifest(JSON.parse(release.manifest_json));
+  const manifest = parseManifest(JSON.parse(release.manifest_json));
   if (configSchema !== undefined && (configSchema < manifest.config_schema_min || configSchema > manifest.config_schema_max)) {
     throw new OtaError(422, 'CONFIG_SCHEMA_INCOMPATIBLE', 'device config schema is outside the release range', {
       device_config_schema: configSchema,
@@ -169,8 +169,8 @@ export function serveDeviceArtifact(
     board_id: release.board_id,
     partition_layout: release.partition_layout,
   });
-  const manifest = parseApplicationManifest(JSON.parse(release.manifest_json));
-  const allowed = manifest.files.map((f) => f.path);
+  const manifest = parseManifest(JSON.parse(release.manifest_json));
+  const allowed: string[] = manifest.files.map((f) => f.path);
   if (!allowed.includes(filename)) {
     throw new OtaError(400, 'FILE_NOT_ALLOWED', 'requested file is not part of the release manifest', {
       allowed,
@@ -201,7 +201,7 @@ export function appendDeviceReport(
   body: unknown,
   requestId: string,
 ): ReportReply {
-  const report: OtaReport = parseOtaReport(body);
+  const report: OtaReport = parseReport(body);
   if (report.device_id !== device.device_id) {
     throw new OtaError(403, 'DEVICE_MISMATCH', 'report device_id does not match the authenticated device', {});
   }
@@ -314,5 +314,5 @@ function terminalExists(db: OtaDatabase, attemptId: string): boolean {
 }
 
 export function isValidAttemptId(attemptId: string): boolean {
-  return UUID_PATTERN.test(attemptId);
+  return ATTEMPT_ID_PATTERN.test(attemptId);
 }

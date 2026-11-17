@@ -10,9 +10,9 @@ import fs from 'node:fs';
 import type { FastifyRequest } from 'fastify';
 import { OtaError } from './errors.ts';
 import { validateApplicationImage } from './esp-image.ts';
-import { cleanStaging, ensureArtifactRoot, moveStagedFile, newStagingPath, removeOrphanArtifactDir, saveStagedFileFromStream, type StagedFile } from './artifacts.ts';
+import { cleanStaging, ensureArtifactRoot, moveStagedFile, newStagingPath, removeOrphanArtifactDir, saveStagedFileFromStream, sha256FileSync, type StagedFile } from './artifacts.ts';
 import { AUDIT_ACTIONS, nowMs, stableStringify, writeAudit, writeAuditBestEffort, type OtaDatabase } from './db.ts';
-import { parseApplicationManifest, type ApplicationManifest } from './contracts-impl.ts';
+import { parseManifest, type ApplicationManifest } from './contracts-api.ts';
 
 export const MAX_ARTIFACT_BYTES = 3 * 1024 * 1024;
 export const MAX_MANIFEST_BYTES = 64 * 1024;
@@ -91,13 +91,10 @@ export function importRelease(
   staged: StagedFile,
   requestId: string,
 ): { statusCode: number; data: ImportedReleaseView } {
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(manifestText);
-  } catch {
-    throw new OtaError(422, 'MANIFEST_INVALID', 'manifest field is not valid JSON', {});
-  }
-  const manifest: ApplicationManifest = parseApplicationManifest(parsedJson);
+  // The shared contract parses JSON text directly (BOM stripping, JSON
+  // size limit, invalid_json -> ContractError) and owns every manifest
+  // field rule; failures map to the server's 422 MANIFEST_INVALID envelope.
+  const manifest: ApplicationManifest = parseManifest(manifestText);
   const file = manifest.files[0];
   if (file === undefined) {
     throw new OtaError(422, 'MANIFEST_INVALID', 'manifest files array is empty', {});
@@ -116,8 +113,17 @@ export function importRelease(
   }
   const imageBytes = fs.readFileSync(staged.path);
   validateApplicationImage(imageBytes, { chip: manifest.chip, version: manifest.version });
+  // Fail-closed capacity gate: only layouts with a known slot capacity may
+  // import, and the artifact must fit. The shared contract already rejects
+  // unknown layouts and oversized manifest sizes at parse time; this local
+  // check is the defense-in-depth backstop for the staged bytes.
   const slotBytes = PARTITION_SLOT_BYTES[manifest.partition_layout];
-  if (slotBytes !== undefined && staged.size > slotBytes) {
+  if (slotBytes === undefined) {
+    throw new OtaError(422, 'IMAGE_INVALID', 'partition layout has no known application slot capacity', {
+      partition_layout: manifest.partition_layout,
+    });
+  }
+  if (staged.size > slotBytes) {
     throw new OtaError(
       422,
       'IMAGE_INVALID',
@@ -225,10 +231,36 @@ export function importRelease(
   try {
     return insert.immediate();
   } catch (err) {
-    // The DB rejected the import; drop the file we moved unless another
-    // process/import owns this release directory content.
-    if (move.moved && getReleaseRow(db, manifest.release_id) === undefined) {
-      removeOrphanArtifactDir(artifactDir, manifest.release_id);
+    // The DB rejected the import; undo the move unless the surviving state
+    // owns the moved content.
+    if (move.moved) {
+      const survivingRow = getReleaseRow(db, manifest.release_id);
+      if (survivingRow === undefined) {
+        // No release row: the release never existed, drop the whole orphan
+        // directory left behind by the failed first import.
+        removeOrphanArtifactDir(artifactDir, manifest.release_id);
+      } else {
+        // A release row survived the failure (e.g. a conflicting re-import of
+        // a release whose stored artifact file had been lost externally): the
+        // rename already succeeded into the row's release directory, so keep
+        // the moved file only when its bytes match the row's recorded sha256
+        // (idempotent re-attach) and undo the move otherwise. Without this,
+        // conflicting bytes would remain on disk and be served under the
+        // row's own integrity headers.
+        let movedBytesMatchRow = false;
+        try {
+          movedBytesMatchRow = sha256FileSync(move.destPath) === survivingRow.sha256;
+        } catch {
+          /* file already gone: nothing to undo */
+        }
+        if (!movedBytesMatchRow) {
+          try {
+            fs.rmSync(move.destPath, { force: true });
+          } catch {
+            /* best effort cleanup */
+          }
+        }
+      }
     }
     if (isConflictErrorForAudit(err)) {
       writeAuditBestEffort(db, {
@@ -303,7 +335,15 @@ export async function readReleaseMultipart(request: FastifyRequest, artifactDir:
         }
       }
     }
+    if (manifestText === null || staged === null) {
+      throw new OtaError(400, 'MULTIPART_INVALID', 'multipart body must contain a "manifest" field and a "file" part', {
+        required_fields: ['manifest', 'file'],
+      });
+    }
   } catch (err) {
+    // Any failure after staging began must not leak the temp file. Cleanup
+    // runs before re-throwing so the original error and response stay intact.
+    discardStaged(staged);
     const fileTooLargeError = request.server.multipartErrors.RequestFileTooLargeError;
     if (err instanceof fileTooLargeError) {
       throw new OtaError(413, 'PAYLOAD_TOO_LARGE', 'uploaded artifact exceeds the size limit', {
@@ -312,14 +352,13 @@ export async function readReleaseMultipart(request: FastifyRequest, artifactDir:
     }
     throw err;
   }
-  if (manifestText === null || staged === null) {
-    throw new OtaError(400, 'MULTIPART_INVALID', 'multipart body must contain a "manifest" field and a "file" part', {
-      required_fields: ['manifest', 'file'],
-    });
-  }
   return { manifestText, staged };
 }
 
+/**
+ * Best-effort removal of a staged upload file. Harmless once the file has
+ * been moved into artifact storage (already gone) or after a prior discard.
+ */
 export function discardStaged(staged: StagedFile | null): void {
   if (staged === null) return;
   try {

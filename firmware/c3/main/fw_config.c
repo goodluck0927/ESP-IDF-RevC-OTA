@@ -194,6 +194,41 @@ static bool jw_num(jw_t *w, const char *key, long long val)
     return true;
 }
 
+static bool jw_bool(jw_t *w, const char *key, bool val)
+{
+    if (!w->first) {
+        if (w->pos + 1 >= w->cap) {
+            return false;
+        }
+        w->buf[w->pos++] = ',';
+    }
+    w->first = false;
+    int n = snprintf(&w->buf[w->pos], w->cap - w->pos, "\"%s\":%s", key,
+                     val ? "true" : "false");
+    if (n < 0 || (size_t)n >= w->cap - w->pos) {
+        return false;
+    }
+    w->pos += (size_t)n;
+    return true;
+}
+
+static bool jw_null_kv(jw_t *w, const char *key)
+{
+    if (!w->first) {
+        if (w->pos + 1 >= w->cap) {
+            return false;
+        }
+        w->buf[w->pos++] = ',';
+    }
+    w->first = false;
+    int n = snprintf(&w->buf[w->pos], w->cap - w->pos, "\"%s\":null", key);
+    if (n < 0 || (size_t)n >= w->cap - w->pos) {
+        return false;
+    }
+    w->pos += (size_t)n;
+    return true;
+}
+
 static bool jw_obj_open(jw_t *w, const char *key)
 {
     if (!w->first) {
@@ -228,7 +263,8 @@ static bool build_body(const fw_config_t *c, char *body, size_t cap)
     if (!jw_raw_open_root(&w, body, cap)) {
         return false;
     }
-    if (!jw_kv(&w, "gateway_id", c->gateway_id) ||
+    if (!jw_num(&w, "schema_version", (long long)c->schema_version) ||
+        !jw_kv(&w, "gateway_id", c->gateway_id) ||
         !jw_kv(&w, "board_id", c->board_id) ||
         !jw_kv(&w, "partition_layout", c->partition_layout) ||
         !jw_kv(&w, "chip_binding", c->chip_binding) ||
@@ -292,6 +328,43 @@ fw_cfg_err_t fw_config_pack(const fw_config_t *cfg, uint8_t *out, size_t cap,
     out[13] = (uint8_t)((crc >> 16) & 0xFF);
     out[14] = (uint8_t)((crc >> 24) & 0xFF);
     memcpy(&out[CFG_BLOB_HEADER_LEN], body, body_len);
+    if (out_len != NULL) {
+        *out_len = CFG_BLOB_HEADER_LEN + body_len;
+    }
+    return CFG_OK;
+}
+
+fw_cfg_err_t fw_config_wrap_raw_json(const char *body_json, size_t body_len,
+                                     uint8_t *blob, size_t cap,
+                                     size_t *out_len)
+{
+    if (body_json == NULL || body_len == 0 || body_len > CFG_BODY_MAX) {
+        return CFG_ERR_JSON;
+    }
+    if (cap < CFG_BLOB_HEADER_LEN + body_len) {
+        return CFG_ERR_ENCODE;
+    }
+    blob[0] = 'R';
+    blob[1] = 'C';
+    blob[2] = 'F';
+    blob[3] = 'G';
+    blob[4] = CFG_FORMAT_VERSION;
+    blob[5] = (uint8_t)(CFG_SCHEMA_VERSION & 0xFF);
+    blob[6] = (uint8_t)((CFG_SCHEMA_VERSION >> 8) & 0xFF);
+    blob[7] = (uint8_t)(body_len & 0xFF);
+    blob[8] = (uint8_t)((body_len >> 8) & 0xFF);
+    blob[9] = (uint8_t)((body_len >> 16) & 0xFF);
+    blob[10] = (uint8_t)((body_len >> 24) & 0xFF);
+    /* CRC window is the body ONLY - fw_config_unpack verifies
+     * fw_crc32(&blob[CFG_BLOB_HEADER_LEN], body_len). (T2-R1: this used to
+     * be assembled ad hoc in maint_rpc with the window starting at the
+     * blob header, so every staged config failed the CRC check.) */
+    uint32_t crc = fw_crc32(body_json, body_len);
+    blob[11] = (uint8_t)(crc & 0xFF);
+    blob[12] = (uint8_t)((crc >> 8) & 0xFF);
+    blob[13] = (uint8_t)((crc >> 16) & 0xFF);
+    blob[14] = (uint8_t)((crc >> 24) & 0xFF);
+    memcpy(&blob[CFG_BLOB_HEADER_LEN], body_json, body_len);
     if (out_len != NULL) {
         *out_len = CFG_BLOB_HEADER_LEN + body_len;
     }
@@ -396,7 +469,8 @@ fw_cfg_err_t fw_config_unpack(const uint8_t *blob, size_t len, fw_config_t *out)
         out->ntp.port = (uint16_t)port;
         const mj_value *iv = mj_get(&doc, nt, "interval_ms");
         long long ms;
-        if (iv == NULL || !mj_int(&doc, iv, &ms)) {
+        if (iv == NULL || !mj_int(&doc, iv, &ms) || ms < 0 ||
+            ms > (long long)UINT32_MAX) {
             return CFG_ERR_NTP_INTERVAL;
         }
         out->ntp.interval_ms = (uint32_t)ms;
@@ -423,7 +497,8 @@ fw_cfg_err_t fw_config_unpack(const uint8_t *blob, size_t len, fw_config_t *out)
         }
         const mj_value *ci = mj_get(&doc, ot, "check_interval_ms");
         long long ms;
-        if (ci == NULL || !mj_int(&doc, ci, &ms)) {
+        if (ci == NULL || !mj_int(&doc, ci, &ms) || ms < 0 ||
+            ms > (long long)UINT32_MAX) {
             return CFG_ERR_OTA_INTERVAL;
         }
         out->ota.check_interval_ms = (uint32_t)ms;
@@ -472,17 +547,29 @@ fw_cfg_err_t fw_config_validate(const fw_config_t *c, const char *expect_board,
     if (c->schema_version != CFG_SCHEMA_VERSION) {
         return CFG_ERR_SCHEMA;
     }
-    if (!valid_gateway_id(c->gateway_id)) {
-        return CFG_ERR_GATEWAY_ID;
-    }
+    /* Identity binding against the ACTUAL device first: an unprovisioned
+     * (factory-default) config can never pass these on-device, so it cannot
+     * be committed over an existing config via config_store/maint_rpc. */
     if (expect_board != NULL && strcmp(c->board_id, expect_board) != 0) {
         return CFG_ERR_BOARD;
     }
-    if (c->board_id[0] == '\0' || c->partition_layout[0] == '\0') {
-        return CFG_ERR_FIELD;
-    }
     if (expect_layout != NULL && strcmp(c->partition_layout, expect_layout) != 0) {
         return CFG_ERR_LAYOUT;
+    }
+    /* Unprovisioned factory state ONLY (T2-R1 #1): revision 0, empty
+     * identity AND empty chip binding, no sections. Any partial config or
+     * non-default revision falls through to the strict checks below. */
+    if (c->revision == 0 && c->gateway_id[0] == '\0' &&
+        c->board_id[0] == '\0' && c->partition_layout[0] == '\0' &&
+        c->chip_binding[0] == '\0' && !c->wifi_present &&
+        !c->ntp_present && !c->ota_present) {
+        return CFG_OK;
+    }
+    if (!valid_gateway_id(c->gateway_id)) {
+        return CFG_ERR_GATEWAY_ID;
+    }
+    if (c->board_id[0] == '\0' || c->partition_layout[0] == '\0') {
+        return CFG_ERR_FIELD;
     }
     if (strcmp(c->chip_binding, "esp32c3") != 0) {
         return CFG_ERR_CHIP;
@@ -569,71 +656,67 @@ void fw_config_sha256_hex(const void *data, size_t len, char out_hex[65])
 
 bool fw_config_masked_json(const fw_config_t *c, char *out, size_t cap)
 {
-    int n = snprintf(out, cap,
-                     "{\"schema_version\":%d,\"revision\":%llu,"
-                     "\"gateway_id\":\"%s\",\"board_id\":\"%s\","
-                     "\"partition_layout\":\"%s\",\"chip_binding\":\"%s\",",
-                     c->schema_version, (unsigned long long)c->revision,
-                     c->gateway_id, c->board_id, c->partition_layout,
-                     c->chip_binding);
-    if (n < 0 || (size_t)n >= cap) {
+    jw_t w;
+    if (!jw_raw_open_root(&w, out, cap)) {
         return false;
     }
-    size_t pos = (size_t)n;
+    /* T2-R1 #3: every external string goes through jw_kv, which escapes
+     * exactly what the parser rejects (quotes, backslashes, control
+     * bytes). The old raw %s interpolation emitted unparseable JSON for
+     * legal SSIDs. Secrets never reach the output: only *_set booleans
+     * and the CA fingerprint. */
+    if (!jw_num(&w, "schema_version", (long long)c->schema_version) ||
+        !jw_num(&w, "revision", (long long)c->revision) ||
+        !jw_kv(&w, "gateway_id", c->gateway_id) ||
+        !jw_kv(&w, "board_id", c->board_id) ||
+        !jw_kv(&w, "partition_layout", c->partition_layout) ||
+        !jw_kv(&w, "chip_binding", c->chip_binding)) {
+        return false;
+    }
     if (c->wifi_present) {
-        int w = snprintf(&out[pos], cap - pos,
-                         "\"wifi\":{\"ssid\":\"%s\",\"password_set\":%s},",
-                         c->wifi.ssid, c->wifi.password[0] != '\0' ? "true" : "false");
-        if (w < 0 || (size_t)w >= cap - pos) {
+        if (!jw_obj_open(&w, "wifi") ||
+            !jw_kv(&w, "ssid", c->wifi.ssid) ||
+            !jw_bool(&w, "password_set", c->wifi.password[0] != '\0') ||
+            !jw_obj_close(&w)) {
             return false;
         }
-        pos += (size_t)w;
     } else {
-        int w = snprintf(&out[pos], cap - pos, "\"wifi\":null,");
-        if (w < 0 || (size_t)w >= cap - pos) {
+        if (!jw_null_kv(&w, "wifi")) {
             return false;
         }
-        pos += (size_t)w;
     }
     if (c->ntp_present) {
-        int w = snprintf(&out[pos], cap - pos,
-                         "\"ntp\":{\"server\":\"%s\",\"port\":%u,"
-                         "\"interval_ms\":%llu},",
-                         c->ntp.server, (unsigned)c->ntp.port,
-                         (unsigned long long)c->ntp.interval_ms);
-        if (w < 0 || (size_t)w >= cap - pos) {
+        if (!jw_obj_open(&w, "ntp") ||
+            !jw_kv(&w, "server", c->ntp.server) ||
+            !jw_num(&w, "port", (long long)c->ntp.port) ||
+            !jw_num(&w, "interval_ms", (long long)c->ntp.interval_ms) ||
+            !jw_obj_close(&w)) {
             return false;
         }
-        pos += (size_t)w;
     } else {
-        int w = snprintf(&out[pos], cap - pos, "\"ntp\":null,");
-        if (w < 0 || (size_t)w >= cap - pos) {
+        if (!jw_null_kv(&w, "ntp")) {
             return false;
         }
-        pos += (size_t)w;
     }
     if (c->ota_present) {
         char ca_sha[65];
         fw_config_sha256_hex(c->ota.trust_ca_pem, strlen(c->ota.trust_ca_pem),
                              ca_sha);
-        int w = snprintf(&out[pos], cap - pos,
-                         "\"ota\":{\"base_url\":\"%s\",\"token_set\":%s,"
-                         "\"ca_set\":true,\"ca_len\":%u,\"ca_sha256\":\"%s\","
-                         "\"check_interval_ms\":%llu}}",
-                         c->ota.base_url,
-                         c->ota.device_token[0] != '\0' ? "true" : "false",
-                         (unsigned)strlen(c->ota.trust_ca_pem), ca_sha,
-                         (unsigned long long)c->ota.check_interval_ms);
-        if (w < 0 || (size_t)w >= cap - pos) {
+        if (!jw_obj_open(&w, "ota") ||
+            !jw_kv(&w, "base_url", c->ota.base_url) ||
+            !jw_bool(&w, "token_set", c->ota.device_token[0] != '\0') ||
+            !jw_bool(&w, "ca_set", c->ota.trust_ca_pem[0] != '\0') ||
+            !jw_num(&w, "ca_len", (long long)strlen(c->ota.trust_ca_pem)) ||
+            !jw_kv(&w, "ca_sha256", ca_sha) ||
+            !jw_num(&w, "check_interval_ms",
+                    (long long)c->ota.check_interval_ms) ||
+            !jw_obj_close(&w)) {
             return false;
         }
-        pos += (size_t)w;
     } else {
-        int w = snprintf(&out[pos], cap - pos, "\"ota\":null}");
-        if (w < 0 || (size_t)w >= cap - pos) {
+        if (!jw_null_kv(&w, "ota")) {
             return false;
         }
-        pos += (size_t)w;
     }
-    return true;
+    return jw_close_root(&w);
 }

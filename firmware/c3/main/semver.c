@@ -23,7 +23,14 @@ static bool parse_uint(const char *s, size_t len, unsigned long *out)
         if (!isdigit((unsigned char)s[i])) {
             return false;
         }
-        v = v * 10u + (unsigned long)(s[i] - '0');
+        unsigned long d = (unsigned long)(s[i] - '0');
+        /* cap BEFORE accumulating: unsigned long is 32-bit on riscv32 and on
+         * LLP64/ILP32 hosts, so v*10+d would wrap mod 2^32 (e.g. 4294967297
+         * -> 1). Shared cap: MAX_NUMERIC_COMPONENT = 2147483647. */
+        if (v > (SEMVER_MAX_COMPONENT - d) / 10u) {
+            return false;
+        }
+        v = v * 10u + d;
     }
     *out = v;
     return true;
@@ -50,15 +57,29 @@ static bool valid_pre_ident(const char *s, size_t len)
     return true;
 }
 
+/* Build metadata: dot-separated non-empty identifiers of [0-9A-Za-z-]
+ * (shared SEMVER_PATTERN: every build segment is [0-9A-Za-z-]+; empty
+ * segments like "a..b" or a trailing '.' are rejected). */
 static bool valid_build(const char *s, size_t len)
 {
-    for (size_t i = 0; i < len; i++) {
+    if (len == 0) {
+        return false;
+    }
+    size_t seg_start = 0;
+    for (size_t i = 0; i <= len; i++) {
+        if (i == len || s[i] == '.') {
+            if (i == seg_start) {
+                return false; /* empty build segment */
+            }
+            seg_start = i + 1;
+            continue;
+        }
         char c = s[i];
-        if (!(isdigit((unsigned char)c) || isalpha((unsigned char)c) || c == '-' || c == '.')) {
+        if (!(isdigit((unsigned char)c) || isalpha((unsigned char)c) || c == '-')) {
             return false;
         }
     }
-    return len > 0;
+    return true;
 }
 
 bool fw_semver_parse(const char *s, fw_semver_t *out)
@@ -69,6 +90,9 @@ bool fw_semver_parse(const char *s, fw_semver_t *out)
     }
     if (s == NULL || s[0] == '\0') {
         return false;
+    }
+    if (strlen(s) > SEMVER_MAX_TOTAL_LEN) {
+        return false; /* shared MAX_TOTAL_LENGTH = 255 */
     }
     const char *p = s;
     const char *dot1 = strchr(p, '.');

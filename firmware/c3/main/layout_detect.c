@@ -100,8 +100,6 @@ static bool table_matches(const part_probe_t *probes, size_t n)
          j = esp_partition_next(j)) {
         total_parts++;
     }
-    esp_partition_iterator_release(it);
-    esp_partition_iterator_release(ita);
     /* +1 in legacy for the missing "otadata"? no: counts include all.
      * Allow at most the probes plus the coredump partition (a storage-less
      * device still ships one). */

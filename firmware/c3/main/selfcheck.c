@@ -80,8 +80,8 @@ static bool check_slots(void)
             ESP_LOGE(TAG, "ota_%d bad magic 0x%02x", i, hdr[0]);
             return false;
         }
-        /* chip_id: bytes 13..14 little-endian; ESP32-C3 = 5 */
-        uint16_t chip_id = (uint16_t)(hdr[13] | (hdr[14] << 8));
+        /* chip_id: bytes 12..13 little-endian; ESP32-C3 = 5 */
+        uint16_t chip_id = (uint16_t)(hdr[12] | (hdr[13] << 8));
         if (chip_id != 5) {
             ESP_LOGE(TAG, "ota_%d chip_id %u != 5 (esp32c3)", i, chip_id);
             return false;

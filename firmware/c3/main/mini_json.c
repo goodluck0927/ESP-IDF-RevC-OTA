@@ -208,6 +208,15 @@ static int parse_string_raw(mj_parser *p, size_t *out_off, size_t *out_len)
                     doc->err = MJ_ERR_SYNTAX; /* lone low surrogate */
                     return -1;
                 }
+                if (cp == 0u) {
+                    /* \u0000 would push a 0x00 byte into the arena: every
+                     * string accessor is NUL-terminated, so an embedded NUL
+                     * would silently change the value consumers see. Reject
+                     * it up front (raw 0x00 bytes are already rejected by
+                     * the control-character rule below). */
+                    doc->err = MJ_ERR_NUL;
+                    return -1;
+                }
                 if (!utf8_push(doc, cp)) {
                     return -1;
                 }
@@ -572,12 +581,15 @@ bool mj_str(const mj_doc *doc, const mj_value *v, char *out, size_t cap)
     if (v == NULL || v->type != MJ_STRING || cap == 0) {
         return false;
     }
-    size_t n = v->s_len;
-    if (n > cap - 1) {
-        n = cap - 1;
+    /* STRICT: no truncation. A value longer than the caller's buffer is a
+     * failure (out untouched), mirroring the shared contracts where legal
+     * lengths are bounded and over-length inputs are rejected, not clipped
+     * (T2-R2 #1: no silent truncation anywhere). */
+    if (v->s_len > cap - 1) {
+        return false;
     }
-    memcpy(out, &doc->str[v->s_off], n);
-    out[n] = '\0';
+    memcpy(out, &doc->str[v->s_off], v->s_len);
+    out[v->s_len] = '\0';
     return true;
 }
 
@@ -591,6 +603,7 @@ const char *mj_str_ptr(const mj_doc *doc, const mj_value *v)
 
 size_t mj_str_len(const mj_doc *doc, const mj_value *v)
 {
+    (void)doc;
     if (v == NULL || v->type != MJ_STRING) {
         return 0;
     }
@@ -604,11 +617,74 @@ bool mj_int(const mj_doc *doc, const mj_value *v, long long *out)
         return false;
     }
     double d = v->num;
+    /* Range-check BEFORE the cast: (long long)d is undefined for values
+     * outside [-2^63, 2^63). Astronomically large/negative numbers must be
+     * rejected as non-integers, not wrap through UB. */
+    if (!(d >= -9223372036854775808.0 && d < 9223372036854775808.0)) {
+        return false;
+    }
     if (d != (double)(long long)d) {
         return false;
     }
     *out = (long long)d;
     return true;
+}
+
+int mj_escape_str(const char *in, char *out, size_t cap)
+{
+    if (in == NULL || cap < 2) {
+        return -1;
+    }
+    size_t pos = 0;
+    out[pos++] = '"';
+    for (const char *p = in; *p != '\0'; p++) {
+        unsigned char c = (unsigned char)*p;
+        const char *rep = NULL;
+        char buf[8];
+        switch (c) {
+        case '"':
+            rep = "\\\"";
+            break;
+        case '\\':
+            rep = "\\\\";
+            break;
+        case '\n':
+            rep = "\\n";
+            break;
+        case '\r':
+            rep = "\\r";
+            break;
+        case '\t':
+            rep = "\\t";
+            break;
+        default:
+            if (c < 0x20) {
+                buf[0] = '\\';
+                buf[1] = 'u';
+                buf[2] = '0';
+                buf[3] = '0';
+                buf[4] = (char)('0' + (c >> 4));
+                buf[5] = (char)((c & 0xF) < 10 ? ('0' + (c & 0xF))
+                                               : ('a' + (c & 0xF) - 10));
+                buf[6] = '\0';
+                rep = buf;
+            }
+            break;
+        }
+        size_t rl = rep != NULL ? strlen(rep) : 1;
+        if (pos + rl + 2 > cap) { /* room for the escape + closing quote + NUL */
+            return -1;
+        }
+        if (rep != NULL) {
+            memcpy(&out[pos], rep, rl);
+        } else {
+            out[pos] = (char)c;
+        }
+        pos += rl;
+    }
+    out[pos++] = '"';
+    out[pos] = '\0';
+    return (int)pos;
 }
 
 const char *mj_err_name(mj_err_t e)
@@ -632,6 +708,8 @@ const char *mj_err_name(mj_err_t e)
         return "empty";
     case MJ_ERR_RANGE:
         return "number_range";
+    case MJ_ERR_NUL:
+        return "nul_in_string";
     default:
         return "unknown";
     }

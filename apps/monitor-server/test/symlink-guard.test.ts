@@ -73,3 +73,70 @@ test('symlink guard rejects a planted release directory over HTTP', { skip: prob
     await ctx.close();
   }
 });
+
+// --- Junction variants of the WRITE path ---
+// Junction creation needs no privilege on Windows, so these always run for
+// real (unlike the 'dir' symlink variants above, which may skip on EPERM).
+// They prove the write-side per-segment link refusal (assertNoSymlinkInDirChain
+// + the destination lstat in moveStagedFile) against an actual reparse point.
+
+function plantJunction(releaseDir: string): string {
+  const target = makeTempDir('revc-junction-target-');
+  fs.symlinkSync(target, releaseDir, 'junction');
+  return target;
+}
+
+function removeJunction(releaseDir: string, target: string): void {
+  // rmSync unlinks the junction itself, never the target.
+  fs.rmSync(releaseDir, { recursive: true, force: true, maxRetries: 5 });
+  fs.rmSync(target, { recursive: true, force: true, maxRetries: 5 });
+}
+
+test('junction guard rejects a planted release directory (direct moveStagedFile)', () => {
+  const root = makeTempDir('revc-junction-direct-');
+  try {
+    const artifactDir = path.join(root, 'artifacts');
+    fs.mkdirSync(artifactDir, { recursive: true });
+    const staging = path.join(root, 'staged.part');
+    fs.writeFileSync(staging, 'x');
+    const releaseDir = path.join(artifactDir, 'c3-app-0.1.1');
+    const target = plantJunction(releaseDir);
+    try {
+      // Guard the premise: an lstat must present the junction as a symlink,
+      // otherwise the chain check could never fire on this host.
+      assert.ok(fs.lstatSync(releaseDir).isSymbolicLink(), 'junction must present as a symlink to lstat');
+      assert.throws(
+        () => moveStagedFile(artifactDir, staging, 'c3-app-0.1.1', 'app.bin'),
+        (err: unknown) =>
+          err instanceof OtaError &&
+          err.code === 'INTERNAL' &&
+          /symlink detected|not a real directory/.test(err.message),
+      );
+    } finally {
+      removeJunction(releaseDir, target);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('junction guard rejects a planted release directory over HTTP', async () => {
+  const ctx = await buildTestServer();
+  try {
+    const releaseDir = path.join(ctx.artifactDir, 'c3-app-0.1.1');
+    const target = plantJunction(releaseDir);
+    try {
+      const image = makeImage(4096, { version: '0.1.1' });
+      const manifest = buildManifest(image, { release_id: 'c3-app-0.1.1' });
+      const res = await importViaHttp(ctx.app, manifest, image, ctx.serviceToken);
+      assert.equal(res.statusCode, 500);
+      const body = res.json() as { error: { code: string; message: string } };
+      assert.equal(body.error.code, 'INTERNAL');
+      assert.match(body.error.message, /symlink detected/);
+    } finally {
+      removeJunction(releaseDir, target);
+    }
+  } finally {
+    await ctx.close();
+  }
+});

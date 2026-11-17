@@ -20,6 +20,7 @@
 
 #include "board_gpio.h"
 #include "config_store.h"
+#include "confirm_policy.h"
 #include "esp_app_desc.h"
 #include "esp_err.h"
 #include "esp_ota_ops.h"
@@ -132,8 +133,18 @@ void app_main(void)
         selfcheck_result_t sc =
             selfcheck_run(nvs_err == ESP_OK && has_cfg ? &s_cfg : NULL);
         selfcheck_log(&sc);
-        if (sc.all_ok) {
-            esp_err_t ce = esp_ota_mark_app_valid_cancel_rollback();
+        esp_err_t ce = ESP_OK;
+        confirm_action_t action =
+            confirm_policy_decide(sc.all_ok, sc.all_ok ? (int)ESP_OK : 0);
+        if (action == CONFIRM_CONFIRMED) {
+            ce = esp_ota_mark_app_valid_cancel_rollback();
+            if (ce != ESP_OK) {
+                /* the durable mark failed: do NOT advance the stage and do
+                 * NOT report "applied" (T2-R1 #4) */
+                action = CONFIRM_MARK_FAILED;
+            }
+        }
+        if (action == CONFIRM_CONFIRMED) {
             ESP_LOGI(TAG, "new image %s CONFIRMED (cancel_rollback=%s)",
                      has_att ? att.version : esp_app_get_description()->version,
                      esp_err_to_name(ce));
@@ -145,6 +156,24 @@ void app_main(void)
                                         NULL, NULL);
                 maint_rpc_eventf("i", "update to %s applied+confirmed",
                                  att.version);
+            }
+        } else if (action == CONFIRM_MARK_FAILED) {
+            /* Keep the recoverable state: the image stays PENDING_VERIFY so
+             * the bootloader rolls back on the next boot and the attempt
+             * record stays at SWITCHED, so the next boot's rollback handling
+             * still fires. Report the truth instead of "applied". */
+            ESP_LOGE(TAG, "cancel_rollback FAILED (%s) - image stays pending, "
+                     "will roll back on next boot",
+                     esp_err_to_name(ce));
+            maint_rpc_eventf("e", "confirm failed (%s): image stays pending",
+                             esp_err_to_name(ce));
+            if (has_att) {
+                ota_worker_queue_report(att.attempt_id, att.release_id,
+                                        att.version, "failed", running->label,
+                                        att.target_label, att.old_version,
+                                        "CONFIRM_FAILED",
+                                        "cancel_rollback failed; image remains "
+                                        "pending-verify and will roll back");
             }
         } else {
             /* local failure: mark invalid; bootloader rolls back on reboot */

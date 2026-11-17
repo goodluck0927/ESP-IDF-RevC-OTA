@@ -24,6 +24,13 @@ typedef struct {
     bool valid;
 } fw_semver_t;
 
+/* Maximum accepted version length (shared MAX_TOTAL_LENGTH, semver.ts). */
+#define SEMVER_MAX_TOTAL_LEN 255
+/* Numeric core components are capped below 2^31 (shared
+ * MAX_NUMERIC_COMPONENT = 2147483647, semver.ts) BEFORE conversion so no
+ * 32-bit unsigned long wrap can occur on any target. */
+#define SEMVER_MAX_COMPONENT 2147483647UL
+
 /* Parse "1.2.3" or "1.2.3-rc.1[+build]". Build metadata ignored for compare. */
 bool fw_semver_parse(const char *s, fw_semver_t *out);
 

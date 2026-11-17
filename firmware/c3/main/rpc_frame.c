@@ -42,6 +42,14 @@ int rpc_frame_encode(uint8_t *out, size_t cap, uint8_t flags,
     if (payload_len > RPC_MAX_PAYLOAD) {
         return -1;
     }
+    /* EXEC-4 (T2-R2 #4): a NULL payload with a non-zero length used to skip
+     * the memcpy yet still CRC payload_len bytes of uninitialized memory,
+     * producing a frame whose payload bytes leak stack garbage on the wire
+     * and whose CRC is unverifiable at the peer. Reject explicitly; a NULL
+     * payload with length 0 stays legal (empty frame). */
+    if (payload_len > 0 && payload == NULL) {
+        return -1;
+    }
     size_t total = RPC_FRAME_OVERHEAD + payload_len;
     if (cap < total) {
         return -1;
@@ -51,7 +59,7 @@ int rpc_frame_encode(uint8_t *out, size_t cap, uint8_t flags,
     out[2] = RPC_VERSION;
     out[3] = flags;
     put_u32le(&out[4], (uint32_t)payload_len);
-    if (payload_len > 0 && payload != NULL) {
+    if (payload_len > 0) {
         memcpy(&out[RPC_HEADER_LEN], payload, payload_len);
     }
     fw_crc32_ctx ctx;
@@ -75,7 +83,9 @@ static int frame_complete(rpc_decoder_t *d,
                           void *ud)
 {
     uint32_t crc_rx = get_u32le(d->crc_buf);
-    if (crc_rx != d->crc_run) {
+    /* crc_run is the raw running state; the wire CRC is the finalized value
+     * (init/xorout 0xFFFFFFFF), like every CRC-32 (design §15.2). */
+    if (crc_rx != fw_crc32_final_value(d->crc_run)) {
         d->frames_bad_crc++;
         return 0;
     }
@@ -170,6 +180,9 @@ rpc_dec_result_t rpc_decoder_feed(rpc_decoder_t *d, const uint8_t *data, size_t 
                 }
                 if (r > 0 && result == RPC_DEC_NEED_MORE) {
                     result = RPC_DEC_OK;
+                }
+                if (r == 0 && result == RPC_DEC_NEED_MORE) {
+                    result = RPC_DEC_BAD_CRC; /* dropped, resynced */
                 }
                 d->state = 0;
             }

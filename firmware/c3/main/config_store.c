@@ -76,15 +76,14 @@ esp_err_t config_store_init(void)
     ptr_load();
     s_init = true;
     if (s_ptr != PTR_NONE) {
-        fw_config_t probe;
+        fw_config_t cfg;
         fw_cfg_err_t ce;
-        esp_err_t err = slot_read(s_ptr, &probe, &ce);
+        esp_err_t err = slot_read(s_ptr, &cfg, &ce);
         if (err != ESP_OK) {
             /* primary commit slot damaged: fall back to the other slot */
             uint8_t other = (s_ptr == PTR_A) ? PTR_B : PTR_A;
-            fw_config_t alt;
             fw_cfg_err_t ace;
-            esp_err_t err2 = slot_read(other, &alt, &ace);
+            esp_err_t err2 = slot_read(other, &cfg, &ace);
             if (err2 == ESP_OK) {
                 ESP_LOGW(TAG, "slot %s unreadable, recovered from %s",
                          slot_key(s_ptr), slot_key(other));

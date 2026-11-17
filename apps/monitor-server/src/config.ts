@@ -16,7 +16,7 @@ import {
   CHIP_PATTERN,
   DEVICE_ID_PATTERN,
   parseSemVer,
-} from './contracts-impl.ts';
+} from './contracts-api.ts';
 
 export const SERVICE_TOKEN_MIN_LENGTH = 32;
 export const DEVICE_TOKEN_MIN_LENGTH = 24;
@@ -353,7 +353,9 @@ export function loadProductionConfig(configPath: string): LoadedConfig {
 
 /** Helper for config generators: assert a dev/prod semantic version string. */
 export function assertVersionString(value: string): void {
-  if (parseSemVer(value) === null) {
+  try {
+    parseSemVer(value);
+  } catch {
     throw new Error(`invalid semantic version: ${value}`);
   }
 }

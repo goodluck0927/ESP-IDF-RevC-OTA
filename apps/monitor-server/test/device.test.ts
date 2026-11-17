@@ -325,19 +325,27 @@ test('report from another device or unknown release is rejected', async () => {
   }
 });
 
-test('failed reports require a code', async () => {
+test('failed reports follow the shared contract: code is optional and stored as null (v2 alignment)', async () => {
   const ctx = await buildTestServer();
   try {
     await seedActiveRelease(ctx, 'v1');
     const device = DEVICES[0] as NonNullable<typeof DEVICES[0]>;
+    // The shared report contract allows a failed report without a code
+    // (code defaults to null); the server no longer imposes the stricter
+    // legacy rule (T4 SRV-12).
     const res = await ctx.app.inject({
       method: 'POST',
       url: '/device/v1/ota/reports',
       headers: { ...deviceHeaders(device.token), 'content-type': 'application/json' },
       payload: JSON.stringify(reportBody(device, V1.id, V1.version, { status: 'failed', code: null })),
     });
-    assert.equal(res.statusCode, 422);
-    assert.equal((res.json() as { error: { code: string } }).error.code, 'REPORT_INVALID');
+    assert.equal(res.statusCode, 200);
+    const stored = res.json() as { data: { result: string; attempt_id: string; status: string } };
+    assert.equal(stored.data.result, 'stored');
+    const row = ctx.app.ota.db
+      .prepare('SELECT code FROM ota_reports WHERE attempt_id = ? AND status = ?')
+      .get(stored.data.attempt_id, 'failed') as { code: string | null };
+    assert.equal(row.code, null);
 
     const ok = await ctx.app.inject({
       method: 'POST',

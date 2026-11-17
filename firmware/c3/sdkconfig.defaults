@@ -21,10 +21,14 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 # confirms via esp_ota_mark_app_valid_cancel_rollback (design 16.4)
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
+# Real-hardware A/B acceptance image version
+CONFIG_APP_PROJECT_VER_FROM_CONFIG=y
+CONFIG_APP_PROJECT_VER="0.1.2"
+
 # Console: UART0 only. The USB Serial/JTAG peripheral is reserved for the
 # framed maintenance RPC (a console on USJ would block its driver).
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
-CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
 
 # Watchdog: 30 s ceiling (design 9.1/16.4)
 CONFIG_ESP_TASK_WDT_INIT=y
@@ -39,3 +43,8 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
 
 # Logs on UART0; events to the RPC ring are emitted separately
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# Main task stack: app_main now allocates ota_attempt_rec_t (~776 B) plus the
+# 1280-byte OTA report JSON buffer on its stack after the T2-R2 report-queue
+# expansion; 6144 leaves comfortable headroom over the old 3584.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

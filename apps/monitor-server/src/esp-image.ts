@@ -4,7 +4,8 @@
  * (ESP-IDF v6.1, esp_app_format.h):
  *   image[0]  magic 0xE9, image[12..13] chip_id (u16 LE), image[23] hash_appended
  *   esp_app_desc_t (256 bytes) at image offset 32:
- *     +0 magic_word 0xABCD5432, +8 version[32], +40 project_name[32], +104 idf_ver[32]
+ *     +0 magic_word 0xABCD5432, +4 secure_version, +16 version[32],
+ *     +48 project_name[32], +112 idf_ver[32]
  */
 import { OtaError } from './errors.ts';
 
@@ -71,9 +72,9 @@ export function parseEspAppImageHeader(buf: Buffer): EspAppImageInfo {
       appDescriptor = {
         magicWordOk: true,
         secureVersion: buf.readUInt32LE(ESP_APP_DESC_OFFSET + 4),
-        version: readFixedString(buf, ESP_APP_DESC_OFFSET + 8, 32),
-        projectName: readFixedString(buf, ESP_APP_DESC_OFFSET + 40, 32),
-        idfVersion: readFixedString(buf, ESP_APP_DESC_OFFSET + 104, 32),
+        version: readFixedString(buf, ESP_APP_DESC_OFFSET + 16, 32),
+        projectName: readFixedString(buf, ESP_APP_DESC_OFFSET + 48, 32),
+        idfVersion: readFixedString(buf, ESP_APP_DESC_OFFSET + 112, 32),
       };
     }
   }

@@ -99,7 +99,7 @@ export interface ImageOverrides {
 
 /**
  * Build a synthetic application image: real captured C3 header with an
- * optionally patched version field (app descriptor offset 40..71) and
+ * optionally patched version field (app descriptor offset 48..79) and
  * deterministic filler. Not a bootable ESP-IDF image.
  */
 export function makeImage(size: number, overrides: ImageOverrides = {}): Buffer {
@@ -109,8 +109,8 @@ export function makeImage(size: number, overrides: ImageOverrides = {}): Buffer 
   const image = Buffer.alloc(size);
   REAL_C3_HEADER.copy(image, 0);
   if (overrides.version !== undefined) {
-    image.fill(0, 40, 72);
-    image.write(overrides.version, 40, 'latin1');
+    image.fill(0, 48, 80);
+    image.write(overrides.version, 48, 'latin1');
   }
   if (overrides.chipId !== undefined) {
     image.writeUInt16LE(overrides.chipId, 12);

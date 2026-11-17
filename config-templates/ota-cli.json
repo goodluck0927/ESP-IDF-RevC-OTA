@@ -1,0 +1,14 @@
+{
+  "_comment": [
+    "TEMPLATE ONLY — placeholders, not real credentials.",
+    "Publisher CLI configuration for revc-ota. Copy outside the repository,",
+    "replace every <...> placeholder, and remove the _comment array.",
+    "",
+    "base_url: the monitor-server origin. HTTPS is expected in production.",
+    "  Plain http:// is only accepted with --dev AND a loopback host.",
+    "service_token_file: file containing the raw X-Service-Token text.",
+    "  The token is never written to CLI output and is never embedded in the URL."
+  ],
+  "base_url": "https://<ota-host>:8443",
+  "service_token_file": "/etc/revc-ota/service.token"
+}

@@ -1,0 +1,29 @@
+{
+  "name": "@revc/ota-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Publisher CLI for the RevC M0 application-OTA pipeline: pack, publish, activate, status. Software-only; no flashing or serial tools.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "bin": {
+    "revc-ota": "./src/bin.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --import tsx --test \"test/*.test.ts\"",
+    "demo:e2e": "node --import tsx scripts/e2e-demo.ts"
+  },
+  "dependencies": {
+    "@revc/contracts": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

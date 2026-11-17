@@ -12,11 +12,11 @@ import { OtaError } from './errors.ts';
 import { AUDIT_ACTIONS, nowMs, stableStringify, writeAudit, writeAuditBestEffort, type OtaDatabase } from './db.ts';
 import {
   compareSemVer,
-  parseActivationRequest,
-  UUID_PATTERN,
+  parseActivation,
+  ACTIVATION_UUID_PATTERN,
   type ActivationRequest,
-  type CompatibilityTarget,
-} from './contracts-impl.ts';
+  type ServerTarget,
+} from './contracts-api.ts';
 import { getReleaseRow, type ReleaseRow } from './releases.ts';
 
 export interface ActivePointerRow {
@@ -45,7 +45,7 @@ const INSERT_ACTIVATION = `INSERT INTO ota_activations
   (activation_id, release_id, chip, board_id, partition_layout, artifact_type, version, expected_active_version, request_hash, status, result_json, created_at_ms)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
-export function getActivePointer(db: OtaDatabase, target: CompatibilityTarget, artifactType: string): ActivePointerRow | undefined {
+export function getActivePointer(db: OtaDatabase, target: ServerTarget, artifactType: string): ActivePointerRow | undefined {
   return db.prepare(SELECT_ACTIVE).get(target.chip, target.board_id, target.partition_layout, artifactType) as
     | ActivePointerRow
     | undefined;
@@ -82,7 +82,7 @@ export function activateRelease(
   body: unknown,
   requestId: string,
 ): { statusCode: number; data: ActivationResult } {
-  const req = parseActivationRequest(body);
+  const req = parseActivation(body);
   const release: ReleaseRow | undefined = getReleaseRow(db, releaseId);
   if (!release) {
     throw new OtaError(404, 'RELEASE_NOT_FOUND', 'no release with this release_id', { release_id: releaseId });
@@ -232,7 +232,7 @@ export function activateRelease(
 
 /** Original-result query for lost activation responses (design §16.3). */
 export function getActivationResult(db: OtaDatabase, activationId: string): unknown {
-  if (!UUID_PATTERN.test(activationId)) {
+  if (!ACTIVATION_UUID_PATTERN.test(activationId)) {
     throw new OtaError(404, 'ACTIVATION_NOT_FOUND', 'no activation with this activation_id', {
       activation_id: activationId,
     });

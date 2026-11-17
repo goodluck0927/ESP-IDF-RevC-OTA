@@ -224,21 +224,15 @@ esp_err_t ota_worker_queue_report(const char *attempt_id, const char *release_id
         rc |= json_kv_raw(json, sizeof(json), &pos, "detail", "null");
     }
     rc |= snprintf(&json[pos], sizeof(json) - pos, "}");
-    /* leading '{' */
     if (rc < 0 || pos + 1 >= sizeof(json)) {
         return ESP_ERR_NO_MEM;
     }
-    /* prepend '{' by shifting: build started with first kv; rewrite */
-    char final[OTA_REPORT_MAX];
-    size_t fpos = 0;
-    final[fpos++] = '{';
-    /* json[] currently: "attempt_id":... rest without leading '{' */
-    size_t jlen = strlen(json);
-    if (fpos + jlen + 1 >= sizeof(final)) {
-        return ESP_ERR_NO_MEM;
-    }
-    memcpy(&final[fpos], json, jlen + 1);
-    return ota_state_report_enqueue(final, strlen(final));
+    /* Each kv helper emits a leading comma, so json[] currently starts with
+     * one. Overwrite it with '{' in place: the previous two-buffer prepend
+     * copied that comma verbatim and queued {,"attempt_id"...} - invalid
+     * JSON that every consumer rejects (fixed for T2-R2 #1). */
+    json[0] = '{';
+    return ota_state_report_enqueue(json, pos + 1);
 }
 
 /* ---------------- HTTP helpers ---------------- */

@@ -3,9 +3,10 @@
  * a fixed depth cap). Produces a node arena; strings are unescaped into a
  * UTF-8 buffer at parse time.
  *
- * Strictness per design review: duplicate keys rejected, depth cap, escape
+ * strictness per design review: duplicate keys rejected, depth cap, escape
  * validation incl. surrogate pairs, no leading-zero numbers, no comments,
- * no trailing commas/garbage. All size limits are compile-time constants.
+ * no trailing commas/garbage, no escaped U+0000. All size limits are
+ * compile-time constants.
  *
  * Copyright (c) 2025 ESP-IDF-RevC-OTA project authors.
  * SPDX-License-Identifier: Apache-2.0
@@ -45,6 +46,9 @@ typedef enum {
     MJ_ERR_TRAILING,
     MJ_ERR_EMPTY,
     MJ_ERR_RANGE,
+    MJ_ERR_NUL, /* escaped U+0000 inside a string: rejected so no decoded
+                 * string can ever smuggle an embedded NUL past the
+                 * NUL-terminated accessors */
 } mj_err_t;
 
 typedef struct {
@@ -78,7 +82,10 @@ const mj_value *mj_get(const mj_doc *doc, const mj_value *obj, const char *key);
 int mj_arr_len(const mj_doc *doc, const mj_value *arr);
 const mj_value *mj_arr_at(const mj_doc *doc, const mj_value *arr, int index);
 
-/* Copy string value (already unescaped) into out. Truncates safely. */
+/* Copy string value (already unescaped) into out. STRICT: fails (returning
+ * false, out untouched) when the value does not fit in cap-1 characters —
+ * there is never a silent truncation. Callers must handle the failure and
+ * use the shared field limits to size their buffers. */
 bool mj_str(const mj_doc *doc, const mj_value *v, char *out, size_t cap);
 
 /* String view (not NUL-terminated). */
@@ -87,6 +94,14 @@ size_t mj_str_len(const mj_doc *doc, const mj_value *v);
 
 /* Long integer convenience: true when the number is integral and fits. */
 bool mj_int(const mj_doc *doc, const mj_value *v, long long *out);
+
+/* Serialize `in` as a quoted, escaped JSON string (including the surrounding
+ * double quotes) into out. Escapes exactly what this parser rejects raw:
+ * '"' and '\' with a backslash, \n \r \t, and every byte < 0x20 as \u00XX;
+ * all other bytes pass through so UTF-8 payloads stay intact.
+ * Returns the number of bytes written (excluding the NUL), or -1 when out
+ * is too small / in is NULL; on success out is always NUL-terminated. */
+int mj_escape_str(const char *in, char *out, size_t cap);
 
 const char *mj_err_name(mj_err_t e);
 
