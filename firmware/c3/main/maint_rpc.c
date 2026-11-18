@@ -541,6 +541,9 @@ static int h_config_stage(const mj_doc *doc, const mj_value *p, char *resp,
         return snprintf(resp, cap, "{\"ok\":0,\"e\":\"cfg_%s\"}",
                         fw_config_err_name(CFG_ERR_OTA_CA));
     }
+    if (cfg.mqtt_present && !cfg.mqtt.use_ota_ca && !ca_pem_parses(cfg.mqtt.trust_ca_pem)) {
+        return snprintf(resp, cap, "{\"ok\":0,\"e\":\"cfg_mqtt\"}");
+    }
     fw_cfg_err_t se = config_store_stage(&cfg);
     if (se != CFG_OK) {
         return snprintf(resp, cap, "{\"ok\":0,\"e\":\"cfg_%s\"}",

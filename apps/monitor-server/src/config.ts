@@ -34,6 +34,8 @@ export interface ProductionConfig {
   tls_key_file?: string | undefined;
   allow_loopback_reverse_proxy?: boolean | undefined;
   log_level?: string | undefined;
+  /** Opt-in M1 MQTT telemetry runtime: absolute path to a strict MQTT JSON config (gateway-mqtt-runtime.ts). */
+  mqtt_config_file?: string | undefined;
 }
 
 const REQUIRED_KEYS = [
@@ -50,6 +52,7 @@ const OPTIONAL_KEYS = [
   'tls_key_file',
   'allow_loopback_reverse_proxy',
   'log_level',
+  'mqtt_config_file',
 ] as const;
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error', 'silent']);
 
@@ -232,6 +235,10 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
   if (logLevel !== undefined && (typeof logLevel !== 'string' || !LOG_LEVELS.has(logLevel))) {
     problems.push(`${source}: "log_level" must be one of debug/info/warn/error/silent`);
   }
+  const mqttConfigFile = cfg['mqtt_config_file'];
+  if (mqttConfigFile !== undefined && (typeof mqttConfigFile !== 'string' || mqttConfigFile.length === 0)) {
+    problems.push(`${source}: "mqtt_config_file" must be a non-empty string when present`);
+  }
   if (problems.length > 0) {
     throw new ConfigError(problems);
   }
@@ -248,6 +255,7 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
     tls_key_file: raw['tls_key_file'] as string | undefined,
     allow_loopback_reverse_proxy: raw['allow_loopback_reverse_proxy'] as boolean | undefined,
     log_level: raw['log_level'] as string | undefined,
+    mqtt_config_file: raw['mqtt_config_file'] as string | undefined,
   };
 
   // Paths must be absolute so a service started from an unexpected cwd
@@ -262,6 +270,9 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
   }
   if (config.tls_key_file !== undefined && !path.isAbsolute(config.tls_key_file)) {
     problems.push(`${source}: "tls_key_file" must be an absolute path`);
+  }
+  if (config.mqtt_config_file !== undefined && !path.isAbsolute(config.mqtt_config_file)) {
+    problems.push(`${source}: "mqtt_config_file" must be an absolute path`);
   }
   if (problems.length > 0) {
     throw new ConfigError(problems);

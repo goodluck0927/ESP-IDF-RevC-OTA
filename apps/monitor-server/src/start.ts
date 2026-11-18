@@ -16,6 +16,12 @@
  */
 import { createOtaServer, type CreateOtaServerOptions } from './app.ts';
 import { ConfigError, loadProductionConfig } from './config.ts';
+import {
+  createGatewayMqttRuntime,
+  loadMqttRuntimeConfig,
+  resolveMqttJsConnect,
+  type GatewayMqttRuntime,
+} from './gateway-mqtt-runtime.ts';
 import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -60,6 +66,14 @@ export async function runDev(options: {
 
 export async function runProduction(configPath: string): Promise<{ app: FastifyInstance; close: () => Promise<void> }> {
   const loaded = loadProductionConfig(configPath);
+
+  // Malformed OPTIONAL MQTT configuration must fail startup BEFORE the OTA
+  // database is opened; the same holds for a missing/incompatible mqtt
+  // package on an explicitly configured deployment.
+  const mqttParsed =
+    loaded.config.mqtt_config_file !== undefined ? loadMqttRuntimeConfig(loaded.config.mqtt_config_file) : null;
+  const mqttConnect = mqttParsed !== null ? resolveMqttJsConnect() : null;
+
   const app = await createOtaServer({
     dbPath: loaded.config.db_path,
     artifactDir: loaded.config.artifact_dir,
@@ -73,7 +87,28 @@ export async function runProduction(configPath: string): Promise<{ app: FastifyI
           : { level: loaded.config.log_level },
     },
   });
+  let mqtt: GatewayMqttRuntime | null = null;
+  if (mqttParsed !== null && mqttConnect !== null) {
+    mqtt = createGatewayMqttRuntime({
+      db: app.ota.db,
+      parsed: mqttParsed,
+      mqttConnect,
+    });
+    // Stop the MQTT session BEFORE the database closes — including on a
+    // direct app.close(), whose preClose hooks always run first.
+    const runtime = mqtt;
+    await app.addHook('preClose', async () => {
+      await runtime.stop();
+    });
+  }
   await app.listen({ port: loaded.config.listen_port, host: loaded.config.listen_host });
+  // The telemetry runtime starts asynchronously after HTTPS is serving: a
+  // TLS/broker outage degrades telemetry, never the OTA API. start() is
+  // bounded and never rejects; broker loss retries with bounded backoff.
+  if (mqtt !== null) {
+    void mqtt.start();
+    process.stdout.write('[ota-server] mqtt telemetry runtime enabled (broker details and credentials are never logged)\n');
+  }
   const close = async (): Promise<void> => {
     await app.close();
   };

@@ -1,8 +1,9 @@
 /**
  * SQLite persistence layer (design §12): WAL journal, foreign keys,
- * busy timeout, single schema version. All writes go through
+ * busy timeout, additive versioned schema. All writes go through
  * better-sqlite3 synchronous transactions (BEGIN IMMEDIATE) so the OTA
- * authority serializes cleanly within one process.
+ * authority serializes cleanly within one process. v1 = M0 OTA tables;
+ * v2 adds the M1 telemetry tables additively (see applySchemaMigrations).
  */
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
@@ -87,6 +88,64 @@ CREATE TABLE IF NOT EXISTS audits (
 );
 `;
 
+/**
+ * Schema v2 (M1 telemetry, design §12): additive tables only — the v1 OTA
+ * schema above is untouched. telemetry_messages keeps one immutable row per
+ * message_id (canonical sample hash for A05 duplicate/conflict decisions);
+ * device_latest is the single latest-sample boundary per endpoint. boot_id,
+ * seq, effective_at_ms and time_source go beyond the §12 minimum column
+ * list but are required by the A05 ordering boundary (effective time and
+ * same-boot seq, §6.2 time source).
+ */
+const SCHEMA_V2 = `
+CREATE TABLE IF NOT EXISTS telemetry_messages (
+  message_id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  boot_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  device_id TEXT NOT NULL,
+  sampled_at_ms INTEGER,
+  received_at_ms INTEGER NOT NULL,
+  effective_at_ms INTEGER NOT NULL,
+  time_source TEXT NOT NULL,
+  sample_hash TEXT NOT NULL,
+  sample_interval_ms INTEGER NOT NULL,
+  actual_interval_ms INTEGER,
+  schedule_lag_ms INTEGER NOT NULL,
+  replayed INTEGER NOT NULL,
+  values_json TEXT NOT NULL,
+  filtered_values_json TEXT,
+  quality_json TEXT NOT NULL,
+  registers_json TEXT NOT NULL,
+  UNIQUE (source_id, boot_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_messages_device_time
+  ON telemetry_messages (device_id, effective_at_ms);
+CREATE INDEX IF NOT EXISTS idx_telemetry_messages_received
+  ON telemetry_messages (received_at_ms);
+
+CREATE TABLE IF NOT EXISTS device_latest (
+  device_id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL,
+  boot_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  timestamp_ms INTEGER,
+  received_at_ms INTEGER NOT NULL,
+  effective_at_ms INTEGER NOT NULL,
+  time_source TEXT NOT NULL,
+  accepted_interval_ms INTEGER NOT NULL,
+  values_json TEXT NOT NULL,
+  filtered_values_json TEXT,
+  quality_json TEXT NOT NULL,
+  online INTEGER NOT NULL,
+  sensor_ok INTEGER NOT NULL,
+  stale INTEGER NOT NULL
+);
+`;
+
+export const SCHEMA_VERSION = 2;
+
 export const AUDIT_ACTIONS = {
   releaseImport: 'ota.release.import',
   releaseActivate: 'ota.release.activate',
@@ -94,6 +153,27 @@ export const AUDIT_ACTIONS = {
 
 export function nowMs(): number {
   return Date.now();
+}
+
+/**
+ * Apply additive schema migrations up to {@link SCHEMA_VERSION}. Safe to
+ * call repeatedly (v2 is a no-op). Version 0 databases receive v1 + v2;
+ * version 1 OTA databases are upgraded in place with v2 only; anything
+ * newer than the supported version is rejected, never guessed.
+ */
+export function applySchemaMigrations(db: OtaDatabase): void {
+  let userVersion = db.pragma('user_version', { simple: true }) as number;
+  if (userVersion === 0) {
+    db.exec(SCHEMA_V1);
+    db.pragma('user_version = 1');
+    userVersion = 1;
+  }
+  if (userVersion === 1) {
+    db.exec(SCHEMA_V2);
+    db.pragma('user_version = 2');
+  } else if (userVersion !== SCHEMA_VERSION) {
+    throw new Error(`unsupported OTA database schema version: ${userVersion}`);
+  }
 }
 
 export function openDatabase(dbPath: string): OtaDatabase {
@@ -105,13 +185,7 @@ export function openDatabase(dbPath: string): OtaDatabase {
     db.pragma('synchronous = NORMAL');
     db.pragma('foreign_keys = ON');
     db.pragma('busy_timeout = 5000');
-    const userVersion = db.pragma('user_version', { simple: true }) as number;
-    if (userVersion === 0) {
-      db.exec(SCHEMA_V1);
-      db.pragma('user_version = 1');
-    } else if (userVersion !== 1) {
-      throw new Error(`unsupported OTA database schema version: ${userVersion}`);
-    }
+    applySchemaMigrations(db);
     return db;
   } catch (err) {
     db.close();

@@ -48,7 +48,7 @@ extern "C" {
  * release_id 127, version 255, boot_id 16, status 14, code 48,
  * detail 96 - all +2 for quotes, keys 147, braces/NUL 3 -> 1106; 1280
  * leaves margin. Queue cost in NVS: 8 * (ceil(1280/32)+1) = 328 entries,
- * inside the 6-page/24KB partition budget (see docs/firmware-m0.md). */
+ * inside the 6-page/24KB partition budget (see docs/firmware.md). */
 #define OTA_REPORT_MAX     1280
 
 typedef enum {

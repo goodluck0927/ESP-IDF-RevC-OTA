@@ -46,4 +46,13 @@ menu "RevC Firmware"
         int "RS-485 DE #3 GPIO (negative = unused)"
         default 10
 
+    config FW_M1_ACQUISITION
+        bool "Enable M1 read-only RS-485 acquisition"
+        default n
+        help
+            Start the five-endpoint acquisition task after local boot checks
+            and a committed gateway configuration. Until a transport reports
+            a ready session, records enter the bounded RAM replay cache.
+            Verify the sensor wiring before enabling this development option.
+
 endmenu
