@@ -10,6 +10,7 @@ RevC ESP32-C3 网关、应用 OTA 后端与发布工具。**M0 已通过 O01–O
 | [固件构建与测试](docs/firmware.md) | ESP-IDF 6.1、M0/M1 构建、分区布局和主机复跑入口 |
 | [双 VM 部署与恢复](docs/deployment.md) | VM-A 前端、VM-B 后端、MQTT 启用及迁移回退 |
 | [OTA CLI](docs/ota-cli.md) | 打包、发布、激活和查询 |
+| [RevC 居家工作手册](docs/home-lab.md) | 三台 VM 上的无硬件开发、MQTT 联调和验收清单 |
 | [系统设计文档](系统设计文档.md) | 设计规格、协议、安全约束与里程碑 |
 
 ## 仓库结构
