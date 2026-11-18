@@ -18,6 +18,9 @@ artifacts/
 *.sqlite3-wal
 *.sqlite3-shm
 
+# Real-device raw flash backups contain credentials and must stay local.
+.orca-worker-specs/*/evidence/HW/*-backup-*.bin
+
 # Test / coverage
 coverage/
 .nyc_output/

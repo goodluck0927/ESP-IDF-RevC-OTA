@@ -30,10 +30,10 @@
 
 ## 当前边界
 
-- `CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y` 仍为诊断配置，最终收口前必须还原并重建/重刷正式配置。
+- 诊断用 secondary USB Serial/JTAG console 已还原为 `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y`，正式镜像已通过 OTA 落到设备。
 - O01 未用外部仪表测量 GPIO 物理电压；已验证软件输出低电平配置路径。
 - O02/O03 已于 2026-11-17 实测通过；O04 本地回滚通过但 `rolled_back` 仍在设备队列，等待 AP 恢复后补报。
-- O08 包含备份/恢复与 ROM 串口恢复，放在非破坏性联网升级验证之后执行。
+- O01–O08 真机验收项与 M0 最终收口均已执行通过。
 - 维护密钥只保存在本机 `~\.revc-ota-maint.key`，未写入任何证据文件。
 
 ## 2026-11-17 O02/O03/O04 实机轮
@@ -61,3 +61,32 @@
 
 - 外部热点 `yuga` 在 Windows 侧仍可见（2.4GHz channel 11、信号约 96–97%），但设备连续出现 reason 201/4/2/15（no AP / association timeout / auth expire / handshake timeout）。
 - 已执行同配置 revision 1→2 重写、RPC 重启、等待恢复、非写入 esptool chip-id + hard reset（`113–122`），设备仍无法入网；需要外部热点或板卡断电重启后继续 O04 补报、O05–O08。
+
+## 2026-11-18 继续轮
+
+### O07：PASS
+
+- 主机 IP 变化后用原 Root CA 重签 VM 服务器证书，设备 Base URL 改为 `https://192.168.137.46:8433`；当前配置仍保留 Wi-Fi、设备 Token、CA、维护密钥与 `cfg_rev=5`（`250–255`）。
+- 发布并激活专用 `0.1.13` release `rel-hw-o07-20261118-001`，镜像 SHA256 `91a00aedd2bc5b51ab573b2af04356876425b400e4e1054d30e1ab8ee98a42ed`；源码版本配置已恢复 `0.1.2`（`256–262`）。
+- O07 专用代理在完整镜像响应结束后 10 秒关闭本地监听：镜像连接 `upstream_bytes=1038309`，随后 `listener-closed`。离线串口证据显示设备运行 `0.1.13`、`ota_stage=confirmed`、`reports=1`、`wifi=false/sntp=false`，且本地日志含 `update to 0.1.13 applied+confirmed`（`263–265`）。
+- 离线窗口内 VM `ota_reports` 仅有同一 attempt 的 `downloading` 与 `pending_verify`，`applied_count=0`；恢复标准代理并重启设备网络栈后，同一 `attempt_id=0efe8632a9004062-016` 迟到 `applied` 入库（`266–271`）。
+- 结论：AP/服务不可用没有触发回滚，本地确认成功；网络恢复后按幂等 attempt 补报 `applied`，O07 PASS。当前设备运行 `0.1.13`、`cfg_rev=5`，标准代理 PID `22400`，VM 服务 PID `5433`。
+
+### O08：PASS
+
+- 破坏性验证前仅操作 `COM3`，复核芯片为 ESP32-C3 v0.4、MAC `ac:a7:04:be:cf:60`、4MB Flash（`272`）；完整备份 bootloader、分区表、NVS、PHY、otadata、ota_0 与 ota_1，并记录 SHA256（`273–274`）。
+- 备份分析确认 `ota_0=0.1.13` 为当前活动槽、`ota_1=0.1.12` 为回退槽，otadata sector 序列为 `11/10`（`274`）。
+- 擦除 NVS 后设备 `cfg_rev=0`、`key_set=false`、维护 AUTH 失败；写入备份 NVS 后 `cfg_rev=5`、维护密钥 `dc354721`、Wi-Fi/SNTP/OTA 配置全部恢复（`275–278`）。
+- 擦除 `otadata + ota_0` 后 ROM 串口回退到 `ota_1/0.1.12`，配置保留；串口写回备份 `otadata + ota_0` 并 hash verify 成功（`279–281`）。
+- 写回后维护 RPC 确认 `fw=0.1.13`、`cfg_rev=5`、`key_id=dc354721`；初次状态中 Wi-Fi 栈未连接，执行一次重启后 `wifi=true/sntp=true`，配置与 OTA 状态正常，`ota.check` 成功（`282–286`）。
+- VM 数据库最终仍只有同一 `attempt_id=0efe8632a9004062-016`，没有重复安装；`rolled_back` 是擦除活动槽后回退镜像的诚实补报，随后串口恢复将活动镜像带回 `0.1.13`（`287–288`）。
+- 结论：整片备份、NVS 恢复、ROM 回退与活动槽/otadata 串口恢复均通过，O08 PASS。源码版本配置保持 `0.1.2`，标准代理 PID `22400`，VM 服务 PID `5433`。
+
+### M0 最终收口：PASS
+
+- 将诊断配置 `CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y` 还原为正式 `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y`；USJ 继续专用于 framed maintenance RPC，不承载系统 console。
+- 临时版本 `0.1.14` 构建成功后源码版本立即恢复 `0.1.2`；正式镜像 SHA256 `cd955a96414a090ed9cb19736bbfdd74e64794dadb33c1603ef5cb15650bafc7`、大小 `1031664`（`289–292`，其中 `289/290` 保留环境识别失败的真实尝试）。
+- Release `rel-hw-final-20261118-001` 打包、发布并激活成功；激活 ID `62be14f7-e37e-4944-8dfb-6efd3d3ed44e`（`293–297`，`294/295` 保留本机 Node CA 配置失败尝试，`296` 使用本地 VM Root CA 后成功）。
+- 设备完成下载、写备用槽、重启与本地确认，串口状态为 `fw=0.1.14 / ota_stage=confirmed`（`298–299`）。软重启与同配置 revision 6 重写后无线仍偶发关联失败；最终通过非写入 esptool 硬复位恢复 `wifi=true/sntp=true`（`300–307`）。
+- VM 数据库收到同一 `attempt_id=6c64db90f2d30104-017` 的 `downloading/pending_verify/applied` 三条报告，无重复安装；激活行保持 `0.1.14/activated`（`302/309`）。
+- 结论：M0 软件层、固件主机层、O01–O08 实机矩阵与正式配置 OTA 收口全部通过，M0 可整体验收，M1 允许启动。
