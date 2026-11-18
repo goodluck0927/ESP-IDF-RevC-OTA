@@ -1,26 +1,27 @@
-﻿# ESP32-C3 固件构建与测试
+# ESP32-C3 固件构建与测试
 
 RevC 固件的已验证工具链为 ESP-IDF 6.1，目标为 `esp32c3`。下面的路径相对于仓库根目录。构建与验收版本见 [项目总结](project-status.md)。
 
-## OTA 基线与 M1 构建
+## 当前 M1/MQTT 构建
 
-在已加载 ESP-IDF 环境的 PowerShell 中执行。仓库现有 `sdkconfig` 选择 legacy 布局，并默认关闭 M1 采集。该命令生成独立目录的基线产物。
+在已加载 ESP-IDF 6.1 环境的 PowerShell 中执行。当前 tracked `sdkconfig` 是 `0.1.30`，启用 M1 采集、主任务栈 16384、MQTT 5 和递增 packet id；`sdkconfig.defaults` 保留 `0.1.21` 基线并承载同一关键开关。M1 目标构建必须把 `$env:REVC_MQTT_COMPONENT_DIR` 指向包含 `include/mqtt_client.h` 的 ESP-MQTT `1.1.0` 组件根目录。
 
 ```powershell
-idf.py -C firmware/c3 -B firmware/c3/build/ota-baseline build
+$env:REVC_MQTT_COMPONENT_DIR = "<esp-mqtt-component-dir>"
+idf.py -C firmware/c3 -B firmware/c3/build/m1 build
 ```
 
-M1 MQTT 使用已解析依赖的外部 ESP-MQTT `1.1.0` 源目录。设置 `$env:REVC_MQTT_COMPONENT_DIR` 为包含 `include/mqtt_client.h` 的组件根目录。从基线复制一份配置到独立构建目录，在副本中启用 `CONFIG_FW_M1_ACQUISITION=y`、`CONFIG_MQTT_PROTOCOL_5=y`、`CONFIG_MQTT_MSG_ID_INCREMENTAL=y`。需要指定发布候选版本时设置 `CONFIG_APP_PROJECT_VER_FROM_CONFIG=y` 和 `CONFIG_APP_PROJECT_VER`，并在打包前用镜像工具核对实际内嵌版本。
+发布候选使用独立构建目录和配置副本，避免改动工作区配置。构建脚本必须在副本中写入候选版本并 fail-closed 断言版本、`CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384`、`CONFIG_FW_M1_ACQUISITION=y`、`CONFIG_MQTT_PROTOCOL_5=y`、`CONFIG_MQTT_MSG_ID_INCREMENTAL=y`；同时确认构建日志没有临时 `--wrap=esp_` 诊断。打包前必须用镜像工具核对实际内嵌版本。`0.1.23`–`0.1.27` 的启动回滚教训是：发布流程不能信任陈旧完整配置中的主任务栈或版本。
 
 ```powershell
 $target = Join-Path $PWD 'firmware/c3/build/m1-release'
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 Copy-Item firmware/c3/sdkconfig (Join-Path $target 'sdkconfig')
-# 在副本中设置上述 M1 和候选版本选项，再执行构建。
+# 在副本中设置候选版本并确认三项 M1/MQTT 选项后执行构建。
 idf.py -C firmware/c3 -B "$target/idf" "-DSDKCONFIG=$target/sdkconfig" "-DREVC_MQTT_COMPONENT_DIR=$env:REVC_MQTT_COMPONENT_DIR" build
 ```
 
-App OTA 候选文件为构建目录中的 `esp32c3_ota.bin`。检查目标芯片、内嵌版本、镜像校验和及 SHA-256，并在打包时核对板型和布局。整片镜像、bootloader 和分区表分别用于串口恢复场景。实际发布步骤见 [OTA CLI](ota-cli.md)。
+如需复现历史 M0-only 基线，只能在独立配置副本中显式关闭 `CONFIG_FW_M1_ACQUISITION` 并单独构建，不得描述为当前默认。App OTA 候选文件为构建目录中的 `esp32c3_ota.bin`。检查目标芯片、内嵌版本、镜像校验和及 SHA-256，并在打包时核对板型和布局。整片镜像、bootloader 和分区表分别用于串口恢复场景。实际发布步骤见 [OTA CLI](ota-cli.md)；无硬件续作流程见 [无硬件居家续作手册](home-lab.md)。
 
 | 布局 | 配置文件 | 槽起始地址 | 单槽上限 |
 | --- | --- | --- | --- |

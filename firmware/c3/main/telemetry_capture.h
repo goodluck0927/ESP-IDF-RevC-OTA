@@ -69,11 +69,10 @@
  *     message_id can ever appear.
  *
  * OBSERVABILITY: telemetry_capture_stats() snapshots the delivery
- * counters plus labeled enqueue-latency/period estimates
- * (completed_ms - captured_ms at bridge entry, and the gap between
- * consecutive sink invocations). These are HOST/COMPOSITION ESTIMATES
- * only: the W3 20 ms sample-to-queue budget (workplan A22) is NOT
- * claimed here and awaits real on-target measurement.
+ * counters plus labeled composition/period estimates (completed_ms minus
+ * captured_ms at bridge entry, and the gap between consecutive sink
+ * invocations). These are NOT read-to-enqueue latency; the W3 20 ms
+ * sample-to-queue budget (workplan A22) is not claimed here.
  *
  * Copyright (c) 2025 ESP-IDF-RevC-OTA project authors.
  * SPDX-License-Identifier: Apache-2.0
@@ -184,6 +183,55 @@ typedef struct {
     void *offline_ctx;
 } telemetry_capture_config_t;
 
+/* ---- bounded measured timing reservoir ---- */
+
+/* Exact nearest-rank P50/P95 from the most recent retained observations.
+ * Values and sums are saturated at the JavaScript safe-integer bound;
+ * backward stamps and duration overflow are counted, never wrapped. */
+#define TELEMETRY_TIMING_WINDOW 16u
+#define TELEMETRY_TIMING_JS_MAX 9007199254740991ULL
+
+typedef struct {
+    uint64_t samples[TELEMETRY_TIMING_WINDOW];
+    uint16_t retained;
+    uint16_t head;
+    uint64_t total_samples;
+    uint64_t sum_ms;
+    uint64_t max_ms;
+    uint64_t last_ms;
+    uint64_t last_start_ms;
+    uint64_t last_complete_ms;
+    uint64_t last_enqueue_ms;
+    bool has_last;
+    bool saturated;
+    uint64_t anomalies;
+} telemetry_timing_window_t;
+
+typedef struct {
+    uint64_t total_samples;
+    uint16_t retained_samples;
+    uint64_t sum_ms;
+    uint64_t max_ms;
+    uint64_t last_ms;
+    uint64_t last_start_ms;
+    uint64_t last_complete_ms;
+    uint64_t last_enqueue_ms;
+    bool has_last;
+    bool has_percentiles;
+    uint64_t p50_ms;
+    uint64_t p95_ms;
+    bool saturated;
+    uint64_t anomalies;
+} telemetry_timing_stats_t;
+
+void telemetry_timing_init(telemetry_timing_window_t *timing);
+bool telemetry_timing_observe(telemetry_timing_window_t *timing,
+                              uint64_t transaction_start_ms,
+                              uint64_t transaction_complete_ms,
+                              uint64_t enqueue_complete_ms);
+bool telemetry_timing_stats(const telemetry_timing_window_t *timing,
+                            telemetry_timing_stats_t *out);
+
 /* ---- observability snapshot (all counters since init) ---- */
 
 typedef struct {
@@ -201,13 +249,14 @@ typedef struct {
     uint64_t seq_exhausted;        /* sequence at 2^53-1; never wraps */
     uint64_t input_errors;         /* NULL sample to the sink */
     uint64_t time_anomalies;       /* completed<captured or step backwards */
-    /* Labeled HOST/COMPOSITION ESTIMATES (see header top): the W3 20 ms
-     * budget is not claimed; real latency awaits on-target measure. */
-    uint64_t latency_samples;
-    uint64_t latency_sum_ms;   /* sum of completed_ms - captured_ms */
-    uint64_t latency_max_ms;
-    uint64_t last_latency_ms;
-    bool has_last_latency;
+    /* Labeled HOST/COMPOSITION ESTIMATES (see header top): completed_ms
+     * minus captured_ms is NOT read-to-enqueue latency and is never
+     * reported under that name. */
+    uint64_t composition_samples;
+    uint64_t composition_sum_ms;
+    uint64_t composition_max_ms;
+    uint64_t last_composition_ms;
+    bool has_last_composition;
     uint64_t last_completed_ms;
     bool has_last_completed;
     uint64_t last_gap_ms;      /* consecutive sink invocations */

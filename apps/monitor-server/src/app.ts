@@ -6,6 +6,7 @@
  * releases the database. All secrets stay in memory only.
  */
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
+import type { SecureContextOptions, TLSSocket } from 'node:tls';
 import multipart from '@fastify/multipart';
 import { assignRequestId, otaErrorHandler, otaNotFoundHandler, sendOk } from './http.ts';
 import {
@@ -35,7 +36,7 @@ import { BOARD_ID_PATTERN, CHIP_PATTERN, DEVICE_ID_PATTERN } from './contracts-a
 export type { OtaServerDevice } from './auth.ts';
 
 export interface OtaServerFastifyOptions {
-  https?: { cert: Buffer | string; key: Buffer | string };
+  https?: SecureContextOptions & { maxSendFragment?: number };
   logger?: boolean | Record<string, unknown>;
 }
 
@@ -105,6 +106,13 @@ function validateLibraryOptions(options: CreateOtaServerOptions): void {
       seenIds.add(device.device_id);
     }
   }
+  const maxSendFragment = options.serverOptions?.https?.maxSendFragment;
+  if (
+    maxSendFragment !== undefined &&
+    (!Number.isSafeInteger(maxSendFragment) || maxSendFragment < 512 || maxSendFragment > 16384)
+  ) {
+    problems.push('serverOptions.https.maxSendFragment must be an integer between 512 and 16384');
+  }
   if (problems.length > 0) {
     throw new Error(`createOtaServer: invalid options:\n- ${problems.join('\n- ')}`);
   }
@@ -138,6 +146,17 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
         bodyLimit: 64 * 1024,
         logController: requestLogController,
       }) as FastifyInstance;
+  const maxSendFragment = options.serverOptions?.https?.maxSendFragment;
+  if (maxSendFragment !== undefined) {
+    // Node does not expose this HTTPS option through every Fastify server
+    // factory path. Apply it to each authenticated TLS socket as well, before
+    // the first artifact request can produce a fragmented application stream.
+    app.server.on('secureConnection', (socket: TLSSocket) => {
+      if (!socket.setMaxSendFragment(maxSendFragment)) {
+        socket.destroy(new Error(`unable to set TLS maxSendFragment=${maxSendFragment}`));
+      }
+    });
+  }
 
   app.decorate('ota', {
     db,

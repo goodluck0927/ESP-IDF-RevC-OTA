@@ -7,6 +7,7 @@
 #include "maint_rpc.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -36,7 +37,7 @@
 static const char *TAG = "maint_rpc";
 
 /* ---------------- tuning ---------------- */
-#define RPC_TASK_STACK 16384
+#define RPC_TASK_STACK 24576
 #define RPC_RX_BUF     512
 #define TX_TIMEOUT_MS  500
 #define REPLAY_TTL_MS  (10u * 60u * 1000u)
@@ -80,10 +81,22 @@ static TaskHandle_t s_task;
 static int64_t s_last_loop_ms;
 static bool s_time_set_maint;
 static bool s_started;
+static void *s_bus_stats_ctx;
+static maint_rpc_bus_stats_fn s_bus_stats_fn;
+static atomic_bool s_bus_stats_ready;
 
 static uint64_t now_ms(void)
 {
     return (uint64_t)(esp_timer_get_time() / 1000);
+}
+
+void maint_rpc_set_bus_stats_owner(void *ctx,
+                                   maint_rpc_bus_stats_fn snapshot)
+{
+    s_bus_stats_ctx = ctx;
+    s_bus_stats_fn = snapshot;
+    atomic_store_explicit(&s_bus_stats_ready, snapshot != NULL,
+                          memory_order_release);
 }
 
 /* ---------------- tx ---------------- */
@@ -346,6 +359,7 @@ static int h_hello(char *resp, size_t cap)
         "hello",         "auth",       "provision.key", "status.get",
         "config.get",    "config.stage", "config.commit", "time.set",
         "ota.status",    "ota.check",  "ota.retry",     "reboot",
+        "bus.stats.get",
     };
     char caps_json[320];
     size_t pos = 0;
@@ -486,6 +500,31 @@ static int h_status(char *resp, size_t cap)
         pos += (size_t)w;
     }
     return pos;
+}
+
+static int h_bus_stats(const mj_doc *doc, const mj_value *p, char *resp,
+                       size_t cap)
+{
+    maint_rpc_bus_stats_t stats;
+    char page[12] = "summary";
+
+    if (p != NULL) {
+        const mj_value *part = mj_get(doc, p, "part");
+        if (part != NULL) {
+            if (part->type != MJ_STRING || mj_str_len(doc, part) >= sizeof(page)) {
+                return snprintf(resp, cap, "{\"ok\":0,\"e\":\"param\"}");
+            }
+            mj_str(doc, part, page, sizeof(page));
+        }
+    }
+    if (!atomic_load_explicit(&s_bus_stats_ready, memory_order_acquire)) {
+        return snprintf(resp, cap, "{\"ok\":0,\"e\":\"unavailable\"}");
+    }
+    memset(&stats, 0, sizeof(stats));
+    if (!s_bus_stats_fn(s_bus_stats_ctx, &stats)) {
+        return snprintf(resp, cap, "{\"ok\":0,\"e\":\"unavailable\"}");
+    }
+    return maint_rpc_format_bus_stats(&stats, page, resp, cap);
 }
 
 static int h_config_get(char *resp, size_t cap)
@@ -710,6 +749,8 @@ static void handle_frame(const uint8_t *payload, size_t plen)
         n = h_provision_key(&doc, p, resp, sizeof(resp));
     } else if (strcmp(op, "status.get") == 0) {
         n = h_status(resp, sizeof(resp));
+    } else if (strcmp(op, "bus.stats.get") == 0) {
+        n = h_bus_stats(&doc, p, resp, sizeof(resp));
     } else if (strcmp(op, "config.get") == 0) {
         n = h_config_get(resp, sizeof(resp));
     } else if (strcmp(op, "config.stage") == 0) {

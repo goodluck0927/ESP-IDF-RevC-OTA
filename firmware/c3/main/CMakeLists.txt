@@ -70,3 +70,12 @@ endif()
 
 # C17 (task requirement)
 component_compile_options(-std=gnu17)
+
+# The C3 M1 byte pools hold only a few full-size telemetry records. Keep the
+# portable host-test defaults (512 replay entries / 128 queue records), but
+# avoid carrying their unused metadata arrays in the target acquisition object.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    TD_MAX_ENTRIES=32
+    TD_DEFAULT_ENTRIES=32
+    TX_QUEUE_MAX_RECORDS=4
+    TX_QUEUE_DEFAULT_RECORDS=4)

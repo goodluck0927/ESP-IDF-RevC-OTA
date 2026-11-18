@@ -17,6 +17,13 @@
 #define GATEWAY_MQTT_PAYLOAD_MAX 1280u
 #define GATEWAY_MQTT_EVENT_CAPACITY 4u
 #define GATEWAY_MQTT_TOPIC_MAX 192u
+/* A22 produces 25 live samples/s. Sixteen owners cover a 640 ms scheduling
+ * and TLS round-trip quantum without making queue storage unbounded. The old
+ * one-ID gate coupled status and telemetry, leaving the 500 ms lane waiting
+ * for every telemetry PUBACK and throttling both routes to about 0.5 Hz. */
+#define GATEWAY_MQTT_TELEMETRY_WINDOW_MAX 16u
+#define GATEWAY_MQTT_ACK_EVENT_CAPACITY \
+    (GATEWAY_MQTT_TELEMETRY_WINDOW_MAX + 1u)
 
 typedef enum {
     GATEWAY_MQTT_CONNECTED,
@@ -35,6 +42,12 @@ typedef struct {
     size_t len;
     uint8_t bytes[GATEWAY_MQTT_COMMAND_MAX];
 } gateway_mqtt_event_t;
+
+typedef struct {
+    uint32_t generation;
+    uint16_t packet_id;
+    uint8_t reason_code;
+} gateway_mqtt_ack_event_t;
 
 typedef struct {
     const char *hostname;
@@ -63,14 +76,20 @@ typedef struct {
     QueueHandle_t events;
     StaticQueue_t event_queue;
     uint8_t event_storage[GATEWAY_MQTT_EVENT_CAPACITY * sizeof(gateway_mqtt_event_t)];
+    portMUX_TYPE ack_lock;
     atomic_bool lost;
     bool reported_loss;
     bool connected;
     bool subscribed;
     uint32_t generation;
     uint16_t subscribe_id;
-    uint16_t publish_id;
     uint16_t last_packet_id;
+    uint16_t status_packet_id;
+    uint16_t telemetry_packet_ids[GATEWAY_MQTT_TELEMETRY_WINDOW_MAX];
+    size_t telemetry_count;
+    gateway_mqtt_ack_event_t ack_events[GATEWAY_MQTT_ACK_EVENT_CAPACITY];
+    size_t ack_head;
+    size_t ack_count;
     const char *command_topic;
     const char *status_topic;
     const char *telemetry_topic;

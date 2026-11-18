@@ -10,6 +10,31 @@
 
 #include <string.h>
 
+static uint64_t timing_saturating_add(uint64_t left, uint64_t right)
+{
+    if (left > TELEMETRY_TIMING_JS_MAX - right) {
+        return TELEMETRY_TIMING_JS_MAX;
+    }
+    return left + right;
+}
+
+static void timing_sort_copy(const telemetry_timing_window_t *timing,
+                             uint64_t values[TELEMETRY_TIMING_WINDOW])
+{
+    uint16_t i;
+
+    for (i = 0u; i < timing->retained; i++) {
+        uint16_t src = (uint16_t)((timing->head + i) %
+                                  TELEMETRY_TIMING_WINDOW);
+        uint16_t dst = i;
+        while (dst > 0u && values[dst - 1u] > timing->samples[src]) {
+            values[dst] = values[dst - 1u];
+            dst--;
+        }
+        values[dst] = timing->samples[src];
+    }
+}
+
 const char *telemetry_capture_status_str(telemetry_capture_status_t st)
 {
     switch (st) {
@@ -19,6 +44,89 @@ const char *telemetry_capture_status_str(telemetry_capture_status_t st)
     case TELEMETRY_CAPTURE_ERR_STATE:   return "ERR_STATE";
     default:                            return "ERR_UNKNOWN";
     }
+}
+
+void telemetry_timing_init(telemetry_timing_window_t *timing)
+{
+    if (timing == NULL) {
+        return;
+    }
+    memset(timing, 0, sizeof(*timing));
+}
+
+bool telemetry_timing_observe(telemetry_timing_window_t *timing,
+                              uint64_t transaction_start_ms,
+                              uint64_t transaction_complete_ms,
+                              uint64_t enqueue_complete_ms)
+{
+    uint64_t duration;
+
+    if (timing == NULL || transaction_complete_ms < transaction_start_ms ||
+        enqueue_complete_ms < transaction_complete_ms ||
+        enqueue_complete_ms > TELEMETRY_TIMING_JS_MAX) {
+        if (timing != NULL) {
+            timing->anomalies++;
+        }
+        return false;
+    }
+    duration = enqueue_complete_ms - transaction_start_ms;
+    if (duration > TELEMETRY_TIMING_JS_MAX) {
+        timing->anomalies++;
+        return false;
+    }
+    timing->samples[timing->head] = duration;
+    timing->head = (uint16_t)((timing->head + 1u) %
+                              TELEMETRY_TIMING_WINDOW);
+    if (timing->retained < TELEMETRY_TIMING_WINDOW) {
+        timing->retained++;
+    }
+    timing->total_samples++;
+    if (timing->sum_ms > TELEMETRY_TIMING_JS_MAX - duration) {
+        timing->sum_ms = TELEMETRY_TIMING_JS_MAX;
+        timing->saturated = true;
+    } else {
+        timing->sum_ms += duration;
+    }
+    if (duration > timing->max_ms) {
+        timing->max_ms = duration;
+    }
+    timing->last_ms = duration;
+    timing->last_start_ms = transaction_start_ms;
+    timing->last_complete_ms = transaction_complete_ms;
+    timing->last_enqueue_ms = enqueue_complete_ms;
+    timing->has_last = true;
+    return true;
+}
+
+bool telemetry_timing_stats(const telemetry_timing_window_t *timing,
+                            telemetry_timing_stats_t *out)
+{
+    uint64_t values[TELEMETRY_TIMING_WINDOW];
+
+    if (timing == NULL || out == NULL) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    out->total_samples = timing->total_samples;
+    out->retained_samples = timing->retained;
+    out->sum_ms = timing->sum_ms;
+    out->max_ms = timing->max_ms;
+    out->last_ms = timing->last_ms;
+    out->last_start_ms = timing->last_start_ms;
+    out->last_complete_ms = timing->last_complete_ms;
+    out->last_enqueue_ms = timing->last_enqueue_ms;
+    out->has_last = timing->has_last;
+    out->saturated = timing->saturated;
+    out->anomalies = timing->anomalies;
+    if (timing->retained == 0u) {
+        return true;
+    }
+    timing_sort_copy(timing, values);
+    out->has_percentiles = true;
+    out->p50_ms = values[(timing->retained - 1u) / 2u];
+    out->p95_ms = values[(uint16_t)(((timing->retained * 95u) + 99u) / 100u) -
+                          1u];
+    return true;
 }
 
 /* ---- global boot sequence ---- */
@@ -227,7 +335,7 @@ bus_task_sink_result_t telemetry_capture_sink(void *ctx,
     uint64_t seq = 0u;
     uint64_t utc_ms = 0u;
     bool clock_synced;
-    uint64_t latency;
+    uint64_t composition_delta;
     uint64_t queue_at;
 
     if (tc == NULL || s == NULL) {
@@ -243,14 +351,21 @@ bus_task_sink_result_t telemetry_capture_sink(void *ctx,
 
     /* Labeled composition-estimate observability (not the W3 budget). */
     if (s->completed_ms >= s->captured_ms) {
-        latency = s->completed_ms - s->captured_ms;
-        tc->stats.latency_samples++;
-        tc->stats.latency_sum_ms += latency;
-        if (latency > tc->stats.latency_max_ms) {
-            tc->stats.latency_max_ms = latency;
+        composition_delta = s->completed_ms - s->captured_ms;
+        tc->stats.composition_samples++;
+        if (composition_delta > TELEMETRY_TIMING_JS_MAX) {
+            tc->stats.composition_sum_ms = TELEMETRY_TIMING_JS_MAX;
+            tc->stats.composition_max_ms = TELEMETRY_TIMING_JS_MAX;
+        } else {
+            tc->stats.composition_sum_ms =
+                timing_saturating_add(tc->stats.composition_sum_ms,
+                                      composition_delta);
+            if (composition_delta > tc->stats.composition_max_ms) {
+                tc->stats.composition_max_ms = composition_delta;
+            }
         }
-        tc->stats.last_latency_ms = latency;
-        tc->stats.has_last_latency = true;
+        tc->stats.last_composition_ms = composition_delta;
+        tc->stats.has_last_composition = true;
     } else {
         tc->stats.time_anomalies++;
     }

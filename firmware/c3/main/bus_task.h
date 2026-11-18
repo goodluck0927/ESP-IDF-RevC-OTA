@@ -100,6 +100,7 @@
 
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #endif
 
@@ -185,6 +186,13 @@ typedef struct {
     bool has_actual_interval_ms;   /* a previous valid sample exists */
     uint64_t actual_interval_ms;   /* gap since that sample */
     uint64_t schedule_lag_ms;
+    /* True transaction timing: transaction_start_ms is sampled immediately
+     * before bus_uart_transact() (before route/flush/pre-TX quiet); the
+     * completion stamp is sampled after DE has been released. captured and
+     * completed retain their original register-read/emission meanings. */
+    bool has_transaction_timing;
+    uint64_t transaction_start_ms;
+    uint64_t transaction_completed_ms;
     uint16_t raw[2];
     size_t raw_count;
     sensor_sample_t sample;        /* W2 decode, quality == SENSOR_OK */
@@ -255,6 +263,15 @@ typedef struct {
 } bus_task_ep_state_t;
 
 typedef struct {
+    uint64_t transactions;
+    uint64_t busy_us;
+    uint64_t last_start_ms;
+    uint64_t last_complete_ms;
+    bool has_last;
+    bool saturated;
+} bus_task_channel_timing_t;
+
+typedef struct {
     bus_task_config_t cfg;
     bus_uart_t uart;
     bus_schedule_t sched;
@@ -265,6 +282,7 @@ typedef struct {
     uint64_t last_now_ms;
     uint64_t capacity_events;  /* lifetime latched admission events */
     uint64_t steps;            /* transactions attempted */
+    bus_task_channel_timing_t channel_timing[BUS_UART_CHAN_MAX];
     bool initialized;
 } bus_task_t;
 
@@ -308,7 +326,17 @@ typedef struct {
     bool quarantine_hard;
     bool quarantine_active;
     uint64_t quarantine_until_ms;
+    uint32_t late_bound_ms;
+    bus_task_channel_timing_t timing;
 } bus_task_chan_stats_t;
+
+typedef struct {
+    uint64_t now_ms;
+    uint64_t steps;
+    uint64_t capacity_events;
+    bus_task_ep_stats_t ep[BUS_TASK_ENDPOINTS];
+    bus_task_chan_stats_t chan[BUS_UART_CHAN_MAX];
+} bus_task_stats_snapshot_t;
 
 /* ---- operations ---- */
 
@@ -351,6 +379,9 @@ bus_task_status_t bus_task_ep_stats(const bus_task_t *bt, size_t endpoint,
 bus_task_status_t bus_task_chan_stats(const bus_task_t *bt, uint8_t channel,
                                       uint64_t now_ms,
                                       bus_task_chan_stats_t *out);
+bus_task_status_t bus_task_stats_snapshot(const bus_task_t *bt,
+                                          uint64_t now_ms,
+                                          bus_task_stats_snapshot_t *out);
 
 #ifdef ESP_PLATFORM
 /* ---- optional FreeRTOS wrapper (compile-verified; ownership/lifetime) ----
@@ -372,6 +403,7 @@ bus_task_status_t bus_task_chan_stats(const bus_task_t *bt, uint8_t channel,
 
 typedef struct {
     bus_task_t *bt;
+    SemaphoreHandle_t snapshot_mutex; /* optional shared diagnostics mutex */
     TaskHandle_t handle;
     TaskHandle_t owner;    /* creator; start/stop must run in this task */
     volatile bool run;    /* exit request; written only by the owner */
@@ -385,6 +417,11 @@ typedef struct {
 bus_task_status_t bus_task_esp_start(bus_task_esp_t *t, bus_task_t *bt,
                                      UBaseType_t priority,
                                      uint32_t stack_words);
+/* Install a caller-owned mutex before start. While present every worker
+ * step is copy-protected; a maintenance reader using the same mutex gets a
+ * coherent bus snapshot without touching the UART path. */
+bus_task_status_t bus_task_esp_set_snapshot_mutex(bus_task_esp_t *t,
+                                                   SemaphoreHandle_t mutex);
 /* Must be called from the SAME task as start; wakes the worker and joins
  * it (bounded wait) before returning. ERR_STATE if not started, not the
  * owner, or the worker did not exit in BUS_TASK_ESP_STOP_TIMEOUT_MS. On

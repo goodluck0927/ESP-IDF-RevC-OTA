@@ -24,8 +24,8 @@
  *   5. anomalies: queue ERR_TIME/ERR_OVERSIZE classified separately
  *      (never offline success), encoder ERR_META/ERR_SAMPLE counted in
  *      their own classes with seq still consumed, NULL inputs;
- *   6. observability: latency/period estimates, exact counters, and
- *      the re-init clearing.
+ *   6. observability: composition/period estimates, exact counters, the
+ *      bounded read-to-mailbox timing reservoir, and the re-init clearing.
  *
  * Build and run (Windows, VS2019 BuildTools x64; see run.cmd):
  *   cl.exe /nologo /std:c17 /utf-8 /W4 /WX /I..\main
@@ -38,7 +38,9 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 
+#include "maint_rpc.h"
 #include "telemetry_capture.h"
 
 static int s_fail;
@@ -361,10 +363,10 @@ static void test_live_monotonic_and_purity(void)
 
     CHECK(telemetry_capture_stats(&TC, &st) == TELEMETRY_CAPTURE_OK);
     CHECK(st.time_anomalies == 0u);
-    CHECK(st.latency_samples == 2u);
-    CHECK(st.latency_sum_ms == 5u);
-    CHECK(st.latency_max_ms == 5u);
-    CHECK(st.last_latency_ms == 0u);
+    CHECK(st.composition_samples == 2u);
+    CHECK(st.composition_sum_ms == 5u);
+    CHECK(st.composition_max_ms == 5u);
+    CHECK(st.last_composition_ms == 0u);
     CHECK(st.has_last_gap && st.last_gap_ms == 0u);
 }
 
@@ -831,7 +833,148 @@ static void test_bridge_seq_exhaustion(void)
     CHECK(telemetry_capture_stats(&TC, &st) == TELEMETRY_CAPTURE_OK);
     CHECK(st.seq_exhausted == 1u);
     CHECK(SEQ.next == TELEMETRY_JSON_JS_MAX + 1u); /* did not wrap */
-    CHECK(st.latency_samples == 1u); /* observability still counted */
+    CHECK(st.composition_samples == 1u); /* observability still counted */
+}
+
+/* ---- bounded true read-to-mailbox timing ---- */
+
+static void test_timing_window_boundaries(void)
+{
+    telemetry_timing_window_t timing;
+    telemetry_timing_stats_t stats;
+    unsigned i;
+
+    telemetry_timing_init(&timing);
+    CHECK(telemetry_timing_observe(&timing, 100u, 90u, 110u) == false);
+    CHECK(telemetry_timing_observe(&timing, 100u, 105u, 102u) == false);
+    CHECK(telemetry_timing_stats(&timing, &stats) == true);
+    CHECK(stats.anomalies == 2u);
+    CHECK(stats.total_samples == 0u);
+    CHECK(stats.has_percentiles == false);
+
+    for (i = 0u; i < 20u; i++) {
+        const uint64_t start = 1000u + i;
+        CHECK(telemetry_timing_observe(&timing, start, start,
+                                       start + i + 1u) == true);
+    }
+    CHECK(telemetry_timing_observe(&timing, 9007199254740990ULL,
+                                   9007199254740990ULL,
+                                   18014398509481982ULL) == false);
+    CHECK(telemetry_timing_stats(&timing, &stats) == true);
+    CHECK(stats.total_samples == 20u);
+    CHECK(stats.retained_samples == 16u);
+    CHECK(stats.sum_ms == 210u);
+    CHECK(stats.has_percentiles == true);
+    CHECK(stats.p50_ms == 12u);
+    CHECK(stats.p95_ms == 20u); /* nearest-rank: all 16 retained samples */
+    CHECK(stats.max_ms == 20u);
+    CHECK(stats.last_ms == 20u);
+    CHECK(stats.last_start_ms == 1019u);
+    CHECK(stats.last_complete_ms == 1019u);
+    CHECK(stats.last_enqueue_ms == 1039u);
+    CHECK(stats.anomalies == 3u);
+}
+
+static void test_timing_sum_saturation(void)
+{
+    telemetry_timing_window_t timing;
+    telemetry_timing_stats_t stats;
+    const uint64_t duration = 9007199254740990ULL;
+
+    telemetry_timing_init(&timing);
+    CHECK(telemetry_timing_observe(&timing, 1u, 1u,
+                                   1u + duration) == true);
+    CHECK(telemetry_timing_observe(&timing, 2u, 2u,
+                                   9007199254740991ULL) == true);
+    CHECK(telemetry_timing_stats(&timing, &stats) == true);
+    CHECK(stats.sum_ms == 9007199254740991ULL);
+    CHECK(stats.saturated == true);
+    CHECK(stats.retained_samples == 2u);
+}
+
+static void test_rpc_stats_response_bounds_and_purity(void)
+{
+    static const char *pages[] = {
+        "summary", "ep0", "ep1", "ep2", "ep3", "ep4",
+        "t0", "t1", "t2", "t3", "t4", "ch2", "ch3", "capture"
+    };
+    maint_rpc_bus_stats_t stats;
+    maint_rpc_bus_stats_t keep;
+    char response[MAINT_RPC_BUS_STATS_RESPONSE_MAX];
+    size_t i;
+
+    memset(&stats, 0, sizeof(stats));
+    stats.now_ms = 9007199254740991ULL;
+    stats.steps = 9007199254740991ULL;
+    stats.capacity_events = 9007199254740991ULL;
+    stats.mailbox_full = UINT_MAX;
+    stats.capture_dropped = UINT_MAX;
+    stats.dropped_total = 9007199254740991ULL;
+    stats.live_enqueued = 9007199254740991ULL;
+    stats.live_full_handoffs = 9007199254740991ULL;
+    stats.link_offline_handoffs = 9007199254740991ULL;
+    stats.offline_enqueued = 9007199254740991ULL;
+    stats.offline_rejected_full = 9007199254740991ULL;
+    stats.offline_rejected_error = 9007199254740991ULL;
+    stats.offline_absent = 9007199254740991ULL;
+    stats.queue_errors = 9007199254740991ULL;
+    stats.encode_errors = 9007199254740991ULL;
+    stats.time_anomalies = 9007199254740991ULL;
+    stats.read_to_enqueue.total_samples = 9007199254740991ULL;
+    stats.read_to_enqueue.retained_samples = 16u;
+    stats.read_to_enqueue.sum_ms = 9007199254740991ULL;
+    stats.read_to_enqueue.p50_ms = 9007199254740991ULL;
+    stats.read_to_enqueue.p95_ms = 9007199254740991ULL;
+    stats.read_to_enqueue.max_ms = 9007199254740991ULL;
+    stats.read_to_enqueue.last_ms = 9007199254740991ULL;
+    stats.read_to_enqueue.anomalies = 9007199254740991ULL;
+    for (i = 0u; i < MAINT_RPC_BUS_ENDPOINTS; i++) {
+        stats.ep[i].channel = 3u;
+        stats.ep[i].addr = 255u;
+        stats.ep[i].configured_interval_ms = UINT32_MAX;
+        stats.ep[i].accepted_interval_ms = UINT32_MAX;
+        stats.ep[i].next_due_ms = 9007199254740991ULL;
+        stats.ep[i].fail_streak = UINT32_MAX;
+        stats.ep[i].samples = 9007199254740991ULL;
+        stats.ep[i].invalids = 9007199254740991ULL;
+        stats.ep[i].failures = 9007199254740991ULL;
+        stats.ep[i].sink_full = 9007199254740991ULL;
+        stats.ep[i].window_count = SIZE_MAX;
+        stats.ep[i].admission_p95_ms = 9007199254740991ULL;
+        stats.ep[i].window_events = 9007199254740991ULL;
+        stats.ep[i].read_to_enqueue = stats.read_to_enqueue;
+    }
+    for (i = 0u; i < MAINT_RPC_BUS_CHANNELS; i++) {
+        stats.chan[i].channel = 3u;
+        stats.chan[i].quarantine_until_ms = 9007199254740991ULL;
+        stats.chan[i].recovery_ms = UINT32_MAX;
+        stats.chan[i].busy_transactions = 9007199254740991ULL;
+        stats.chan[i].busy_us = 9007199254740991ULL;
+        stats.chan[i].last_busy_start_ms = 9007199254740991ULL;
+        stats.chan[i].last_busy_complete_ms = 9007199254740991ULL;
+        stats.chan[i].tx_ok = UINT32_MAX;
+        stats.chan[i].tx_io_err = UINT32_MAX;
+        stats.chan[i].tx_timeout = UINT32_MAX;
+        stats.chan[i].rx_timeout = UINT32_MAX;
+        stats.chan[i].rx_overflow = UINT32_MAX;
+        stats.chan[i].framing_err = UINT32_MAX;
+        stats.chan[i].frame_err = UINT32_MAX;
+        stats.chan[i].io_err = UINT32_MAX;
+        stats.chan[i].quarantine_rejects = UINT32_MAX;
+        stats.chan[i].quarantines_set = UINT32_MAX;
+        stats.chan[i].quiet_fail = UINT32_MAX;
+    }
+    keep = stats;
+    for (i = 0u; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        const int length = maint_rpc_format_bus_stats(
+            &stats, pages[i], response, sizeof(response));
+        CHECK(length > 0);
+        CHECK((size_t)length < sizeof(response));
+        CHECK(strstr(response, "\"ok\":1") != NULL);
+    }
+    CHECK(maint_rpc_format_bus_stats(&stats, "secret", response,
+                                     sizeof(response)) < 0);
+    CHECK(memcmp(&keep, &stats, sizeof(stats)) == 0);
 }
 
 /* ---- cross-language JSONL emission ----
@@ -1034,6 +1177,9 @@ int main(int argc, char **argv)
     test_init_validation();
     test_status_str();
     test_bridge_seq_exhaustion();
+    test_timing_window_boundaries();
+    test_timing_sum_saturation();
+    test_rpc_stats_response_bounds_and_purity();
 
     if (s_fail != 0) {
         printf("%d checks, %d failed\n", s_run, s_fail);

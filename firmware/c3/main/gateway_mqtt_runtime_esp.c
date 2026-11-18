@@ -22,6 +22,9 @@ static const gw_pump_config_t send_config = {
     .ack_timeout_ms = 2000u,
     .retry_backoff_ms = 250u,
     .replay_round_interval_ms = 1000u,
+    /* Eight owners sustain the measured ~10 msg/s demand while bounding how
+     * many telemetry writes may precede a status heartbeat. */
+    .inflight_window = 8u,
 };
 
 static const uint32_t backoff_ms[] = { 1000u, 2000u, 4000u, 8000u, 15000u };
@@ -143,7 +146,10 @@ static bool send_status(gateway_mqtt_runtime_esp_t *runtime, uint64_t now_ms,
         .profile_version = pipeline->capture.cfg.profile_version,
         .read_failures = diagnostics->read_failures,
         .cache_depth = delivery.cache_depth,
-        .dropped_samples = count_with_limit(diagnostics->dropped_samples, delivery.evicted_oldest_total),
+        .dropped_samples = count_with_limit(
+            count_with_limit(diagnostics->dropped_samples,
+                             delivery.evicted_oldest_total),
+            delivery.drops_total),
         .reset_reason = runtime->cfg.reset_reason,
         .queue_depth = queue.depth,
         .queue_oldest_age_ms = queue.oldest_age_ms,
@@ -225,8 +231,8 @@ static bool process_event(gateway_mqtt_runtime_esp_t *runtime, const gateway_mqt
         } else if (runtime->state == GATEWAY_MQTT_READY) {
             const gw_pump_status_t result = gw_pump_on_puback(&runtime->pump,
                 event->generation, event->packet_id, event->reason_code >= 0x80u, now_ms);
-            return result == GW_PUMP_ACK_CONFIRMED || result == GW_PUMP_ACK_NEGATIVE ||
-                   result == GW_PUMP_ACK_UNMATCHED || result == GW_PUMP_ACK_NO_INFLIGHT ||
+            return result == GW_PUMP_ACK_CONFIRMED ||
+                   result == GW_PUMP_ACK_NEGATIVE ||
                    result == GW_PUMP_ACK_STALE;
         }
         return true;
@@ -274,7 +280,9 @@ gateway_mqtt_runtime_state_t gateway_mqtt_runtime_step(
         return runtime->state;
     }
     gateway_mqtt_event_t event;
-    for (size_t i = 0; i < GATEWAY_MQTT_EVENT_CAPACITY && gateway_mqtt_esp_take(&runtime->wire, &event); ++i) {
+    for (size_t i = 0;
+         i < GATEWAY_MQTT_ACK_EVENT_CAPACITY + GATEWAY_MQTT_EVENT_CAPACITY &&
+         gateway_mqtt_esp_take(&runtime->wire, &event); ++i) {
         if (!process_event(runtime, &event, now_ms, utc_ms)) {
             (void)gateway_mqtt_runtime_stop(runtime, now_ms);
             return runtime->state;
@@ -291,20 +299,27 @@ gateway_mqtt_runtime_state_t gateway_mqtt_runtime_step(
                           (!runtime->announced || now_ms - runtime->announcement_sent_ms >= ANNOUNCEMENT_INTERVAL_MS);
     const bool heartbeat = runtime->state == GATEWAY_MQTT_READY &&
                            now_ms - runtime->status_sent_ms >= STATUS_HEARTBEAT_INTERVAL_MS;
-    if (runtime->wire.publish_id == 0u && (runtime->pending_reply || announce || heartbeat)) {
+    if (runtime->wire.status_packet_id == 0u &&
+        (runtime->pending_reply || announce || heartbeat)) {
         if (!send_status(runtime, now_ms, utc_ms, diagnostics, runtime->pending_reply)) {
             (void)gateway_mqtt_runtime_stop(runtime, now_ms);
         }
         return runtime->state;
     }
-    if (runtime->state == GATEWAY_MQTT_READY && runtime->status_id == 0u) {
+    if (runtime->state == GATEWAY_MQTT_READY) {
         if (now_ms - runtime->ready_since_ms >= CONNECTION_STABLE_MS) {
             runtime->backoff_index = 0u;
         }
-        const gw_pump_status_t step = gw_pump_tick(&runtime->pump, now_ms);
-        if (step == GW_PUMP_TIMEOUT_RETAINED || step == GW_PUMP_ERR_FAIL_CLOSED ||
-            step == GW_PUMP_ERR_STATE || step == GW_PUMP_ERR_TIME) {
-            (void)gateway_mqtt_runtime_stop(runtime, now_ms);
+        for (size_t i = 0; i < GATEWAY_MQTT_TELEMETRY_WINDOW_MAX; ++i) {
+            const gw_pump_status_t step = gw_pump_tick(&runtime->pump, now_ms);
+            if (step == GW_PUMP_TIMEOUT_RETAINED || step == GW_PUMP_ERR_FAIL_CLOSED ||
+                step == GW_PUMP_ERR_STATE || step == GW_PUMP_ERR_TIME) {
+                (void)gateway_mqtt_runtime_stop(runtime, now_ms);
+                break;
+            }
+            if (step != GW_PUMP_SENT) {
+                break;
+            }
         }
     }
     return runtime->state;
