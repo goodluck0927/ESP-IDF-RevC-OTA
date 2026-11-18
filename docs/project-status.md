@@ -1,6 +1,6 @@
 # RevC 项目总结与验收
 
-更新于 2026-11-19（W6 `0.1.30` 收尾）。当前 Git 基线为 `d49513f9ec77aa98ae464305a972a74d095330f`，其上保留未提交的 W6 修复，不能回退。本页按“已验证 / 部分验证 / 未验证”区分证据，不把单次快照、语义推断或主机回归扩大为实机全量验收。
+更新于 2026-11-19（W6 `0.1.30` 收尾）。当前源码基线为 `1c08146`；发布用干净初始提交为 `0227a95`。本页按“已验证 / 部分验证 / 未验证”区分证据，不把单次快照、语义推断或主机回归扩大为实机全量验收。
 
 ## 已验证
 
@@ -15,6 +15,7 @@
 | 内存与 TLS 修复 | 采集 `late_bound_ms` 调整为 1000，TD entries 32、TX queue 4；多 in-flight 改造后相关目标对象净占用下降且 8192 字节 SDK outbox 未预分配。TLS in-content 设为 4096，`maxSendFragment: 2048` 已在实机验证。 |
 | A05 实链路 | C3 经 MQTT TLS 到 VM-B 后端并写入 SQLite 已验证。`0.1.30` 只读交叉检查显示五设备均在当前 boot、latest 为 live/non-replayed、online/sensor_ok 均为 1、stale 为 0；空气端点仍稀疏，read failures 未闭环。 |
 | A07 MQTT 状态正例 | 通过真实 commands topic 手动构造标准非 retained `request_status`，设备返回匹配 `reply_to` 的非 retained online 状态，`firmware_version=0.1.30`，观察延迟 464 ms 且在 3 秒截止期内。这是真实 wire 解析/回包证据，不等价于 backend-originated rechallenge/boot authority 全量闭环。 |
+| 干净发布 | 源码提交 `1c08146` 后生成 233 文件 clean export `0227a95`，扫描 0 denied / 0 content findings；新私有 GitCode 仓库 `goodluck0927/ESP-IDF-RevC-OTA-Clean-20261119` 已上传，fresh clone HEAD 与 `0227a95` 一致。干净 Linux 树 `npm ci`、typecheck、test、build、dist smoke 与 OTA 测试全部通过；clone 中 gateway MQTT host 测试 126+81/0。旧仓库远端未被追加推送。 |
 
 ## 部分验证
 
@@ -31,6 +32,6 @@
 - A01 原始帧证据、A02 同地址隔离证据、A03 五端点全量验收。
 - A05 持续新鲜度、空气端点稀疏和 read failures 治理。
 - A22 时序、性能、稳定性和断线恢复全量指标；`0.1.31` ACK timeout 跟进。
-- 正式 mTLS、旧仓库凭据轮换/历史 containment 决策、干净导出后新私有仓库上传与 Obsidian archive。
+- 正式 mTLS、旧仓库凭据轮换与历史 containment 决策。
 
 W6 实机观察、已修复的历史异常和未闭环清单保留在项目内部验收记录中。主机回归入口和固件验证方式见 [固件构建与测试](firmware.md)。后续完成条件仍以 [系统设计文档](../系统设计文档.md) 为准。
