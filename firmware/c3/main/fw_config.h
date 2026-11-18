@@ -44,6 +44,10 @@ extern "C" {
 #define CFG_NTP_INTERVAL_MIN_MS 15000u /* lwip SNTP floor; lower gets clamped */
 #define CFG_BASE_URL_MAX     128
 #define CFG_TOKEN_MAX        64
+#define CFG_MQTT_HOST_MAX    127
+#define CFG_MQTT_ROOT_MAX    96
+#define CFG_MQTT_LOGIN_MAX   64
+#define CFG_MQTT_PASSWORD_MAX 128
 #define CFG_CA_MAX           1800 /* PEM bytes; fits one RPC frame with room */
 
 typedef struct {
@@ -65,6 +69,17 @@ typedef struct {
 } fw_ota_cfg_t;
 
 typedef struct {
+    char host[CFG_MQTT_HOST_MAX + 1];
+    uint16_t port;
+    char root[CFG_MQTT_ROOT_MAX + 1];
+    char username[CFG_MQTT_LOGIN_MAX + 1];
+    char password[CFG_MQTT_PASSWORD_MAX + 1];
+    /* An explicit choice is required to share the configured OTA CA. */
+    bool use_ota_ca;
+    char trust_ca_pem[CFG_CA_MAX];
+} fw_mqtt_cfg_t;
+
+typedef struct {
     int schema_version;
     uint32_t revision; /* 0 = no committed config */
     char gateway_id[CFG_GATEWAY_ID_MAX + 1];
@@ -77,6 +92,8 @@ typedef struct {
     fw_ntp_cfg_t ntp;
     bool ota_present;
     fw_ota_cfg_t ota;
+    bool mqtt_present;
+    fw_mqtt_cfg_t mqtt;
 } fw_config_t;
 
 /* Validation error codes; strings via fw_config_err_name. */
@@ -101,6 +118,7 @@ typedef enum {
     CFG_ERR_OTA_CA,
     CFG_ERR_OTA_INTERVAL,
     CFG_ERR_ENCODE,
+    CFG_ERR_MQTT,
 } fw_cfg_err_t;
 
 const char *fw_config_err_name(fw_cfg_err_t e);

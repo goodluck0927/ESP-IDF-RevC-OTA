@@ -706,6 +706,58 @@ static fw_config_t sample_config(void)
     return c;
 }
 
+static void test_optional_mqtt_config(void)
+{
+    uint8_t blob[CFG_BLOB_MAX];
+    char masked[1024];
+    size_t size;
+    fw_config_t back;
+    fw_config_t cfg = sample_config();
+    CHECK(fw_config_pack(&cfg, blob, sizeof blob, &size) == CFG_OK);
+    CHECK(fw_config_unpack(blob, size, &back) == CFG_OK && !back.mqtt_present);
+    cfg.mqtt_present = true;
+    strcpy(cfg.mqtt.host, "broker.example.internal");
+    strcpy(cfg.mqtt.root, "site-a/revc");
+    strcpy(cfg.mqtt.username, "fixture-login");
+    strcpy(cfg.mqtt.password, "fixture-secret");
+    cfg.mqtt.port = 8883;
+    CHECK(fw_config_validate(&cfg, NULL, NULL) == CFG_ERR_MQTT);
+    cfg.mqtt.use_ota_ca = true;
+    CHECK(fw_config_validate(&cfg, NULL, NULL) == CFG_OK);
+    CHECK(fw_config_pack(&cfg, blob, sizeof blob, &size) == CFG_OK);
+    CHECK(fw_config_unpack(blob, size, &back) == CFG_OK);
+    CHECK(back.mqtt_present && back.mqtt.use_ota_ca && back.mqtt.port == 8883);
+    CHECK_STR_EQ(back.mqtt.host, cfg.mqtt.host);
+    CHECK_STR_EQ(back.mqtt.root, cfg.mqtt.root);
+    CHECK_STR_EQ(back.mqtt.username, cfg.mqtt.username);
+    CHECK_STR_EQ(back.mqtt.password, cfg.mqtt.password);
+    CHECK(fw_config_masked_json(&back, masked, sizeof masked));
+    CHECK(strstr(masked, "fixture-login") == NULL && strstr(masked, "fixture-secret") == NULL);
+    CHECK(strstr(masked, "broker.example.internal") == NULL);
+    back.ota_present = false;
+    CHECK(fw_config_validate(&back, NULL, NULL) == CFG_ERR_MQTT);
+    back.mqtt.use_ota_ca = false;
+    strcpy(back.mqtt.trust_ca_pem, cfg.ota.trust_ca_pem);
+    CHECK(fw_config_validate(&back, NULL, NULL) == CFG_OK);
+    CHECK(fw_config_pack(&back, blob, sizeof blob, &size) == CFG_OK);
+    CHECK(fw_config_unpack(blob, size, &cfg) == CFG_OK);
+    CHECK(cfg.mqtt_present && !cfg.mqtt.use_ota_ca);
+    CHECK_STR_EQ(cfg.mqtt.trust_ca_pem, back.mqtt.trust_ca_pem);
+    strcpy(cfg.mqtt.root, "site/+/#");
+    CHECK(fw_config_validate(&cfg, NULL, NULL) == CFG_ERR_MQTT);
+    strcpy(cfg.mqtt.root, "site//revc");
+    CHECK(fw_config_validate(&cfg, NULL, NULL) == CFG_ERR_MQTT);
+    strcpy(cfg.mqtt.root, "site/revc");
+    strcpy(cfg.mqtt.host, "mqtt://host");
+    CHECK(fw_config_validate(&cfg, NULL, NULL) == CFG_ERR_MQTT);
+    cfg = back;
+    cfg.wifi_present = false;
+    CHECK(fw_config_validate(&cfg, NULL, NULL) == CFG_ERR_MQTT);
+    cfg = back;
+    cfg.ntp_present = false;
+    CHECK(fw_config_validate(&cfg, NULL, NULL) == CFG_ERR_MQTT);
+}
+
 static void test_fw_config(void)
 {
     uint8_t blob[CFG_BLOB_MAX];
@@ -1000,6 +1052,7 @@ int main(void)
     test_rpc_frame();
     test_manifest();
     test_fw_config();
+    test_optional_mqtt_config();
     test_ev_ring();
     test_confirm_policy();
 

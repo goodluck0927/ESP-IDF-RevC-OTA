@@ -1,0 +1,16 @@
+:root { color-scheme: light; font-family: system-ui, "Microsoft YaHei", sans-serif; color: #1c2522; background: #f4f6f4; }
+body { margin: 0; }
+main { width: min(42rem, calc(100% - 2.5rem)); margin: clamp(2rem, 8vh, 5rem) auto; }
+header { border-top: .3rem solid #245b43; padding-top: 1rem; margin-bottom: 1.75rem; }
+.brand { font-size: .85rem; font-weight: 700; color: #245b43; }
+h1 { margin: .3rem 0 0; letter-spacing: -.04em; font-size: clamp(1.8rem, 6vw, 2.6rem); }
+h2 { font-size: 1.1rem; margin: 0; }
+p { margin: .4rem 0 0; color: #4d5b54; line-height: 1.6; }
+.health { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.2rem; background: white; border: 1px solid #cad5ce; margin-bottom: 2rem; }
+#health { color: #4d5b54; white-space: nowrap; }
+#health[data-status=ok] { color: #14643b; }
+#health[data-status=unavailable] { color: #9e331f; }
+table { width: 100%; border-collapse: collapse; margin-top: .9rem; background: white; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: .65rem .8rem; border-bottom: 1px solid #d5ddd7; }
+thead { background: #e0ebe2; }
+tbody th { font-weight: 500; }

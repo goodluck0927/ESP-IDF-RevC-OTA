@@ -69,6 +69,8 @@ const char *fw_config_err_name(fw_cfg_err_t e)
         return "ota_check_interval";
     case CFG_ERR_ENCODE:
         return "encode";
+    case CFG_ERR_MQTT:
+        return "mqtt";
     default:
         return "unknown";
     }
@@ -294,6 +296,17 @@ static bool build_body(const fw_config_t *c, char *body, size_t cap)
             return false;
         }
     }
+    if (c->mqtt_present) {
+        const fw_mqtt_cfg_t *m = &c->mqtt;
+        if (!jw_obj_open(&w, "mqtt") || !jw_kv(&w, "host", m->host) ||
+            !jw_num(&w, "port", m->port) || !jw_kv(&w, "root", m->root) ||
+            !jw_kv(&w, "username", m->username) || !jw_kv(&w, "password", m->password) ||
+            !jw_bool(&w, "use_ota_ca", m->use_ota_ca) ||
+            (!m->use_ota_ca && !jw_kv(&w, "trust_ca_pem", m->trust_ca_pem)) ||
+            !jw_obj_close(&w)) {
+            return false;
+        }
+    }
     return jw_close_root(&w);
 }
 
@@ -503,6 +516,30 @@ fw_cfg_err_t fw_config_unpack(const uint8_t *blob, size_t len, fw_config_t *out)
         }
         out->ota.check_interval_ms = (uint32_t)ms;
     }
+    const mj_value *mq = mj_get(&doc, root, "mqtt");
+    if (mq != NULL && mq->type != MJ_NULL) {
+        fw_mqtt_cfg_t *m = &out->mqtt;
+        const mj_value *po = mj_get(&doc, mq, "port");
+        const mj_value *reuse = mj_get(&doc, mq, "use_ota_ca");
+        const mj_value *ca = mj_get(&doc, mq, "trust_ca_pem");
+        long long port;
+        if (mq->type != MJ_OBJECT || !mj_int(&doc, po, &port) || port < 1 || port > 65535 ||
+            !cfg_json_str(&doc, mj_get(&doc, mq, "host"), m->host, sizeof m->host) ||
+            !cfg_json_str(&doc, mj_get(&doc, mq, "root"), m->root, sizeof m->root) ||
+            !cfg_json_str(&doc, mj_get(&doc, mq, "username"), m->username, sizeof m->username) ||
+            !cfg_json_str(&doc, mj_get(&doc, mq, "password"), m->password, sizeof m->password)) {
+            return CFG_ERR_MQTT;
+        }
+        if (reuse != NULL && reuse->type != MJ_BOOL) {
+            return CFG_ERR_MQTT;
+        }
+        m->use_ota_ca = reuse != NULL && reuse->b;
+        if (m->use_ota_ca ? ca != NULL : !cfg_json_str(&doc, ca, m->trust_ca_pem, sizeof m->trust_ca_pem)) {
+            return CFG_ERR_MQTT;
+        }
+        m->port = (uint16_t)port;
+        out->mqtt_present = true;
+    }
     return CFG_OK;
 }
 
@@ -541,6 +578,27 @@ static bool valid_printable_range(const char *s, size_t min, size_t max)
     return true;
 }
 
+static bool valid_mqtt_literal(const char *value, size_t cap, bool topic_root)
+{
+    size_t len = strlen(value);
+    if (len == 0u || len > cap) {
+        return false;
+    }
+    bool need_level = true;
+    for (size_t i = 0; i < len; ++i) {
+        char c = value[i];
+        bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (topic_root && c == '/' && !need_level) {
+            need_level = true;
+        } else if (alnum || c == '-' || c == '.' || (topic_root && c == '_')) {
+            need_level = false;
+        } else {
+            return false;
+        }
+    }
+    return !need_level;
+}
+
 fw_cfg_err_t fw_config_validate(const fw_config_t *c, const char *expect_board,
                                 const char *expect_layout)
 {
@@ -562,7 +620,7 @@ fw_cfg_err_t fw_config_validate(const fw_config_t *c, const char *expect_board,
     if (c->revision == 0 && c->gateway_id[0] == '\0' &&
         c->board_id[0] == '\0' && c->partition_layout[0] == '\0' &&
         c->chip_binding[0] == '\0' && !c->wifi_present &&
-        !c->ntp_present && !c->ota_present) {
+        !c->ntp_present && !c->ota_present && !c->mqtt_present) {
         return CFG_OK;
     }
     if (!valid_gateway_id(c->gateway_id)) {
@@ -615,6 +673,24 @@ fw_cfg_err_t fw_config_validate(const fw_config_t *c, const char *expect_board,
         }
         if (c->ota.check_interval_ms < 1000 || c->ota.check_interval_ms > 60000u) {
             return CFG_ERR_OTA_INTERVAL;
+        }
+    }
+    if (c->mqtt_present) {
+        const fw_mqtt_cfg_t *m = &c->mqtt;
+        if (!c->wifi_present || !c->ntp_present || m->port == 0 ||
+            !valid_mqtt_literal(m->host, CFG_MQTT_HOST_MAX, false) ||
+            !valid_mqtt_literal(m->root, CFG_MQTT_ROOT_MAX, true) ||
+            !valid_printable_range(m->username, 1, CFG_MQTT_LOGIN_MAX) ||
+            !valid_printable_range(m->password, 1, CFG_MQTT_PASSWORD_MAX)) {
+            return CFG_ERR_MQTT;
+        }
+        if (m->use_ota_ca) {
+            if (!c->ota_present || m->trust_ca_pem[0] != '\0') {
+                return CFG_ERR_MQTT;
+            }
+        } else if (strstr(m->trust_ca_pem, "-----BEGIN CERTIFICATE-----") == NULL ||
+                   strstr(m->trust_ca_pem, "-----END CERTIFICATE-----") == NULL) {
+            return CFG_ERR_MQTT;
         }
     }
     return CFG_OK;
@@ -717,6 +793,11 @@ bool fw_config_masked_json(const fw_config_t *c, char *out, size_t cap)
         if (!jw_null_kv(&w, "ota")) {
             return false;
         }
+    }
+    if (c->mqtt_present &&
+        (!jw_obj_open(&w, "mqtt") || !jw_bool(&w, "configured", true) ||
+         !jw_bool(&w, "use_ota_ca", c->mqtt.use_ota_ca) || !jw_obj_close(&w))) {
+        return false;
     }
     return jw_close_root(&w);
 }

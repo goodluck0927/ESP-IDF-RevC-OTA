@@ -33,8 +33,8 @@ export function makeImage(size, overrides = {}) {
   const image = Buffer.alloc(size);
   REAL_C3_HEADER.copy(image, 0);
   if (overrides.version !== undefined) {
-    image.fill(0, 40, 72);
-    image.write(overrides.version, 40, 'latin1');
+    image.fill(0, 48, 80);
+    image.write(overrides.version, 48, 'latin1');
   }
   for (let i = 256; i < size; i++) {
     image[i] = (i * 7 + 11) & 0xff;

@@ -824,6 +824,8 @@ CONFIG_FW_DE1_GPIO=1
 CONFIG_FW_DE2_GPIO=3
 # default:
 CONFIG_FW_DE3_GPIO=10
+# default:
+# CONFIG_FW_M1_ACQUISITION is not set
 # end of RevC Firmware
 
 #

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RevC 监控</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/status.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="brand">ESP32-C3 · RevC</span>
+      <h1>传感器监控</h1>
+    </header>
+    <section class="health" aria-labelledby="backend">
+      <div>
+        <h2 id="backend">后端服务</h2>
+        <p id="checked">等待首次检查</p>
+      </div>
+      <strong id="health" role="status">检查中</strong>
+    </section>
+    <section aria-labelledby="collection">
+      <h2 id="collection">采集点</h2>
+      <p class="note">MQTT 接收链路待接入，当前页面仅显示计划采集点和后端状态。</p>
+      <table>
+        <thead><tr><th scope="col">传感器</th><th scope="col">通道</th><th scope="col">站号</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">光照 1</th><td>J9</td><td>1</td></tr>
+          <tr><th scope="row">光照 2</th><td>J9</td><td>3</td></tr>
+          <tr><th scope="row">空气温湿度</th><td>J11</td><td>2</td></tr>
+          <tr><th scope="row">CO₂ · 候选</th><td>J11</td><td>1</td></tr>
+          <tr><th scope="row">土壤温湿度 · 候选</th><td>J11</td><td>4</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>

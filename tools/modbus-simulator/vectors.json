@@ -1,0 +1,84 @@
+{
+  "comment": "Frozen wire vectors for tools/modbus-simulator. All frames are 9600 8N1 (10 bits per char), CRC16 init 0xFFFF poly 0xA001, CRC low byte first. 'designRequests' are copied verbatim from 系统设计文档.md §5.3 and are the independent expected wire vectors for request CRC verification. 'responses' are pre-computed expected frames pinned here so simulator output is checked against fixed bytes, not against round trips through the same CRC implementation. All values are synthetic simulator fixtures, never hardware confirmations.",
+  "baudrate": 9600,
+  "designRequests": {
+    "light1Read": "01 03 00 0A 00 01 A4 08",
+    "light2Read": "03 03 00 0A 00 01 A5 EA",
+    "co2Read": "01 03 00 00 00 01 84 0A",
+    "airRead": "02 03 00 00 00 02 C4 38",
+    "soilRead": "04 03 00 02 00 02 65 9E",
+    "mtRange": "01 42 00 45 00 01 A9 D0",
+    "mtCorrection": "01 42 00 44 00 01 F8 10"
+  },
+  "requests": {
+    "light2MtRange": "03 42 00 45 00 01 A8 32",
+    "light2MtCorrection": "03 42 00 44 00 01 F9 F2",
+    "fc42UnknownRegisterLight1": "01 42 00 46 00 01 59 D0",
+    "fc42Count2Light1": "01 42 00 45 00 02 E9 D1",
+    "fc06WriteAir": "02 06 03 20 00 02 09 B6",
+    "fc05WriteAir": "02 05 00 00 FF 00 8C 09",
+    "fc10WriteAir": "02 10 00 00 00 02 04 02 62 01 01 9C DD",
+    "soilReadCount1": "04 03 00 02 00 01 25 9F",
+    "fc03Count0Air": "02 03 00 00 00 00 45 F9"
+  },
+  "responses": {
+    "light1Read": "01 03 02 01 2C B8 09",
+    "light2Read": "03 03 02 0E 10 C4 28",
+    "airRead": "02 03 04 02 62 01 01 A9 05",
+    "airReadOutOfRange": "02 03 04 0E 74 01 01 4B 91",
+    "co2Read": "01 03 02 03 07 F9 76",
+    "soilRead": "04 03 04 01 C2 FF 85 8F 60",
+    "light1MtRange": "01 42 00 45 00 31 A9 C4",
+    "light1MtCorrection": "01 42 00 44 04 B0 3A A4",
+    "light2MtRange": "03 42 00 45 00 30 69 E6",
+    "light2MtCorrection": "03 42 00 44 02 8A B8 F5",
+    "exceptionFc03Light1": "01 83 02 C0 F1",
+    "exceptionFc03Co2": "01 83 02 C0 F1",
+    "exceptionFc03SoilCount1": "04 83 02 D0 F0",
+    "exceptionFc03Count0Air": "02 83 03 F1 31",
+    "exceptionFc42Count2Light1": "01 C2 03 31 61",
+    "exceptionFc42UnknownRegisterLight1": "01 C2 02 F0 A1",
+    "exceptionFc42Air": "02 C2 01 40 A0",
+    "exceptionFc06Air": "02 86 01 73 A0",
+    "exceptionFc05Air": "02 85 01 73 50",
+    "exceptionSlaveFailureAir": "02 83 04 B0 F3",
+    "exceptionSlaveFailureSoil": "04 83 04 50 F2"
+  },
+  "rawRegisterMeaning": {
+    "comment": "Synthetic values chosen for determinism. Decode rules come from 系统设计文档.md §5.2; this simulator returns raw frames only and never applies range multipliers or correction factors.",
+    "light1": {
+      "measurementRaw": 300,
+      "range": "0x0031",
+      "rangeMeaning": "raw x10 = 3000 lx",
+      "correction": 1200
+    },
+    "light2": {
+      "measurementRaw": 3600,
+      "range": "0x0030",
+      "rangeMeaning": "raw = 3600 lx",
+      "correction": 650
+    },
+    "air": {
+      "humidityTenthsPercent": 610,
+      "temperatureTenthsCelsius": 257
+    },
+    "airOutOfRange": {
+      "humidityTenthsPercent": 3700,
+      "note": "370.0 %RH exceeds the 0-100 %RH protection range; drivers must mark it invalid"
+    },
+    "co2": {
+      "ppm": 775
+    },
+    "soil": {
+      "moistureTenthsPercent": 450,
+      "temperatureTenthsCelsius": -123,
+      "note": "int16 negative temperature fixture: -12.3 degC, inside the -40..80 degC protection range"
+    }
+  },
+  "faultMutations": {
+    "comment": "Deterministic mutations applied by fault modes, described so expected bytes can be derived from the pinned response frames.",
+    "bad-crc": "flip the low CRC byte of the correct response with XOR 0xFF",
+    "short": "drop the last 3 bytes of the correct response",
+    "silent": "no response bytes at all"
+  }
+}
