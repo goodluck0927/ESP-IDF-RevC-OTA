@@ -2,7 +2,7 @@
  * Production config loader tests: strict keys, absolute paths, https
  * public_url, secret hygiene (placeholders/lengths/whitespace), device
  * registry validation, and the two allowed deployment modes (direct TLS
- * with the test-only fixture pair, or explicit loopback reverse proxy).
+ * with ephemeral test material, or explicit loopback reverse proxy).
  * All credentials here are synthetic test values, never real secrets.
  */
 import { strict as assert } from 'node:assert';
@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ConfigError, loadProductionConfig, parseProductionConfig } from '../src/config.ts';
+import { generateEphemeralTls, withEphemeralTls } from './ephemeral-tls.ts';
 
 const SERVICE_TOKEN = 'test-service-token-0123456789abcdef';
 const DEVICE_TOKEN = 'test-device-token-0123456789abcdef';
@@ -61,8 +62,30 @@ function fullConfig(dir: string, overrides: Record<string, unknown> = {}): Recor
   };
 }
 
-const TLS_CERT = fs.readFileSync(new URL('./fixtures/test-tls.crt', import.meta.url));
-const TLS_KEY = fs.readFileSync(new URL('./fixtures/test-tls.key', import.meta.url));
+test('TLS material is generated without committed fixtures and generation failures fail closed', () => {
+  assert.equal(fs.existsSync(new URL('./fixtures/test-tls.crt', import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL('./fixtures/test-tls.key', import.meta.url)), false);
+  const failurePrefix = `revc-monitor-tls-fail-${process.pid}-`;
+  assert.throws(
+    () => generateEphemeralTls({
+      temporaryDirectoryPrefix: failurePrefix,
+      commandRunner: () => {
+        throw new Error('simulated OpenSSL failure');
+      },
+    }),
+    /simulated OpenSSL failure/,
+  );
+  assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((entry) => entry.startsWith(failurePrefix)), []);
+
+  const material = generateEphemeralTls();
+  try {
+    assert.ok(material.caPath.startsWith(os.tmpdir()));
+    assert.match(material.cert.toString('utf8'), /-----BEGIN CERTIFICATE-----/);
+    assert.match(material.key.toString('utf8'), /-----BEGIN PRIVATE KEY-----/);
+  } finally {
+    material.cleanup();
+  }
+});
 
 test('parseProductionConfig accepts a well-formed config and rejects unknown keys', () => {
   const dir = baseDir();
@@ -111,56 +134,56 @@ test('http public_url is rejected', () => {
   }
 });
 
-test('placeholder service tokens are rejected', () => {
+test('placeholder service tokens are rejected', async () => {
   const dir = baseDir();
   try {
-    const { devicesFile } = tokenFiles(dir);
-    // tokenFiles() writes a valid service token; overwrite it afterwards so
-    // the loader actually reads the placeholder.
-    fs.writeFileSync(path.join(dir, 'service.token'), 'change-me', 'utf8');
-    const file = writeConfigFile(dir, 'cfg.json', {
-      db_path: path.join(dir, 'ota.sqlite3'),
-      artifact_dir: path.join(dir, 'artifacts'),
-      service_token_file: path.join(dir, 'service.token'),
-      devices_file: devicesFile,
-      listen_host: '0.0.0.0',
-      listen_port: 8443,
-      public_url: 'https://ota.example.com/',
-      tls_cert_file: path.join(dir, 'test-tls.crt'),
-      tls_key_file: path.join(dir, 'test-tls.key'),
+    await withEphemeralTls(async (material) => {
+      const { devicesFile } = tokenFiles(dir);
+      // tokenFiles() writes a valid service token; overwrite it afterwards so
+      // the loader actually reads the placeholder.
+      fs.writeFileSync(path.join(dir, 'service.token'), 'change-me', 'utf8');
+      const file = writeConfigFile(dir, 'cfg.json', {
+        db_path: path.join(dir, 'ota.sqlite3'),
+        artifact_dir: path.join(dir, 'artifacts'),
+        service_token_file: path.join(dir, 'service.token'),
+        devices_file: devicesFile,
+        listen_host: '0.0.0.0',
+        listen_port: 8443,
+        public_url: 'https://ota.example.com/',
+        tls_cert_file: material.certPath,
+        tls_key_file: material.keyPath,
+      });
+      assert.throws(() => loadProductionConfig(file), /placeholder/);
     });
-    fs.writeFileSync(path.join(dir, 'test-tls.crt'), TLS_CERT);
-    fs.writeFileSync(path.join(dir, 'test-tls.key'), TLS_KEY);
-    assert.throws(() => loadProductionConfig(file), /placeholder/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('short device tokens are rejected', () => {
+test('short device tokens are rejected', async () => {
   const dir = baseDir();
   try {
-    const { serviceTokenFile } = tokenFiles(dir);
-    const devicesFile = path.join(dir, 'devices.json');
-    fs.writeFileSync(
-      devicesFile,
-      JSON.stringify({ registry: [{ device_id: 'd1', token: 'short', chip: 'esp32c3', board_id: 'revc-v1', partition_layout: 'legacy-c3-4m-v1' }] }),
-      'utf8',
-    );
-    const file = writeConfigFile(dir, 'cfg.json', {
-      db_path: path.join(dir, 'ota.sqlite3'),
-      artifact_dir: path.join(dir, 'artifacts'),
-      service_token_file: serviceTokenFile,
-      devices_file: devicesFile,
-      listen_host: '0.0.0.0',
-      listen_port: 8443,
-      public_url: 'https://ota.example.com/',
-      tls_cert_file: path.join(dir, 'test-tls.crt'),
-      tls_key_file: path.join(dir, 'test-tls.key'),
+    await withEphemeralTls(async (material) => {
+      const { serviceTokenFile } = tokenFiles(dir);
+      const devicesFile = path.join(dir, 'devices.json');
+      fs.writeFileSync(
+        devicesFile,
+        JSON.stringify({ registry: [{ device_id: 'd1', token: 'short', chip: 'esp32c3', board_id: 'revc-v1', partition_layout: 'legacy-c3-4m-v1' }] }),
+        'utf8',
+      );
+      const file = writeConfigFile(dir, 'cfg.json', {
+        db_path: path.join(dir, 'ota.sqlite3'),
+        artifact_dir: path.join(dir, 'artifacts'),
+        service_token_file: serviceTokenFile,
+        devices_file: devicesFile,
+        listen_host: '0.0.0.0',
+        listen_port: 8443,
+        public_url: 'https://ota.example.com/',
+        tls_cert_file: material.certPath,
+        tls_key_file: material.keyPath,
+      });
+      assert.throws(() => loadProductionConfig(file), /at least 24/);
     });
-    fs.writeFileSync(path.join(dir, 'test-tls.crt'), TLS_CERT);
-    fs.writeFileSync(path.join(dir, 'test-tls.key'), TLS_KEY);
-    assert.throws(() => loadProductionConfig(file), /at least 24/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -201,33 +224,39 @@ test('device registry must not duplicate device_id, tokens, or reuse the service
   }
 });
 
-test('direct TLS mode loads a valid cert/key pair (test-only fixture)', () => {
+test('direct TLS mode loads a valid ephemeral cert/key pair', async () => {
   const dir = baseDir();
   try {
-    const certFile = path.join(dir, 'test-tls.crt');
-    const keyFile = path.join(dir, 'test-tls.key');
-    fs.writeFileSync(certFile, TLS_CERT);
-    fs.writeFileSync(keyFile, TLS_KEY);
-    const file = writeConfigFile(dir, 'cfg.json', fullConfig(dir, { tls_cert_file: certFile, tls_key_file: keyFile }));
-    const loaded = loadProductionConfig(file);
-    assert.equal(loaded.mode, 'direct-tls');
-    assert.equal(loaded.tls?.cert.length, TLS_CERT.length);
-    assert.equal(loaded.devices.length, 1);
-    assert.equal(loaded.devices[0]?.device_id, 'revc-prod-1');
+    await withEphemeralTls(async (material) => {
+      const file = writeConfigFile(
+        dir,
+        'cfg.json',
+        fullConfig(dir, { tls_cert_file: material.certPath, tls_key_file: material.keyPath }),
+      );
+      const loaded = loadProductionConfig(file);
+      assert.equal(loaded.mode, 'direct-tls');
+      assert.equal(loaded.tls?.cert.length, material.cert.length);
+      assert.equal(loaded.devices.length, 1);
+      assert.equal(loaded.devices[0]?.device_id, 'revc-prod-1');
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('an invalid TLS pair is rejected with a helpful error', () => {
+test('an invalid TLS pair is rejected with a helpful error', async () => {
   const dir = baseDir();
   try {
-    const certFile = path.join(dir, 'test-tls.crt');
-    const keyFile = path.join(dir, 'test-tls.key');
-    fs.writeFileSync(certFile, TLS_CERT);
-    fs.writeFileSync(keyFile, Buffer.from('not a key', 'utf8'));
-    const file = writeConfigFile(dir, 'cfg.json', fullConfig(dir, { tls_cert_file: certFile, tls_key_file: keyFile }));
-    assert.throws(() => loadProductionConfig(file), /TLS/);
+    await withEphemeralTls(async (material) => {
+      const keyFile = path.join(dir, 'invalid.key');
+      fs.writeFileSync(keyFile, Buffer.from('not a key', 'utf8'));
+      const file = writeConfigFile(
+        dir,
+        'cfg.json',
+        fullConfig(dir, { tls_cert_file: material.certPath, tls_key_file: keyFile }),
+      );
+      assert.throws(() => loadProductionConfig(file), /TLS/);
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -252,13 +281,13 @@ test('loopback reverse proxy mode requires the explicit flag and a loopback host
   }
 });
 
-test('cert without key (or vice versa) is rejected', () => {
+test('cert without key (or vice versa) is rejected', async () => {
   const dir = baseDir();
   try {
-    const certFile = path.join(dir, 'test-tls.crt');
-    fs.writeFileSync(certFile, TLS_CERT);
-    const file = writeConfigFile(dir, 'cfg.json', fullConfig(dir, { tls_cert_file: certFile }));
-    assert.throws(() => loadProductionConfig(file), /together/);
+    await withEphemeralTls(async (material) => {
+      const file = writeConfigFile(dir, 'cfg.json', fullConfig(dir, { tls_cert_file: material.certPath }));
+      assert.throws(() => loadProductionConfig(file), /together/);
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

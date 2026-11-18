@@ -240,6 +240,8 @@ typedef struct {
     uint32_t retry_backoff_ms;       /* pace after refusal/negative/timeout */
     uint32_t replay_round_interval_ms; /* >= 1 replay round (<= 4 history
                                         * sends) may open per this interval */
+    uint32_t inflight_window;         /* 0 or 1 keeps the legacy single owner;
+                                       * otherwise <= TD_INFLIGHT_WINDOW_MAX */
 } gw_pump_config_t;
 
 /* Caller-owned pump object. Bind to one pipeline per connection; a fresh
@@ -259,11 +261,19 @@ typedef struct {
     gw_pump_fail_cause_t fail_cause;
     uint32_t generation;    /* current connection generation (non-zero) */
     uint32_t highest_generation;
-    /* in-flight mirror of the td owner (authoritative state stays in td) */
+    /* in-flight mirror of td owners (authoritative state stays in td) */
     bool submitted;
     uint32_t submitted_generation;
     uint16_t submitted_packet_id;
     uint64_t submitted_ms;
+    uint16_t last_packet_id;
+    uint32_t inflight_window;
+    uint32_t inflight_count;
+    struct {
+        uint32_t generation;
+        uint16_t packet_id;
+        uint64_t submitted_ms;
+    } inflight[TD_INFLIGHT_WINDOW_MAX];
     /* retry pacing */
     bool paced;
     uint64_t pace_until_ms;
@@ -311,6 +321,8 @@ typedef struct {
     uint64_t submitted_ms;
     uint64_t submitted_age_ms;  /* now - submitted_ms (0 when not submitted) */
     uint64_t ack_deadline_ms;   /* submitted_ms + ack_timeout_ms (0 else) */
+    uint32_t inflight_window;
+    uint32_t inflight_count;
     /* pacing */
     bool paced;
     uint64_t pace_until_ms;

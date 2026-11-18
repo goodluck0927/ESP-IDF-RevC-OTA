@@ -12,6 +12,7 @@
 #ifdef ESP_PLATFORM
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #endif
 
@@ -118,6 +119,52 @@ static void sync_gates(bus_task_t *bt, uint64_t now_ms)
         }
         gate = hard ? BUS_TASK_GATE_CLOSED : (active ? until : 0u);
         (void)bus_schedule_set_channel_gate(&bt->sched, ch, gate);
+    }
+}
+
+static uint64_t saturating_add_js(uint64_t left, uint64_t right)
+{
+    const uint64_t js_max = 9007199254740991ULL;
+
+    if (right > js_max) {
+        return js_max;
+    }
+    if (left > js_max - right) {
+        return js_max;
+    }
+    return left + right;
+}
+
+static void observe_channel_timing(bus_task_t *bt, uint8_t channel,
+                                   uint64_t start_ms, uint64_t complete_ms)
+{
+    bus_task_channel_timing_t *timing;
+
+    if (channel == 0u || channel > BUS_UART_CHAN_MAX ||
+        complete_ms < start_ms) {
+        return;
+    }
+    timing = &bt->channel_timing[channel - 1u];
+    if (timing->transactions == 9007199254740991ULL) {
+        timing->saturated = true;
+        return;
+    }
+    timing->transactions++;
+    timing->last_start_ms = start_ms;
+    timing->last_complete_ms = complete_ms;
+    timing->has_last = true;
+    if (timing->busy_us == 9007199254740991ULL) {
+        timing->saturated = true;
+    } else {
+        const uint64_t elapsed_ms = complete_ms - start_ms;
+        const uint64_t elapsed_us =
+            elapsed_ms > (9007199254740991ULL / 1000u)
+                ? 9007199254740991ULL
+                : elapsed_ms * 1000u;
+        timing->busy_us = saturating_add_js(timing->busy_us, elapsed_us);
+        if (timing->busy_us == 9007199254740991ULL) {
+            timing->saturated = true;
+        }
     }
 }
 
@@ -323,6 +370,7 @@ bus_task_status_t bus_task_step(bus_task_t *bt, uint64_t now_ms,
     uint16_t count;
     uint8_t req[8];
     size_t req_len = 0u;
+    uint64_t transaction_start_ms;
     uint64_t completed_ms;
     uint16_t regs[2];
     uint8_t exc = 0u;
@@ -382,9 +430,12 @@ bus_task_status_t bus_task_step(bus_task_t *bt, uint64_t now_ms,
     }
 
     bt->steps++;
+    transaction_start_ms = bt->uart.ops.now_ms(bt->uart.ops.ctx);
     us = bus_uart_transact(&bt->uart, bt->cfg.owner_id, sel.channel, req,
                            req_len, frame, sizeof(frame), &flen);
     completed_ms = bt->uart.ops.now_ms(bt->uart.ops.ctx);
+    observe_channel_timing(bt, sel.channel, transaction_start_ms,
+                           completed_ms);
 
     if (us != BUS_UART_OK) {
         /* One transaction per step; the accepted scheduler defers the next
@@ -468,6 +519,9 @@ bus_task_status_t bus_task_step(bus_task_t *bt, uint64_t now_ms,
             s->has_actual_interval_ms = has_gap;
             s->actual_interval_ms = gap;
             s->schedule_lag_ms = comp.lag_ms;
+            s->has_transaction_timing = true;
+            s->transaction_start_ms = transaction_start_ms;
+            s->transaction_completed_ms = completed_ms;
             s->raw[0] = regs[0];
             s->raw_count = count;
             if (count > 1u) {
@@ -688,6 +742,40 @@ bus_task_status_t bus_task_chan_stats(const bus_task_t *bt, uint8_t channel,
     }
     out->gate_closed =
         bt->sched.gate_ms[channel - 1u] >= BUS_TASK_GATE_CLOSED;
+    out->late_bound_ms = bt->cfg.late_bound_ms;
+    out->timing = bt->channel_timing[channel - 1u];
+    return BUS_TASK_OK;
+}
+
+bus_task_status_t bus_task_stats_snapshot(const bus_task_t *bt,
+                                          uint64_t now_ms,
+                                          bus_task_stats_snapshot_t *out)
+{
+    size_t endpoint;
+    size_t channel;
+
+    if (bt == NULL || out == NULL) {
+        return BUS_TASK_ERR_NULL;
+    }
+    if (!bt->initialized) {
+        return BUS_TASK_ERR_STATE;
+    }
+    memset(out, 0, sizeof(*out));
+    out->now_ms = now_ms;
+    out->steps = bt->steps;
+    out->capacity_events = bt->capacity_events;
+    for (endpoint = 0u; endpoint < BUS_TASK_ENDPOINTS; endpoint++) {
+        if (bus_task_ep_stats(bt, endpoint, &out->ep[endpoint]) !=
+            BUS_TASK_OK) {
+            return BUS_TASK_ERR_STATE;
+        }
+    }
+    for (channel = 1u; channel <= BUS_UART_CHAN_MAX; channel++) {
+        if (bus_task_chan_stats(bt, (uint8_t)channel, now_ms,
+                                &out->chan[channel - 1u]) != BUS_TASK_OK) {
+            return BUS_TASK_ERR_STATE;
+        }
+    }
     return BUS_TASK_OK;
 }
 
@@ -717,7 +805,14 @@ static void bus_task_esp_body(void *arg)
 
     while (t->run) {
         uint64_t now = (uint64_t)(esp_timer_get_time() / 1000);
-        bus_task_status_t st = bus_task_step(t->bt, now, &out);
+        bus_task_status_t st;
+        if (t->snapshot_mutex != NULL) {
+            (void)xSemaphoreTake(t->snapshot_mutex, portMAX_DELAY);
+        }
+        st = bus_task_step(t->bt, now, &out);
+        if (t->snapshot_mutex != NULL) {
+            xSemaphoreGive(t->snapshot_mutex);
+        }
         if (st != BUS_TASK_OK) {
             vTaskDelay(pdMS_TO_TICKS(10u)); /* transient: retry next loop */
             continue;
@@ -768,6 +863,7 @@ bus_task_status_t bus_task_esp_start(bus_task_esp_t *t, bus_task_t *bt,
         return BUS_TASK_ERR_ARGS; /* not callable before the scheduler runs */
     }
     t->bt = bt;
+    t->snapshot_mutex = NULL;
     t->run = true;
     t->owner = xTaskGetCurrentTaskHandle();
     /* Clear any stale exit bit on the owner before starting. */
@@ -779,6 +875,19 @@ bus_task_status_t bus_task_esp_start(bus_task_esp_t *t, bus_task_t *bt,
         return BUS_TASK_ERR_STATE;
     }
     t->started = true;
+    return BUS_TASK_OK;
+}
+
+bus_task_status_t bus_task_esp_set_snapshot_mutex(bus_task_esp_t *t,
+                                                   SemaphoreHandle_t mutex)
+{
+    if (t == NULL) {
+        return BUS_TASK_ERR_NULL;
+    }
+    if (t->started || t->abandoned) {
+        return BUS_TASK_ERR_STATE;
+    }
+    t->snapshot_mutex = mutex;
     return BUS_TASK_OK;
 }
 

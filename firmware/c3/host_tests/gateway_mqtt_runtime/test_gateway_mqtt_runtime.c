@@ -36,7 +36,8 @@ esp_err_t gateway_mqtt_esp_open(gateway_mqtt_esp_t *wire,
 
 esp_err_t gateway_mqtt_esp_close(gateway_mqtt_esp_t *wire)
 {
-    wire->publish_id = 0u;
+    wire->status_packet_id = 0u;
+    wire->telemetry_count = 0u;
     wire_event_pending = false;
     ++closes;
     return ESP_OK;
@@ -53,14 +54,23 @@ esp_err_t gateway_mqtt_esp_publish(gateway_mqtt_esp_t *wire,
                                   gateway_mqtt_publish_topic_t topic,
                                   const uint8_t *bytes, size_t len, uint16_t *id)
 {
-    CHECK(wire->publish_id == 0u);
+    if (topic == GATEWAY_MQTT_STATUS_TOPIC) {
+        CHECK(wire->status_packet_id == 0u);
+    } else {
+        CHECK(topic == GATEWAY_MQTT_TELEMETRY_TOPIC);
+        CHECK(wire->telemetry_count < GATEWAY_MQTT_TELEMETRY_WINDOW_MAX);
+    }
     CHECK(len <= GATEWAY_MQTT_PAYLOAD_MAX);
     last_topic = topic;
     last_len = len;
     memcpy(last_payload, bytes, len);
     last_payload[len] = 0u;
-    wire->publish_id = ++next_pid;
-    *id = wire->publish_id;
+    *id = ++next_pid;
+    if (topic == GATEWAY_MQTT_STATUS_TOPIC) {
+        wire->status_packet_id = *id;
+    } else {
+        wire->telemetry_packet_ids[wire->telemetry_count++] = *id;
+    }
     ++publishes;
     return ESP_OK;
 }
@@ -72,8 +82,22 @@ bool gateway_mqtt_esp_take(gateway_mqtt_esp_t *wire, gateway_mqtt_event_t *event
     }
     *event = queued;
     if (queued.kind == GATEWAY_MQTT_PUBACK && queued.generation == wire->generation &&
-        queued.packet_id == wire->publish_id) {
-        wire->publish_id = 0u;
+        queued.packet_id == wire->status_packet_id) {
+        wire->status_packet_id = 0u;
+    } else if (queued.kind == GATEWAY_MQTT_PUBACK &&
+               queued.generation == wire->generation) {
+        size_t i;
+        for (i = 0; i < wire->telemetry_count; ++i) {
+            if (wire->telemetry_packet_ids[i] == queued.packet_id) {
+                size_t j;
+                for (j = i; j + 1u < wire->telemetry_count; ++j) {
+                    wire->telemetry_packet_ids[j] =
+                        wire->telemetry_packet_ids[j + 1u];
+                }
+                --wire->telemetry_count;
+                break;
+            }
+        }
     }
     wire_event_pending = false;
     return true;
@@ -108,8 +132,13 @@ static gateway_mqtt_runtime_state_t step(uint64_t now)
     return gateway_mqtt_runtime_step(&runtime, now, true, 1000u + now, &diag);
 }
 
+/* The wiring keeps eight telemetry owners in flight while leaving transport
+ * capacity for the independent status lane. */
+#define RUNTIME_TELEMETRY_WINDOW 8u
+
 int main(void)
 {
+    td_stats_t stats;
     const telemetry_pipeline_config_t pipe_cfg = {
         .gateway_id = "gw-001", .boot_id = "0123456789abcdef", .profile_version = "1.0.0",
         .queue_pool = live, .queue_bytes = sizeof live, .queue_records = 16,
@@ -128,7 +157,7 @@ int main(void)
     CHECK(publishes == 1u && last_topic == GATEWAY_MQTT_STATUS_TOPIC);
     CHECK(strstr((const char *)last_payload, "reply_to") == NULL);
     CHECK(strstr((const char *)last_payload, "heartbeat") == NULL);
-    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.publish_id, 0x10u);
+    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.status_packet_id, 0x10u);
     CHECK(step(3u) == GATEWAY_MQTT_WAIT_CHALLENGE && !pipeline.link_online);
     request(1u, true);
     CHECK(step(4u) == GATEWAY_MQTT_WAIT_CHALLENGE && publishes == 1u);
@@ -136,33 +165,74 @@ int main(void)
     CHECK(step(5u) == GATEWAY_MQTT_WAIT_CHALLENGE && publishes == 2u);
     CHECK(strstr((const char *)last_payload, "12345678-1234-4234-9234-123456789abc") != NULL);
     CHECK(strstr((const char *)last_payload, "\"seq\":2") != NULL);
-    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.publish_id, 0u);
+    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.status_packet_id, 0u);
     CHECK(step(6u) == GATEWAY_MQTT_READY && pipeline.link_online);
-    CHECK(step(504u) == GATEWAY_MQTT_READY && publishes == 2u);
-    CHECK(step(505u) == GATEWAY_MQTT_READY && publishes == 3u);
+    CHECK(runtime.pump.cfg.inflight_window == RUNTIME_TELEMETRY_WINDOW);
+    {
+        uint8_t record[3];
+        unsigned int i;
+        for (i = 0u; i < RUNTIME_TELEMETRY_WINDOW; ++i) {
+            record[0] = (uint8_t)i;
+            record[1] = 0x5Au;
+            record[2] = (uint8_t)~i;
+            CHECK(tx_queue_enqueue(&pipeline.queue, TX_QUEUE_PRIO_LIVE,
+                                   record, sizeof record, 6u) == TX_QUEUE_OK);
+        }
+        CHECK(step(7u) == GATEWAY_MQTT_READY);
+        CHECK(publishes == 2u + RUNTIME_TELEMETRY_WINDOW);
+        CHECK(last_topic == GATEWAY_MQTT_TELEMETRY_TOPIC);
+        CHECK(runtime.wire.telemetry_count == RUNTIME_TELEMETRY_WINDOW);
+        for (i = RUNTIME_TELEMETRY_WINDOW; i >= 1u; --i) {
+            inject(GATEWAY_MQTT_PUBACK, 1u,
+                   runtime.wire.telemetry_packet_ids[i - 1u], 0u);
+            CHECK(step(8u) == GATEWAY_MQTT_READY);
+        }
+        CHECK(runtime.wire.telemetry_count == 0u);
+        CHECK(td_stats(&pipeline.delivery, 8u, &stats) == TD_OK &&
+              stats.cache_depth == 0u && stats.inflight_count == 0u);
+    }
+    CHECK(step(504u) == GATEWAY_MQTT_READY &&
+          publishes == 2u + RUNTIME_TELEMETRY_WINDOW);
+    CHECK(step(505u) == GATEWAY_MQTT_READY &&
+          publishes == 3u + RUNTIME_TELEMETRY_WINDOW);
     CHECK(last_topic == GATEWAY_MQTT_STATUS_TOPIC);
     CHECK(strstr((const char *)last_payload, "\"seq\":3") != NULL);
     CHECK(strstr((const char *)last_payload, "\"heartbeat\":true") != NULL);
     CHECK(strstr((const char *)last_payload, "reply_to") == NULL);
-    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.publish_id, 0u);
-    CHECK(step(506u) == GATEWAY_MQTT_READY && publishes == 3u);
-    CHECK(step(1004u) == GATEWAY_MQTT_READY && publishes == 3u);
-    CHECK(step(1005u) == GATEWAY_MQTT_READY && publishes == 4u);
+    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.status_packet_id, 0u);
+    CHECK(step(506u) == GATEWAY_MQTT_READY &&
+          publishes == 3u + RUNTIME_TELEMETRY_WINDOW);
+    CHECK(step(1004u) == GATEWAY_MQTT_READY &&
+          publishes == 3u + RUNTIME_TELEMETRY_WINDOW);
+    CHECK(step(1005u) == GATEWAY_MQTT_READY &&
+          publishes == 4u + RUNTIME_TELEMETRY_WINDOW);
     CHECK(last_topic == GATEWAY_MQTT_STATUS_TOPIC);
     CHECK(strstr((const char *)last_payload, "\"seq\":4") != NULL);
-    CHECK(step(1599u) == GATEWAY_MQTT_READY && publishes == 4u);
+    CHECK(step(1599u) == GATEWAY_MQTT_READY &&
+          publishes == 4u + RUNTIME_TELEMETRY_WINDOW);
 
     const uint8_t record[] = { 42, 99 };
     CHECK(td_cache_store(&pipeline.delivery, record, sizeof record, 1599u) == TD_OK);
-    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.publish_id, 0u);
-    CHECK(step(1600u) == GATEWAY_MQTT_READY && publishes == 5u);
+    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.status_packet_id, 0u);
+    CHECK(step(1600u) == GATEWAY_MQTT_READY &&
+          publishes == 5u + RUNTIME_TELEMETRY_WINDOW);
     CHECK(last_topic == GATEWAY_MQTT_TELEMETRY_TOPIC && last_len == sizeof record);
     CHECK(memcmp(last_payload, record, sizeof record) == 0);
-    inject(GATEWAY_MQTT_PUBACK, 0u, runtime.wire.publish_id, 0u);
-    CHECK(step(2100u) == GATEWAY_MQTT_READY && publishes == 5u);
+    inject(GATEWAY_MQTT_PUBACK, 0u, runtime.wire.status_packet_id, 0u);
+    CHECK(step(2100u) == GATEWAY_MQTT_READY &&
+          publishes == 6u + RUNTIME_TELEMETRY_WINDOW);
+    CHECK(last_topic == GATEWAY_MQTT_STATUS_TOPIC && runtime.status_id != 0u);
+    CHECK(runtime.wire.telemetry_count == 1u);
+    CHECK(tx_queue_enqueue(&pipeline.queue, TX_QUEUE_PRIO_LIVE, record,
+                           sizeof record, 2101u) == TX_QUEUE_OK);
+    CHECK(step(2101u) == GATEWAY_MQTT_READY &&
+          publishes == 7u + RUNTIME_TELEMETRY_WINDOW);
+    CHECK(last_topic == GATEWAY_MQTT_TELEMETRY_TOPIC &&
+          runtime.status_id != 0u && runtime.wire.telemetry_count == 2u);
+    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.status_id, 0u);
     CHECK(step(3600u) == GATEWAY_MQTT_WAIT_NETWORK && !pipeline.link_online && closes == 1u);
-    td_stats_t stats;
-    CHECK(td_stats(&pipeline.delivery, 3600u, &stats) == TD_OK && stats.cache_depth == 1u);
+    CHECK(td_stats(&pipeline.delivery, 3600u, &stats) == TD_OK &&
+          stats.cache_depth == 2u && stats.inflight_count == 0u);
     CHECK(step(4599u) == GATEWAY_MQTT_WAIT_NETWORK && opens == 1u);
     CHECK(step(4600u) == GATEWAY_MQTT_CONNECTING && opens == 2u);
     CHECK(runtime.generation == 2u && !pipeline.link_online);

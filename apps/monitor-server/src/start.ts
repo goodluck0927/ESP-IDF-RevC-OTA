@@ -80,7 +80,13 @@ export async function runProduction(configPath: string): Promise<{ app: FastifyI
     serviceToken: loaded.serviceToken,
     devices: loaded.devices,
     serverOptions: {
-      https: loaded.tls === null ? undefined : { cert: loaded.tls.cert, key: loaded.tls.key },
+      // ESP TLS clients used by the C3 OTA path use a much smaller inbound
+      // TLS record buffer than desktop clients. Keep direct-TLS artifacts in
+      // 2 KiB records so a large firmware response remains decodable end to end.
+      https:
+        loaded.tls === null
+          ? undefined
+          : { cert: loaded.tls.cert, key: loaded.tls.key, maxSendFragment: 2048 },
       logger:
         loaded.config.log_level === undefined
           ? true

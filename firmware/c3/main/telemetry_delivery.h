@@ -193,12 +193,25 @@
 extern "C" {
 #endif
 
-/* §9.3 offline cache bounds: default 512 entries, never more. */
+/* §9.3 offline cache bounds: default 512 entries, never more. Embedders with
+ * a smaller replay-record bound may override this compile-time maximum (and
+ * the matching default) for every translation unit in the deployment. */
+#ifndef TD_MAX_ENTRIES
 #define TD_MAX_ENTRIES     512u
+#endif
+#ifndef TD_DEFAULT_ENTRIES
 #define TD_DEFAULT_ENTRIES 512u
+#endif
 
 /* §9.3: at most 4 replay records per recovery round/batch. */
 #define TD_REPLAY_BATCH_MAX 4u
+
+/* Bounded concurrent QoS 1 owners. Sixteen covers a 500 ms scheduling
+ * quantum plus margin at A22's 25 live samples/s (16 / 25 = 640 ms) while
+ * keeping ownership metadata small. Existing safety-serialized callers keep
+ * the default of one until they explicitly opt into the wider window. */
+#define TD_INFLIGHT_WINDOW_MAX 16u
+#define TD_INFLIGHT_WINDOW_DEFAULT 1u
 
 /* Per-entry byte bound: one pre-encoded replayed=true telemetry record. */
 #define TD_ENTRY_MAX_BYTES TELEMETRY_JSON_MAX_BYTES
@@ -300,9 +313,28 @@ typedef struct {
 typedef struct {
     uint64_t enq_ms; /* bridge hand-off (capture-path) time; immutable */
     uint64_t id;     /* monotonic identity, assigned at store */
+    uint64_t selected_ms; /* realtime staging/retry hand-off watermark */
     uint32_t len;
-    bool reserved;   /* pinned by the in-flight owner: never evicted */
+    uint32_t attempt;
+    td_kind_t kind;  /* HISTORY for cache input; REALTIME for staged live data */
+    uint8_t class_tag; /* selector class, or TD_CLASS_REPLAY for history */
+    bool retry;      /* demoted after negative PUBACK/loss: protected */
+    bool reserved;   /* selected/submitted/retrying: never evicted */
 } td_ent_t;
+
+/* PID-keyed QoS 1 owner metadata. Payload bytes remain in the bounded cache
+ * pool, so this ring grows only with control state, not payload copies. */
+typedef struct {
+    td_slot_state_t state;
+    td_kind_t kind;
+    uint8_t class_tag;
+    uint32_t attempt;
+    uint64_t id;
+    uint32_t generation;
+    uint16_t packet_id;
+    uint64_t selected_ms;
+    uint64_t submitted_ms;
+} td_inflight_slot_t;
 
 /* Caller-owned delivery object. Storage layout mirrors tx_queue: occupied
  * cache payloads are contiguous in pool[0..bytes_used) in ring order. */
@@ -323,7 +355,7 @@ typedef struct {
     /* injected selector */
     td_pop_fn pop_fn;
     void *pop_user;
-    /* the single in-flight owner */
+    /* current SELECTED owner (one at a time until its transport submit) */
     td_slot_state_t pin_state;
     td_kind_t pin_kind;
     uint8_t pin_class;
@@ -334,6 +366,10 @@ typedef struct {
     uint16_t pin_packet_id;         /* SUBMITTED only; non-zero */
     uint64_t pin_select_ms;
     uint64_t pin_submit_ms;
+    /* bounded SUBMITTED owner ring; live pumps can widen it from one */
+    size_t inflight_window;
+    size_t inflight_count;
+    td_inflight_slot_t inflight[TD_INFLIGHT_WINDOW_MAX];
     /* preempted history retry: the entry stays cached and reserved while
      * the in-flight slot serves selector traffic; at most one exists (the
      * deferred entry is always the ring head, so the next history
@@ -366,6 +402,7 @@ typedef struct {
     uint64_t acks_no_inflight;
     uint64_t disconnects_retained;
     uint64_t timeouts_retained;
+    uint64_t timeout_generation_retained;
     uint64_t cancels_total;
     uint64_t drops_total;
     uint64_t preempted_history_total; /* demoted retries yielded to the
@@ -375,6 +412,7 @@ typedef struct {
     uint32_t rej_oversize;
     uint32_t rej_time;
     uint32_t rej_protected;         /* store refused: only pinned room left */
+    uint32_t realtime_cache_refusals; /* selector untouched; protected cache full */
     uint32_t busy_selects;          /* selects refused: awaiting PUBACK */
     uint32_t round_exhausted_hits;  /* selects refused: budget spent */
     uint32_t inflight_oversize;     /* selects refused: live pool too small */
@@ -395,6 +433,7 @@ typedef struct {
     uint32_t rejected_oversize;
     uint32_t rejected_time;
     uint32_t rejected_protected;
+    uint32_t realtime_cache_refusals;
     /* replay pacing */
     uint32_t replay_budget_left; /* history selections left this round */
     uint64_t replay_rounds_opened;
@@ -408,6 +447,8 @@ typedef struct {
     uint16_t inflight_packet_id;  /* SUBMITTED only */
     uint64_t inflight_age_ms;     /* now - pin select time */
     uint64_t inflight_submit_age_ms; /* now - submit time (0 if unset) */
+    size_t inflight_count;
+    size_t inflight_window;
     bool history_deferred;        /* a preempted retry waits protected */
     uint32_t history_deferred_attempt; /* its preserved attempt counter */
     /* lane counters */
@@ -427,6 +468,7 @@ typedef struct {
     uint64_t acks_no_inflight;
     uint64_t disconnects_retained;
     uint64_t timeouts_retained;
+    uint64_t timeout_generation_retained;
     uint64_t cancels_total;
     uint64_t drops_total;
     uint64_t preempted_history_total;
@@ -502,6 +544,16 @@ td_status_t td_on_disconnect(td_t *d, uint32_t generation);
  * retained, attempt++. The wiring owns the wait duration and any re-send
  * pacing. */
 td_status_t td_inflight_timeout(td_t *d);
+
+/* Fail-close path for a wider window: retain every SUBMITTED owner from the
+ * named generation after its bounded wait expires. Returns TD_TIMEOUT_RETAINED
+ * when at least one owner was retained. */
+td_status_t td_inflight_timeout_generation(td_t *d, uint32_t generation,
+                                           size_t *retained_count);
+
+/* Set the bounded owner limit (1..TD_INFLIGHT_WINDOW_MAX), only while no
+ * owner is SELECTED or SUBMITTED. */
+td_status_t td_set_inflight_window(td_t *d, size_t window);
 
 /* Return a never-submitted HISTORY selection to the cache (unreserved,
  * stored, selectable again; hand-off time and budget unchanged). A

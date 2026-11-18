@@ -2032,6 +2032,127 @@ static void test_long_mixed(void)
     long_phase(16u, 1024u, 20000u, 0x5EEDFEEDu, false);
 }
 
+static void test_wide_history_replay_budget_and_ids(void)
+{
+    td_t *d = d_history_only(256u, 8u);
+    td_msg_view_t view;
+    uint8_t record[6];
+    unsigned int i;
+
+    CHECK(td_set_inflight_window(d, 16u) == TD_OK);
+    for (i = 0u; i < 6u; ++i) {
+        record[i] = (uint8_t)(0xD0u + i);
+        CHECK(td_cache_store(d, record + i, 1u, 100u + i) == TD_OK);
+    }
+    for (i = 0u; i < 4u; ++i) {
+        CHECK(td_select(d, 200u + 10u * i, &view) == TD_OK);
+        CHECK(view.id == (uint64_t)(i + 1u) && view.attempt == 1u);
+        CHECK(td_submit_send(d, (uint16_t)(i + 1u), 7u, 200u + 10u * i) ==
+              TD_OK);
+    }
+    for (i = 0u; i < 4u; ++i) {
+        CHECK(td_puback(d, 7u, (uint16_t)(i + 1u), true) ==
+              TD_ACK_NEGATIVE);
+    }
+    /* The first four entries are now history retries, but they cannot
+     * bypass the four-per-round replay budget. */
+    CHECK(td_select(d, 300u, &view) == TD_ERR_ROUND_EXHAUSTED);
+    CHECK(td_replay_round_open(d) == TD_OK);
+    for (i = 0u; i < 4u; ++i) {
+        CHECK(td_select(d, 310u + 10u * i, &view) == TD_OK);
+        CHECK(view.id == (uint64_t)(i + 1u) && view.attempt == 2u);
+        CHECK(td_submit_send(d, (uint16_t)(10u + i), 7u, 310u + 10u * i) ==
+              TD_OK);
+    }
+    CHECK(td_select(d, 400u, &view) == TD_ERR_ROUND_EXHAUSTED);
+    CHECK(d_guard_ok() && pools_guard_ok());
+}
+
+static void test_wide_realtime_retry_survives_full_retention(void)
+{
+    td_t *d = d_new();
+    td_init_t cfg;
+    tx_queue_t tq;
+    static uint8_t tq_pool[2048];
+    static uint8_t record[300];
+    td_msg_view_t view;
+    td_stats_t stats;
+    tx_queue_stats_t queue_stats;
+    unsigned int i;
+
+    pools_new();
+    memset(&tq, 0, sizeof(tq));
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.cache_pool = C.pool;
+    /* Two retained 300-byte realtime owners leave only 1,200 bytes free,
+     * below the destructive-pop worst-case reservation (1,280 bytes). */
+    cfg.cache_pool_size = 1800u;
+    cfg.entry_cap = 8u;
+    cfg.live_pool = L.pool;
+    cfg.live_pool_size = LIVE_POOL_MAX;
+    cfg.selector.pop = txq_pop;
+    cfg.selector.user = &tq;
+    CHECK(td_init(d, &cfg) == TD_OK);
+    CHECK(td_set_inflight_window(d, 4u) == TD_OK);
+    CHECK(tx_queue_init(&tq, tq_pool, sizeof(tq_pool), 16u) == TX_QUEUE_OK);
+
+    fill_pattern(record, sizeof(record), 0xE1u);
+    for (i = 0u; i < 4u; ++i) {
+        CHECK(tx_queue_enqueue(&tq, TX_QUEUE_PRIO_LIVE, record,
+                               sizeof(record), 100u + i) == TX_QUEUE_OK);
+    }
+
+    CHECK(td_select(d, 200u, &view) == TD_OK);
+    CHECK(view.kind == TD_KIND_REALTIME && view.id == 1u);
+    CHECK(td_submit_send(d, 1u, 7u, 210u) == TD_OK);
+    CHECK(td_select(d, 220u, &view) == TD_OK);
+    CHECK(view.kind == TD_KIND_REALTIME && view.id == 2u);
+    CHECK(td_submit_send(d, 2u, 7u, 230u) == TD_OK);
+
+    /* The source still has two records, but staging a third now needs a
+     * worst-case reservation that no longer fits. With no retry available
+     * this is an empty/idle result, not a permanent protected failure. */
+    CHECK(td_select(d, 240u, &view) == TD_ERR_EMPTY);
+    CHECK(tx_queue_stats(&tq, 250u, &queue_stats) == TX_QUEUE_OK);
+    CHECK(queue_stats.depth == 2u);
+    CHECK(td_stats(d, 260u, &stats) == TD_OK);
+    CHECK(stats.realtime_cache_refusals == 1u);
+    CHECK(stats.inflight_count == 2u);
+
+    /* A disconnect demotes both owners. Retained retries must remain
+     * selectable even though the destructive selector lane is still gated;
+     * otherwise a full protected window could stall forever. */
+    CHECK(td_on_disconnect(d, 7u) == TD_DISCONNECT_RETAINED);
+    CHECK(td_select(d, 270u, &view) == TD_OK);
+    CHECK(view.kind == TD_KIND_REALTIME && view.id == 1u &&
+          view.attempt == 2u);
+    CHECK(td_submit_send(d, 3u, 8u, 280u) == TD_OK);
+    CHECK(td_puback(d, 8u, 3u, false) == TD_ACK_CONFIRMED);
+    CHECK(td_select(d, 290u, &view) == TD_OK);
+    /* Enough space now exists for one destructive pop, so new realtime
+     * correctly wins over the remaining retained retry. */
+    CHECK(view.kind == TD_KIND_REALTIME && view.id == 3u);
+    CHECK(td_submit_send(d, 4u, 8u, 300u) == TD_OK);
+    CHECK(td_puback(d, 8u, 4u, false) == TD_ACK_CONFIRMED);
+
+    /* Once retention pressure clears, the untouched source records resume. */
+    CHECK(td_select(d, 310u, &view) == TD_OK);
+    CHECK(view.kind == TD_KIND_REALTIME && view.id == 4u);
+    CHECK(td_submit_send(d, 5u, 8u, 320u) == TD_OK);
+    CHECK(td_puback(d, 8u, 5u, false) == TD_ACK_CONFIRMED);
+    CHECK(td_select(d, 330u, &view) == TD_OK);
+    /* The staging gate closes again; retained id 2 must still be
+     * recoverable rather than leaving the lane permanently protected. */
+    CHECK(view.kind == TD_KIND_REALTIME && view.id == 2u &&
+          view.attempt == 2u);
+    CHECK(td_submit_send(d, 6u, 8u, 340u) == TD_OK);
+    CHECK(td_puback(d, 8u, 6u, false) == TD_ACK_CONFIRMED);
+    CHECK(td_stats(d, 350u, &stats) == TD_OK);
+    CHECK(stats.realtime_cache_refusals >= 2u);
+    CHECK(stats.cache_depth == 0u && stats.inflight_count == 0u);
+    CHECK(d_guard_ok() && pools_guard_ok());
+}
+
 /* ---------------- names and compile-time pins ---------------- */
 
 static void test_names(void)
@@ -2088,6 +2209,8 @@ int main(void)
     test_round_limit();
     test_cancel_drop_gate();
     test_time_rules();
+    test_wide_history_replay_budget_and_ids();
+    test_wide_realtime_retry_survives_full_retention();
     test_long_mixed();
     test_names();
 

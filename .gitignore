@@ -12,6 +12,7 @@ npm-debug.log*
 
 # Local runtime data (dev servers, synthetic artifacts)
 .dev/
+.orca-worker-specs/
 data/
 artifacts/
 *.log

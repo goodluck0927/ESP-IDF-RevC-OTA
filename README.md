@@ -1,6 +1,6 @@
-﻿# ESP-IDF-RevC-OTA
+# ESP-IDF-RevC-OTA
 
-RevC ESP32-C3 网关、应用 OTA 后端与发布工具。**M0 已通过 O01–O08 实机验收。M1 采集和遥测链已通过主机回归、目标构建及本地 MQTT 联调，待正式部署与实机验收。**
+RevC ESP32-C3 网关、应用 OTA 后端与发布工具。**M0 已通过 O01–O08 实机验收；M1 `0.1.30` 已完成真实 C3 OTA、持久 MQTT TLS、300 秒稳态观测和真实 MQTT 状态正例。A05/A22 明显改善但仍按“部分验证”记录，A01–A03 现场证据未全量闭环。**
 
 ## 文档
 
@@ -8,9 +8,9 @@ RevC ESP32-C3 网关、应用 OTA 后端与发布工具。**M0 已通过 O01–O
 | --- | --- |
 | [项目总结与验收](docs/project-status.md) | 已交付功能、M0 实机记录、M1 验收矩阵、发布候选和剩余工作 |
 | [固件构建与测试](docs/firmware.md) | ESP-IDF 6.1、M0/M1 构建、分区布局和主机复跑入口 |
-| [双 VM 部署与恢复](docs/deployment.md) | VM-A 前端、VM-B 后端、MQTT 启用及迁移回退 |
+| [双 VM 部署与恢复](docs/deployment.md) | VM-A Broker、VM-B 后端、MQTT 启用及迁移回退 |
 | [OTA CLI](docs/ota-cli.md) | 打包、发布、激活和查询 |
-| [RevC 居家工作手册](docs/home-lab.md) | 三台 VM 上的无硬件开发、MQTT 联调和验收清单 |
+| [无硬件居家续作手册](docs/home-lab.md) | 当前 2 VM 事实、可复现三 VM 软件实验、合成网关、主机测试、发布准备与实机交接 |
 | [系统设计文档](系统设计文档.md) | 设计规格、协议、安全约束与里程碑 |
 
 ## 仓库结构
@@ -22,7 +22,7 @@ RevC ESP32-C3 网关、应用 OTA 后端与发布工具。**M0 已通过 O01–O
 | `packages/contracts` | OTA、网关状态和遥测的共享契约 |
 | `tools/ota-cli` | `revc-ota` 发布 CLI |
 | `tools/modbus-simulator` | 五端点 Modbus RTU 模拟和互验向量 |
-| `deploy/vm/frontend` | VM-A 状态页和 HTTPS 健康代理 |
+| `deploy/vm/frontend` | 可选状态页和 HTTPS 健康代理；当前实验室未部署在 VM-A |
 
 ## 安装与检查
 

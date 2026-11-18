@@ -137,16 +137,28 @@ static void pin_demote(td_t *d)
 }
 
 /* Fill a borrowed view for the currently pinned owner (state != EMPTY). */
+static const uint8_t *entry_payload(const td_t *d, size_t pos)
+{
+    size_t offset = 0u;
+    size_t i;
+    for (i = 0u; i < pos; ++i) {
+        offset += d->ent[ring_idx(d, i)].len;
+    }
+    return d->cache_pool + offset;
+}
+
 static void pin_view(const td_t *d, td_msg_view_t *out)
 {
-    if (d->pin_kind == TD_KIND_REALTIME) {
+    const size_t pos = find_by_id(d, d->pin_id);
+    if (d->pin_kind == TD_KIND_REALTIME && d->inflight_window == 1u) {
         out->bytes = d->live_pool;
         out->len = d->live_len;
+    } else if (pos == SIZE_MAX) {
+        out->bytes = NULL;
+        out->len = 0u;
     } else {
-        /* Invariant: the pinned history entry is the ring head, so its
-         * payload starts at pool offset 0 (see the file header). */
-        out->bytes = d->cache_pool;
-        out->len = d->ent[d->head].len;
+        out->bytes = (uint8_t *)entry_payload(d, pos);
+        out->len = d->ent[ring_idx(d, pos)].len;
     }
     out->kind = d->pin_kind;
     out->class_tag = d->pin_class;
@@ -158,6 +170,83 @@ static void touch_activity(td_t *d, uint64_t now_ms)
 {
     d->last_activity_ms = now_ms;
     d->has_activity = true;
+}
+
+static size_t freeable_cache_bytes(const td_t *d)
+{
+    size_t freeable = d->cache_pool_size - d->bytes_used;
+    size_t pos;
+    for (pos = 0u; pos < d->count; ++pos) {
+        if (!d->ent[ring_idx(d, pos)].reserved) {
+            freeable += d->ent[ring_idx(d, pos)].len;
+        }
+    }
+    return freeable;
+}
+
+static size_t find_inflight(const td_t *d, uint32_t generation,
+                            uint16_t packet_id)
+{
+    size_t i;
+    for (i = 0u; i < d->inflight_count; ++i) {
+        if (d->inflight[i].generation == generation &&
+            d->inflight[i].packet_id == packet_id) {
+            return i;
+        }
+    }
+    return SIZE_MAX;
+}
+
+static bool id_inflight(const td_t *d, uint64_t id)
+{
+    size_t i;
+    for (i = 0u; i < d->inflight_count; ++i) {
+        if (d->inflight[i].id == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void remove_inflight(td_t *d, size_t index)
+{
+    size_t i;
+    for (i = index; i + 1u < d->inflight_count; ++i) {
+        d->inflight[i] = d->inflight[i + 1u];
+    }
+    d->inflight_count--;
+}
+
+static td_status_t stage_realtime_cache(td_t *d, const uint8_t *bytes,
+                                        size_t len, uint8_t class_tag,
+                                        uint64_t now_ms, uint64_t id)
+{
+    while (d->count == d->entry_cap ||
+           len > d->cache_pool_size - d->bytes_used) {
+        const size_t victim = evict_pos(d);
+        if (victim == SIZE_MAX) {
+            d->rej_protected++;
+            return TD_ERR_CACHE_PROTECTED;
+        }
+        remove_at(d, victim);
+        d->evicted_oldest_total++;
+    }
+    {
+        const size_t idx = ring_idx(d, d->count);
+        d->ent[idx].enq_ms = now_ms;
+        d->ent[idx].id = id;
+        d->ent[idx].selected_ms = now_ms;
+        d->ent[idx].len = (uint32_t)len;
+        d->ent[idx].attempt = 1u;
+        d->ent[idx].kind = TD_KIND_REALTIME;
+        d->ent[idx].class_tag = class_tag;
+        d->ent[idx].retry = false;
+        d->ent[idx].reserved = true;
+        memcpy(d->cache_pool + d->bytes_used, bytes, len);
+        d->bytes_used += len;
+        d->count++;
+    }
+    return TD_OK;
 }
 
 /* Consult the injected selector and, when it yields a record, pin it as
@@ -177,6 +266,14 @@ static td_status_t try_pin_realtime(td_t *d, uint64_t now_ms,
     if (d->pop_fn == NULL) {
         return TD_OK; /* history-only wiring: nothing to consult */
     }
+    if (d->inflight_window > 1u &&
+        freeable_cache_bytes(d) < TD_ENTRY_MAX_BYTES) {
+        /* Refuse before the destructive selector pop. Protected in-flight
+         * owners must never force an ambiguous post-publish bookkeeping
+         * failure or evict themselves. */
+        d->realtime_cache_refusals++;
+        return TD_ERR_CACHE_PROTECTED;
+    }
     r = d->pop_fn(d->pop_user, d->live_pool, d->live_pool_size, &len,
                   &class_tag);
     if (r == TD_SEL_ERROR) {
@@ -190,6 +287,18 @@ static td_status_t try_pin_realtime(td_t *d, uint64_t now_ms,
             /* Defensive: a trampoline must respect the contract. */
             d->rej_invalid++;
             return TD_ERR_ARGS;
+        }
+        if (d->inflight_window > 1u) {
+            const uint64_t id = d->next_id;
+            const td_status_t staged =
+                stage_realtime_cache(d, d->live_pool, len, class_tag,
+                                     now_ms, id);
+            if (staged != TD_OK) {
+                /* The preflight above makes this unreachable unless the
+                 * selector contract is violated; fail without hiding it. */
+                d->rej_invalid++;
+                return TD_ERR_ARGS;
+            }
         }
         d->pin_state = TD_SLOT_SELECTED;
         d->pin_kind = TD_KIND_REALTIME;
@@ -228,6 +337,8 @@ td_status_t td_init(td_t *d, const td_init_t *cfg)
     d->live_pool_size = cfg->live_pool_size;
     d->pop_fn = cfg->selector.pop;
     d->pop_user = cfg->selector.user;
+    d->inflight_window = TD_INFLIGHT_WINDOW_DEFAULT;
+    d->inflight_count = 0u;
     d->replay_budget = TD_REPLAY_BATCH_MAX; /* init opens round #1 */
     d->next_id = 1u;                        /* 0 is the invalid id */
     return TD_OK;
@@ -293,7 +404,12 @@ td_status_t td_cache_store(td_t *d, const uint8_t *bytes, size_t len,
     idx = ring_idx(d, d->count);
     d->ent[idx].enq_ms = enq_ms;
     d->ent[idx].id = d->next_id;
+    d->ent[idx].selected_ms = 0u;
     d->ent[idx].len = (uint32_t)len;
+    d->ent[idx].attempt = 0u;
+    d->ent[idx].kind = TD_KIND_HISTORY;
+    d->ent[idx].class_tag = TD_CLASS_REPLAY;
+    d->ent[idx].retry = false;
     d->ent[idx].reserved = false;
     memcpy(d->cache_pool + d->bytes_used, bytes, len);
     d->bytes_used += len;
@@ -315,6 +431,19 @@ td_status_t td_replay_round_open(td_t *d)
     return TD_OK;
 }
 
+td_status_t td_set_inflight_window(td_t *d, size_t window)
+{
+    if (d == NULL) {
+        return TD_ERR_NULL;
+    }
+    if (window == 0u || window > TD_INFLIGHT_WINDOW_MAX ||
+        d->inflight_count != 0u) {
+        return TD_ERR_ARGS;
+    }
+    d->inflight_window = window;
+    return TD_OK;
+}
+
 td_status_t td_select(td_t *d, uint64_t now_ms, td_msg_view_t *out)
 {
     if (d == NULL || out == NULL) {
@@ -325,10 +454,10 @@ td_status_t td_select(td_t *d, uint64_t now_ms, td_msg_view_t *out)
         return TD_ERR_TIME;
     }
 
-    /* Single-flight gate: a submitted owner blocks every new selection
-     * until it is confirmed, negatively confirmed, disconnected or timed
-     * out by the wiring (§9.3: realtime/control then take priority). */
-    if (d->pin_state == TD_SLOT_SUBMITTED) {
+    /* Safety gate: window one preserves the accepted total serialization;
+     * a wider live pump allows only its explicitly bounded owner count. */
+    if (d->pin_state == TD_SLOT_SUBMITTED ||
+        d->inflight_count >= d->inflight_window) {
         d->busy_selects++;
         return TD_ERR_INFLIGHT_BUSY;
     }
@@ -351,7 +480,7 @@ td_status_t td_select(td_t *d, uint64_t now_ms, td_msg_view_t *out)
             uint32_t saved_attempt = d->pin_attempt;
             bool yielded = false;
             td_status_t st = try_pin_realtime(d, now_ms, out, &yielded);
-            if (st != TD_OK) {
+            if (st != TD_OK && st != TD_ERR_CACHE_PROTECTED) {
                 return st; /* oversized/invalid consult; retry still owned */
             }
             if (yielded) {
@@ -383,7 +512,7 @@ td_status_t td_select(td_t *d, uint64_t now_ms, td_msg_view_t *out)
     {
         bool yielded = false;
         td_status_t st = try_pin_realtime(d, now_ms, out, &yielded);
-        if (st != TD_OK) {
+        if (st != TD_OK && st != TD_ERR_CACHE_PROTECTED) {
             return st;
         }
         if (yielded) {
@@ -391,10 +520,39 @@ td_status_t td_select(td_t *d, uint64_t now_ms, td_msg_view_t *out)
         }
     }
 
-    /* Priority 2: oldest pre-encoded replayed=true cache record, within
+    /* Priority 2: retained realtime/control retries. Live retries are never
+     * charged to history replay and remain ahead of the cache lane. */
+    if (d->inflight_window > 1u) {
+        size_t retry_pos = SIZE_MAX;
+        size_t pos;
+        for (pos = 0u; pos < d->count; ++pos) {
+            const size_t idx = ring_idx(d, pos);
+            if (d->ent[idx].retry && d->ent[idx].kind != TD_KIND_HISTORY &&
+                !id_inflight(d, d->ent[idx].id)) {
+                retry_pos = pos;
+                break;
+            }
+        }
+        if (retry_pos != SIZE_MAX) {
+            const td_ent_t *entry = &d->ent[ring_idx(d, retry_pos)];
+            d->pin_state = TD_SLOT_SELECTED;
+            d->pin_kind = entry->kind;
+            d->pin_class = entry->class_tag;
+            d->pin_attempt = entry->attempt;
+            d->pin_id = entry->id;
+            d->pin_select_ms = now_ms;
+            d->reselects_total++;
+            d->selects_total++;
+            touch_activity(d, now_ms);
+            pin_view(d, out);
+            return TD_OK;
+        }
+    }
+
+    /* Priority 3: oldest pre-encoded replayed=true cache record, within
      * the per-round replay budget (§9.3: at most 4 per recovery batch).
-     * The head may already be reserved when it is the DEFERRED retry:
-     * re-pinning restores its preserved attempt counter. */
+     * History RETRIES are charged to that same budget; otherwise a negative
+     * PUBACK or reconnect could bypass each bounded replay round. */
     if (d->count == 0u) {
         return TD_ERR_EMPTY;
     }
@@ -402,18 +560,51 @@ td_status_t td_select(td_t *d, uint64_t now_ms, td_msg_view_t *out)
         d->round_exhausted_hits++;
         return TD_ERR_ROUND_EXHAUSTED;
     }
-    d->ent[d->head].reserved = true;
+    {
+        td_ent_t *selected;
+        size_t history_pos = SIZE_MAX;
+        size_t pos;
+        if (d->inflight_window == 1u) {
+            history_pos = 0u;
+        } else {
+            for (pos = 0u; pos < d->count; ++pos) {
+                const size_t idx = ring_idx(d, pos);
+                if (d->ent[idx].kind == TD_KIND_HISTORY &&
+                    (d->ent[idx].retry || !d->ent[idx].reserved) &&
+                    !id_inflight(d, d->ent[idx].id)) {
+                    history_pos = pos;
+                    break;
+                }
+            }
+        }
+        if (history_pos == SIZE_MAX) {
+            return TD_ERR_EMPTY;
+        }
+        selected = &d->ent[ring_idx(d, history_pos)];
+        selected->reserved = true;
+        d->pin_id = selected->id;
+    }
     d->pin_state = TD_SLOT_SELECTED;
     d->pin_kind = TD_KIND_HISTORY;
     d->pin_class = TD_CLASS_REPLAY;
-    if (d->defer_id != 0u && d->ent[d->head].id == d->defer_id) {
+    if (d->defer_id != 0u && d->pin_id == d->defer_id) {
         d->pin_attempt = d->defer_attempt; /* restore retry diagnostics */
         d->defer_id = 0u;
         d->reselects_total++; /* re-offer of an attempt > 1 owner */
     } else {
         d->pin_attempt = 1u;
     }
-    d->pin_id = d->ent[d->head].id;
+    if (d->inflight_window > 1u) {
+        size_t pos;
+        for (pos = 0u; pos < d->count; ++pos) {
+            const size_t idx = ring_idx(d, pos);
+            if (d->ent[idx].id == d->pin_id && d->ent[idx].retry) {
+                d->pin_attempt = d->ent[idx].attempt;
+                d->reselects_total++;
+                break;
+            }
+        }
+    }
     d->pin_select_ms = now_ms;
     d->replay_budget--;
     d->selects_total++;
@@ -440,12 +631,32 @@ td_status_t td_submit_send(td_t *d, uint16_t packet_id,
         d->rej_time++;
         return TD_ERR_TIME;
     }
+    if (d->inflight_window > 1u) {
+        td_inflight_slot_t slot;
+        if (d->inflight_count >= d->inflight_window) {
+            d->busy_selects++;
+            return TD_ERR_INFLIGHT_BUSY;
+        }
+        slot.state = TD_SLOT_SUBMITTED;
+        slot.kind = d->pin_kind;
+        slot.class_tag = d->pin_class;
+        slot.attempt = d->pin_attempt;
+        slot.id = d->pin_id;
+        slot.generation = generation;
+        slot.packet_id = packet_id;
+        slot.selected_ms = d->pin_select_ms;
+        slot.submitted_ms = now_ms;
+        d->inflight[d->inflight_count++] = slot;
+    }
     d->pin_state = TD_SLOT_SUBMITTED;
     d->pin_generation = generation;
     d->pin_packet_id = packet_id;
     d->pin_submit_ms = now_ms;
     touch_activity(d, now_ms);
     d->submits_total++;
+    if (d->inflight_window > 1u) {
+        pin_clear(d);
+    }
     return TD_OK;
 }
 
@@ -453,6 +664,7 @@ td_status_t td_puback(td_t *d, uint32_t generation, uint16_t packet_id,
                       bool negative)
 {
     size_t pos;
+    size_t owner;
 
     if (d == NULL) {
         return TD_ERR_NULL;
@@ -461,6 +673,57 @@ td_status_t td_puback(td_t *d, uint32_t generation, uint16_t packet_id,
         d->rej_invalid++;
         return TD_ERR_ARGS;
     }
+    if (d->inflight_window > 1u) {
+        owner = find_inflight(d, generation, packet_id);
+        if (owner == SIZE_MAX) {
+            size_t i;
+            bool same_generation = false;
+            for (i = 0u; i < d->inflight_count; ++i) {
+                if (d->inflight[i].generation == generation) {
+                    same_generation = true;
+                    break;
+                }
+            }
+            if (same_generation) {
+                d->acks_unmatched++;
+                return TD_ACK_UNMATCHED;
+            }
+            if (d->inflight_count == 0u) {
+                d->acks_no_inflight++;
+                return TD_ACK_NO_INFLIGHT;
+            }
+            d->acks_stale++;
+            return TD_ACK_STALE;
+        }
+        pos = find_by_id(d, d->inflight[owner].id);
+        if (negative) {
+            if (pos != SIZE_MAX) {
+                d->ent[ring_idx(d, pos)].retry = true;
+                d->ent[ring_idx(d, pos)].attempt =
+                    d->inflight[owner].attempt + 1u;
+                d->ent[ring_idx(d, pos)].selected_ms =
+                    d->inflight[owner].submitted_ms;
+            }
+            remove_inflight(d, owner);
+            d->acks_negative++;
+            return TD_ACK_NEGATIVE;
+        }
+        if (pos == SIZE_MAX) {
+            d->rej_invalid++;
+            remove_inflight(d, owner);
+            return TD_ERR_ARGS;
+        }
+        if (d->inflight[owner].kind == TD_KIND_HISTORY) {
+            d->history_confirmed_total++;
+        } else {
+            d->selector_confirmed_total++;
+        }
+        remove_at(d, pos);
+        remove_inflight(d, owner);
+        d->acks_confirmed++;
+        return TD_ACK_CONFIRMED;
+    }
+
     if (d->pin_state != TD_SLOT_SUBMITTED) {
         d->acks_no_inflight++;
         return TD_ACK_NO_INFLIGHT;
@@ -497,8 +760,34 @@ td_status_t td_puback(td_t *d, uint32_t generation, uint16_t packet_id,
 
 td_status_t td_on_disconnect(td_t *d, uint32_t generation)
 {
+    size_t retained = 0u;
+    size_t i = 0u;
+
     if (d == NULL) {
         return TD_ERR_NULL;
+    }
+    if (d->inflight_window > 1u) {
+        while (i < d->inflight_count) {
+            size_t pos;
+            if (d->inflight[i].generation != generation) {
+                ++i;
+                continue;
+            }
+            pos = find_by_id(d, d->inflight[i].id);
+            if (pos != SIZE_MAX) {
+                d->ent[ring_idx(d, pos)].retry = true;
+                d->ent[ring_idx(d, pos)].attempt = d->inflight[i].attempt + 1u;
+                d->ent[ring_idx(d, pos)].selected_ms =
+                    d->inflight[i].submitted_ms;
+            }
+            remove_inflight(d, i);
+            retained++;
+        }
+        if (retained != 0u) {
+            d->disconnects_retained += retained;
+            return TD_DISCONNECT_RETAINED;
+        }
+        return TD_DISCONNECT_NOOP;
     }
     if (d->pin_state == TD_SLOT_SUBMITTED && generation == d->pin_generation) {
         pin_demote(d);
@@ -518,6 +807,49 @@ td_status_t td_inflight_timeout(td_t *d)
     }
     pin_demote(d);
     d->timeouts_retained++;
+    return TD_TIMEOUT_RETAINED;
+}
+
+td_status_t td_inflight_timeout_generation(td_t *d, uint32_t generation,
+                                           size_t *retained_count)
+{
+    size_t retained = 0u;
+    size_t i = 0u;
+
+    if (d == NULL) {
+        return TD_ERR_NULL;
+    }
+    if (d->inflight_window == 1u) {
+        const td_status_t result = td_inflight_timeout(d);
+        if (retained_count != NULL) {
+            *retained_count = result == TD_TIMEOUT_RETAINED ? 1u : 0u;
+        }
+        return result;
+    }
+    while (i < d->inflight_count) {
+        size_t pos;
+        if (d->inflight[i].generation != generation) {
+            ++i;
+            continue;
+        }
+        pos = find_by_id(d, d->inflight[i].id);
+        if (pos != SIZE_MAX) {
+            d->ent[ring_idx(d, pos)].retry = true;
+            d->ent[ring_idx(d, pos)].attempt = d->inflight[i].attempt + 1u;
+            d->ent[ring_idx(d, pos)].selected_ms =
+                d->inflight[i].submitted_ms;
+        }
+        remove_inflight(d, i);
+        retained++;
+    }
+    if (retained_count != NULL) {
+        *retained_count = retained;
+    }
+    if (retained == 0u) {
+        return TD_ERR_NOT_SUBMITTED;
+    }
+    d->timeouts_retained += retained;
+    d->timeout_generation_retained += retained;
     return TD_TIMEOUT_RETAINED;
 }
 
@@ -600,6 +932,17 @@ td_status_t td_stats(const td_t *d, uint64_t now_ms, td_stats_t *out)
             submit_age = now_ms - d->pin_submit_ms;
         }
     }
+    if (d->inflight_count != 0u) {
+        size_t i;
+        for (i = 0u; i < d->inflight_count; ++i) {
+            if (now_ms < d->inflight[i].selected_ms ||
+                now_ms < d->inflight[i].submitted_ms) {
+                return TD_ERR_TIME;
+            }
+        }
+        pin_age = now_ms - d->inflight[0].selected_ms;
+        submit_age = now_ms - d->inflight[0].submitted_ms;
+    }
 
     memset(out, 0, sizeof(*out));
     out->cache_depth = d->count;
@@ -613,17 +956,30 @@ td_status_t td_stats(const td_t *d, uint64_t now_ms, td_stats_t *out)
     out->rejected_oversize = d->rej_oversize;
     out->rejected_time = d->rej_time;
     out->rejected_protected = d->rej_protected;
+    out->realtime_cache_refusals = d->realtime_cache_refusals;
     out->replay_budget_left = d->replay_budget;
     out->replay_rounds_opened = d->replay_rounds_opened;
-    out->inflight_state = d->pin_state;
-    out->inflight_kind = d->pin_kind;
-    out->inflight_class = d->pin_class;
-    out->inflight_attempt = d->pin_attempt;
-    out->inflight_id = d->pin_id;
-    out->inflight_generation = d->pin_generation;
-    out->inflight_packet_id = d->pin_packet_id;
+    if (d->inflight_count != 0u) {
+        out->inflight_state = TD_SLOT_SUBMITTED;
+        out->inflight_kind = d->inflight[0].kind;
+        out->inflight_class = d->inflight[0].class_tag;
+        out->inflight_attempt = d->inflight[0].attempt;
+        out->inflight_id = d->inflight[0].id;
+        out->inflight_generation = d->inflight[0].generation;
+        out->inflight_packet_id = d->inflight[0].packet_id;
+    } else {
+        out->inflight_state = d->pin_state;
+        out->inflight_kind = d->pin_kind;
+        out->inflight_class = d->pin_class;
+        out->inflight_attempt = d->pin_attempt;
+        out->inflight_id = d->pin_id;
+        out->inflight_generation = d->pin_generation;
+        out->inflight_packet_id = d->pin_packet_id;
+    }
     out->inflight_age_ms = pin_age;
     out->inflight_submit_age_ms = submit_age;
+    out->inflight_count = d->inflight_count;
+    out->inflight_window = d->inflight_window;
     out->history_deferred = (d->defer_id != 0u);
     out->history_deferred_attempt =
         (d->defer_id != 0u) ? d->defer_attempt : 0u;
@@ -643,6 +999,7 @@ td_status_t td_stats(const td_t *d, uint64_t now_ms, td_stats_t *out)
     out->acks_no_inflight = d->acks_no_inflight;
     out->disconnects_retained = d->disconnects_retained;
     out->timeouts_retained = d->timeouts_retained;
+    out->timeout_generation_retained = d->timeout_generation_retained;
     out->cancels_total = d->cancels_total;
     out->drops_total = d->drops_total;
     out->preempted_history_total = d->preempted_history_total;

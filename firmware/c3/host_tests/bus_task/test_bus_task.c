@@ -1085,6 +1085,52 @@ static void test_no_burst(void)
     CHECK(F.tx_count <= tx_before + 1u);
 }
 
+/* ---------------- measured diagnostics snapshot ---------------- */
+
+static void test_stats_snapshot_and_timing(void)
+{
+    bus_task_t bt;
+    bus_task_t before;
+    sink_rec_t r;
+    bus_task_config_t cfg = bus_task_config_default();
+    bus_task_stats_snapshot_t snapshot;
+    bus_task_step_out_t out;
+
+    setup(&bt, &r, &cfg);
+    pump_samples(&bt, &r, 0u, 1u, 100u);
+    CHECK(r.last[0].has_transaction_timing == true);
+    CHECK(r.last[0].transaction_start_ms <
+          r.last[0].transaction_completed_ms);
+    CHECK(r.last[0].transaction_completed_ms <= r.last[0].captured_ms);
+    before = bt;
+    CHECK(bus_task_stats_snapshot(&bt, F.t, &snapshot) == BUS_TASK_OK);
+    CHECK(memcmp(&before, &bt, sizeof(bt)) == 0);
+    CHECK(snapshot.steps >= 3u);
+    CHECK(snapshot.ep[0].samples == 1u);
+    CHECK(snapshot.chan[1].timing.transactions >= 3u);
+    CHECK(snapshot.chan[1].timing.busy_us > 0u);
+    CHECK(snapshot.chan[1].timing.has_last == true);
+
+    out = force_fail(&bt, 0u, OV_TIMEOUT, 200u);
+    CHECK(out.kind == BUS_TASK_STEP_FAILURE);
+    before = bt;
+    CHECK(bus_task_stats_snapshot(&bt, F.t, &snapshot) == BUS_TASK_OK);
+    CHECK(memcmp(&before, &bt, sizeof(bt)) == 0);
+    CHECK(snapshot.chan[1].quarantine_hard == true);
+    CHECK(snapshot.chan[1].gate_closed == false);
+    CHECK(snapshot.chan[1].uart.rx_timeout == 1u);
+    CHECK(snapshot.chan[1].late_bound_ms == 0u);
+    CHECK(snapshot.chan[1].timing.transactions >= 4u);
+
+    bt.channel_timing[2].busy_us = 9007199254740991ULL;
+    bt.channel_timing[2].saturated = false;
+    pump_samples(&bt, &r, 2u, r.per_ep[2] + 1u, 100u);
+    CHECK(bus_task_stats_snapshot(&bt, F.t, &snapshot) == BUS_TASK_OK);
+    CHECK(snapshot.chan[2].timing.busy_us == 9007199254740991ULL);
+    CHECK(snapshot.chan[2].timing.saturated == true);
+    CHECK(snapshot.ep[0].sink_full == 0u);
+}
+
 /* ---------------- admission plan / capacity / explicit readmit ---------- */
 
 static void test_admission_readmit(void)
@@ -1093,6 +1139,7 @@ static void test_admission_readmit(void)
     sink_rec_t r;
     bus_task_config_t cfg = bus_task_config_default();
     bus_task_ep_stats_t es;
+    bus_task_stats_snapshot_t snapshot;
     size_t changed = 0u;
     uint64_t events_before;
     unsigned i;
@@ -1121,6 +1168,12 @@ static void test_admission_readmit(void)
         CHECK(es.accepted_interval_ms == 149u); /* no automatic growth */
         CHECK(es.window_full == true);
         CHECK(es.has_p95 == true && es.p95_ms > 149u);
+    }
+    CHECK(bus_task_stats_snapshot(&bt, F.t, &snapshot) == BUS_TASK_OK);
+    for (i = 0u; i < BUS_TASK_ENDPOINTS; i++) {
+        CHECK(snapshot.ep[i].window_full == true);
+        CHECK(snapshot.ep[i].has_p95 == true);
+        CHECK(snapshot.ep[i].p95_ms > 149u);
     }
 
     /* Explicit caller policy: relax the configured target, then readmit. */
@@ -1195,6 +1248,7 @@ int main(void)
     test_backoff_recovery();
     test_sink_refusal();
     test_no_burst();
+    test_stats_snapshot_and_timing();
     test_admission_readmit();
     test_time_error();
     test_names();

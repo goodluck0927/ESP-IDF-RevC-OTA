@@ -14,6 +14,7 @@
 #define MQTT_WIRE_BUFFER_BYTES 2048
 #define MQTT_WIRE_IO_TIMEOUT_MS 2000
 #define MQTT_WIRE_RETRANSMIT_MS 10000
+#define MQTT_WIRE_OUTBOX_BYTES 8192u
 
 _Static_assert(MQTT_WIRE_BUFFER_BYTES > GATEWAY_MQTT_PAYLOAD_MAX + GATEWAY_MQTT_TOPIC_MAX + 16u,
                "A maximum-size gateway publication must fit the output buffer");
@@ -82,6 +83,66 @@ static bool valid_pid(int id)
     return id > 0 && id <= (int)UINT16_MAX;
 }
 
+static void forget_telemetry_pid(gateway_mqtt_esp_t *wire, uint16_t packet_id)
+{
+    size_t i;
+    for (i = 0u; i < wire->telemetry_count; ++i) {
+        if (wire->telemetry_packet_ids[i] == packet_id) {
+            size_t j;
+            for (j = i; j + 1u < wire->telemetry_count; ++j) {
+                wire->telemetry_packet_ids[j] =
+                    wire->telemetry_packet_ids[j + 1u];
+            }
+            wire->telemetry_count--;
+            return;
+        }
+    }
+}
+
+static bool status_pid_mapped(const gateway_mqtt_esp_t *wire, uint16_t packet_id)
+{
+    return wire->status_packet_id != 0u &&
+           wire->status_packet_id == packet_id;
+}
+
+static bool telemetry_pid_mapped(const gateway_mqtt_esp_t *wire,
+                                 uint16_t packet_id)
+{
+    size_t i;
+    for (i = 0u; i < wire->telemetry_count; ++i) {
+        if (wire->telemetry_packet_ids[i] == packet_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void push_ack(gateway_mqtt_esp_t *wire, uint16_t packet_id,
+                     uint8_t reason_code)
+{
+    /* Caller holds ack_lock: the MQTT callback and owner never interleave a
+     * PID mapping update with ACK-ring push/pop. */
+    if (wire->ack_count == GATEWAY_MQTT_ACK_EVENT_CAPACITY) {
+        poison(wire);
+        return;
+    }
+    {
+        const size_t tail = (wire->ack_head + wire->ack_count) %
+                            GATEWAY_MQTT_ACK_EVENT_CAPACITY;
+        wire->ack_events[tail] = (gateway_mqtt_ack_event_t){
+            .generation = wire->generation,
+            .packet_id = packet_id,
+            .reason_code = reason_code,
+        };
+        wire->ack_count++;
+    }
+    if (status_pid_mapped(wire, packet_id)) {
+        wire->status_packet_id = 0u;
+    } else {
+        forget_telemetry_pid(wire, packet_id);
+    }
+}
+
 static bool complete_command(const gateway_mqtt_esp_t *wire, esp_mqtt_event_handle_t event)
 {
     const size_t topic_len = strlen(wire->command_topic);
@@ -117,7 +178,19 @@ static void on_event(void *ctx, esp_event_base_t base, int32_t id, void *data)
             poison(wire);
             return;
         }
-        out.kind = id == MQTT_EVENT_SUBSCRIBED ? GATEWAY_MQTT_SUBACK : GATEWAY_MQTT_PUBACK;
+        if (id == MQTT_EVENT_PUBLISHED) {
+            const uint16_t packet_id = (uint16_t)event->msg_id;
+            portENTER_CRITICAL(&wire->ack_lock);
+            if (!status_pid_mapped(wire, packet_id) &&
+                !telemetry_pid_mapped(wire, packet_id)) {
+                poison(wire);
+            } else {
+                push_ack(wire, packet_id, (uint8_t)event->reason_code);
+            }
+            portEXIT_CRITICAL(&wire->ack_lock);
+            return;
+        }
+        out.kind = GATEWAY_MQTT_SUBACK;
         out.packet_id = (uint16_t)event->msg_id;
         out.reason_code = (uint8_t)event->reason_code;
         break;
@@ -169,20 +242,24 @@ esp_err_t gateway_mqtt_esp_open(gateway_mqtt_esp_t *wire,
         .network.disable_auto_reconnect = true,
         .network.timeout_ms = MQTT_WIRE_IO_TIMEOUT_MS,
         .buffer.size = MQTT_WIRE_BUFFER_BYTES,
-        .outbox.limit = MQTT_WIRE_BUFFER_BYTES,
+        .outbox.limit = MQTT_WIRE_OUTBOX_BYTES,
     };
     wire->events = xQueueCreateStatic(GATEWAY_MQTT_EVENT_CAPACITY, sizeof(gateway_mqtt_event_t),
                                       wire->event_storage, &wire->event_queue);
     if (wire->events == NULL) {
         return ESP_ERR_NO_MEM;
     }
+    portMUX_INITIALIZE(&wire->ack_lock);
     atomic_init(&wire->lost, false);
     wire->reported_loss = false;
     wire->connected = false;
     wire->subscribed = false;
     wire->subscribe_id = 0u;
-    wire->publish_id = 0u;
     wire->last_packet_id = 0u;
+    wire->status_packet_id = 0u;
+    wire->telemetry_count = 0u;
+    wire->ack_head = 0u;
+    wire->ack_count = 0u;
     wire->generation = generation;
     wire->command_topic = cfg->command_topic;
     wire->status_topic = cfg->status_topic;
@@ -193,7 +270,10 @@ esp_err_t gateway_mqtt_esp_open(gateway_mqtt_esp_t *wire,
         return ESP_ERR_NO_MEM;
     }
     const esp_mqtt5_connection_property_config_t properties = {
-        .receive_maximum = 1u,
+        /* This advertises our inbound limit. Outbound MQTT 5 flow control is
+         * enforced by the SDK from the broker's CONNACK Receive Maximum; the
+         * application window is only an upper bound on admitted owners. */
+        .receive_maximum = GATEWAY_MQTT_TELEMETRY_WINDOW_MAX,
         .maximum_packet_size = MQTT_WIRE_BUFFER_BYTES,
     };
     esp_err_t result = esp_mqtt5_client_set_connect_property(wire->client, &properties);
@@ -243,11 +323,24 @@ esp_err_t gateway_mqtt_esp_publish(gateway_mqtt_esp_t *wire,
         return ESP_ERR_INVALID_ARG;
     }
     if (wire == NULL || wire->client == NULL || !wire->subscribed ||
-        wire->publish_id != 0u || lost(wire)) {
+        lost(wire) ||
+        (topic == GATEWAY_MQTT_STATUS_TOPIC && wire->status_packet_id != 0u) ||
+        (topic == GATEWAY_MQTT_TELEMETRY_TOPIC &&
+         wire->telemetry_count >= GATEWAY_MQTT_TELEMETRY_WINDOW_MAX)) {
         return ESP_ERR_INVALID_STATE;
     }
     if (wire->last_packet_id == UINT16_MAX) {
         poison(wire);
+        return ESP_ERR_INVALID_STATE;
+    }
+    portENTER_CRITICAL(&wire->ack_lock);
+    const bool lane_ready =
+        !lost(wire) &&
+        !(topic == GATEWAY_MQTT_STATUS_TOPIC && wire->status_packet_id != 0u) &&
+        !(topic == GATEWAY_MQTT_TELEMETRY_TOPIC &&
+          wire->telemetry_count >= GATEWAY_MQTT_TELEMETRY_WINDOW_MAX);
+    portEXIT_CRITICAL(&wire->ack_lock);
+    if (!lane_ready) {
         return ESP_ERR_INVALID_STATE;
     }
     const char *name = topic == GATEWAY_MQTT_STATUS_TOPIC ? wire->status_topic : wire->telemetry_topic;
@@ -259,8 +352,14 @@ esp_err_t gateway_mqtt_esp_publish(gateway_mqtt_esp_t *wire,
         poison(wire);
         return ESP_ERR_INVALID_STATE;
     }
+    portENTER_CRITICAL(&wire->ack_lock);
     wire->last_packet_id = (uint16_t)id;
-    wire->publish_id = (uint16_t)id;
+    if (topic == GATEWAY_MQTT_STATUS_TOPIC) {
+        wire->status_packet_id = (uint16_t)id;
+    } else {
+        wire->telemetry_packet_ids[wire->telemetry_count++] = (uint16_t)id;
+    }
+    portEXIT_CRITICAL(&wire->ack_lock);
     *packet_id = (uint16_t)id;
     return ESP_OK;
 }
@@ -285,6 +384,23 @@ bool gateway_mqtt_esp_take(gateway_mqtt_esp_t *wire, gateway_mqtt_event_t *event
     if (lost(wire)) {
         return take_loss(wire, event);
     }
+    portENTER_CRITICAL(&wire->ack_lock);
+    if (wire->ack_count != 0u) {
+        const gateway_mqtt_ack_event_t ack =
+            wire->ack_events[wire->ack_head];
+        wire->ack_head = (wire->ack_head + 1u) %
+                         GATEWAY_MQTT_ACK_EVENT_CAPACITY;
+        wire->ack_count--;
+        *event = (gateway_mqtt_event_t){
+            .kind = GATEWAY_MQTT_PUBACK,
+            .generation = ack.generation,
+            .packet_id = ack.packet_id,
+            .reason_code = ack.reason_code,
+        };
+        portEXIT_CRITICAL(&wire->ack_lock);
+        return true;
+    }
+    portEXIT_CRITICAL(&wire->ack_lock);
     gateway_mqtt_event_t next;
     if (xQueueReceive(wire->events, &next, 0u) != pdTRUE) {
         return false;
@@ -304,8 +420,12 @@ bool gateway_mqtt_esp_take(gateway_mqtt_esp_t *wire, gateway_mqtt_event_t *event
             return take_loss(wire, event);
         }
         wire->subscribed = true;
-    } else if (next.kind == GATEWAY_MQTT_PUBACK && next.packet_id == wire->publish_id) {
-        wire->publish_id = 0u;
+    } else if (next.kind == GATEWAY_MQTT_PUBACK) {
+        if (next.packet_id == wire->status_packet_id) {
+            wire->status_packet_id = 0u;
+        } else {
+            forget_telemetry_pid(wire, next.packet_id);
+        }
     }
     *event = next;
     return true;

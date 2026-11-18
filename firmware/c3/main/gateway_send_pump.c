@@ -52,16 +52,50 @@ static void pump_pace(gw_pump_t *pump, uint64_t now_ms)
     pump->pace_until_ms = now_ms + pump->cfg.retry_backoff_ms;
 }
 
+static size_t pump_inflight_index(const gw_pump_t *pump, uint32_t generation,
+                                  uint16_t packet_id)
+{
+    size_t i;
+    for (i = 0u; i < pump->inflight_count; ++i) {
+        if (pump->inflight[i].generation == generation &&
+            pump->inflight[i].packet_id == packet_id) {
+            return i;
+        }
+    }
+    return SIZE_MAX;
+}
+
+static void pump_inflight_remove(gw_pump_t *pump, size_t index)
+{
+    size_t i;
+    for (i = index; i + 1u < pump->inflight_count; ++i) {
+        pump->inflight[i] = pump->inflight[i + 1u];
+    }
+    pump->inflight_count--;
+}
+
+static bool pump_inflight_expired(const gw_pump_t *pump, uint64_t now_ms)
+{
+    return pump->inflight_count != 0u &&
+           now_ms - pump->inflight[0].submitted_ms >=
+               pump->cfg.ack_timeout_ms;
+}
+
 /* Resolve an expired bounded PUBACK wait: retain the owner (td demotes it
  * with original bytes/identity/hand-off time, attempt++), then RETIRE the
  * generation - no further send may happen on it, whatever packet id the
  * transport would assign next. Returns td_inflight_timeout()'s result. */
 static td_status_t pump_resolve_timeout(gw_pump_t *pump)
 {
-    const td_status_t r = td_inflight_timeout(&pump->pipeline->delivery);
+    size_t retained = 0u;
+    const td_status_t r = pump->inflight_window > 1u
+        ? td_inflight_timeout_generation(&pump->pipeline->delivery,
+                                         pump->generation, &retained)
+        : td_inflight_timeout(&pump->pipeline->delivery);
 
     pump->submitted = false;
-    pump->timeouts++;
+    pump->timeouts += retained != 0u ? retained : 1u;
+    pump->inflight_count = 0u;
     if (r != TD_TIMEOUT_RETAINED) {
         pump->fail_closed = true;
         pump->retire_requested = true;
@@ -93,8 +127,18 @@ gw_pump_status_t gw_pump_start(gw_pump_t *pump, telemetry_pipeline_t *pipeline,
     if (generation == 0u ||
         (pump->ever_started && generation <= pump->highest_generation) ||
         config->ack_timeout_ms == 0u || config->retry_backoff_ms == 0u ||
-        config->replay_round_interval_ms == 0u) {
+        config->replay_round_interval_ms == 0u ||
+        config->inflight_window > TD_INFLIGHT_WINDOW_MAX) {
         return GW_PUMP_ERR_ARGS;
+    }
+    if (config->inflight_window == 0u &&
+        td_set_inflight_window(&pipeline->delivery, 1u) != TD_OK) {
+        return GW_PUMP_ERR_STATE;
+    }
+    if (config->inflight_window != 0u &&
+        td_set_inflight_window(&pipeline->delivery,
+                               config->inflight_window) != TD_OK) {
+        return GW_PUMP_ERR_STATE;
     }
 
     pump->pipeline = pipeline;
@@ -113,6 +157,10 @@ gw_pump_status_t gw_pump_start(gw_pump_t *pump, telemetry_pipeline_t *pipeline,
     pump->submitted_generation = 0u;
     pump->submitted_packet_id = 0u;
     pump->submitted_ms = 0u;
+    pump->last_packet_id = 0u;
+    pump->inflight_window =
+        config->inflight_window == 0u ? 1u : config->inflight_window;
+    pump->inflight_count = 0u;
     pump->paced = false;
     pump->pace_until_ms = 0u;
     pump->has_round_time = false;
@@ -202,9 +250,20 @@ gw_pump_status_t gw_pump_tick(gw_pump_t *pump, uint64_t now_ms)
     }
     pump->ticks++;
 
-    /* 1. Resolve the bounded PUBACK wait first (single-flight: nothing is
-     *    selectable while SUBMITTED). Expiry retires the generation. */
-    if (pump->submitted) {
+    /* 1. Resolve the oldest bounded PUBACK wait first. The oldest owner
+     *    defines the fail-close deadline; a full window merely reports
+     *    WAITING and never admits unbounded telemetry. */
+    if (pump_inflight_expired(pump, now_ms)) {
+        const td_status_t r = pump_resolve_timeout(pump);
+        if (r != TD_TIMEOUT_RETAINED) {
+            return GW_PUMP_ERR_FAIL_CLOSED;
+        }
+        return GW_PUMP_TIMEOUT_RETAINED;
+    }
+    if (pump->inflight_count >= pump->inflight_window) {
+        return GW_PUMP_WAITING;
+    }
+    if (pump->inflight_window == 1u && pump->submitted) {
         if (now_ms - pump->submitted_ms >= pump->cfg.ack_timeout_ms) {
             const td_status_t r = pump_resolve_timeout(pump);
             if (r != TD_TIMEOUT_RETAINED) {
@@ -252,10 +311,19 @@ gw_pump_status_t gw_pump_tick(gw_pump_t *pump, uint64_t now_ms)
             return GW_PUMP_OVERSIZED;
         }
         if (r == TD_ERR_INFLIGHT_BUSY) {
-            /* td holds a SUBMITTED owner the pump mirror does not know:
-             * someone bypassed the serialized contract. */
-            pump->busy_selects++;
-            return GW_PUMP_ERR_STATE;
+            if (pump->inflight_count < pump->inflight_window) {
+                pump->busy_selects++;
+                return GW_PUMP_ERR_STATE;
+            }
+            return GW_PUMP_WAITING;
+        }
+        if (r == TD_ERR_CACHE_PROTECTED) {
+            /* Every evictable cache byte is gone while protected owners fill
+             * the window. The selector was not popped; retain and pace rather
+             * than pretending a publication was accepted. */
+            pump->round_holds++;
+            pump_pace(pump, now_ms);
+            return GW_PUMP_PACED;
         }
         if (r == TD_ERR_TIME) {
             return GW_PUMP_ERR_TIME;
@@ -280,6 +348,14 @@ gw_pump_status_t gw_pump_tick(gw_pump_t *pump, uint64_t now_ms)
             if (accepted && packet_id == 0u) {
                 /* Contract violation: claims published but no valid packet
                  * id. Ownership would be ambiguous - fail closed. */
+                pump->invalid_submits++;
+                pump->fail_closed = true;
+                pump->retire_requested = true;
+                pump->fail_cause = GW_PUMP_FAIL_INVALID_PID;
+                return GW_PUMP_ERR_FAIL_CLOSED;
+            }
+            if (accepted && pump->last_packet_id != 0u &&
+                packet_id <= pump->last_packet_id) {
                 pump->invalid_submits++;
                 pump->fail_closed = true;
                 pump->retire_requested = true;
@@ -326,6 +402,14 @@ gw_pump_status_t gw_pump_tick(gw_pump_t *pump, uint64_t now_ms)
             pump->submitted_generation = pump->generation;
             pump->submitted_packet_id = packet_id;
             pump->submitted_ms = now_ms;
+            pump->last_packet_id = packet_id;
+            if (pump->inflight_window > 1u) {
+                pump->inflight[pump->inflight_count].generation =
+                    pump->generation;
+                pump->inflight[pump->inflight_count].packet_id = packet_id;
+                pump->inflight[pump->inflight_count].submitted_ms = now_ms;
+                pump->inflight_count++;
+            }
             pump->sends++;
             return GW_PUMP_SENT;
         }
@@ -358,20 +442,44 @@ gw_pump_status_t gw_pump_on_puback(gw_pump_t *pump, uint32_t generation,
      * after its deadline (>= : equality counts as expired), BEFORE
      * td_puback(): the owner is retained, the generation goes offline, and
      * this PUBACK then classifies against nothing-submitted. */
-    if (pump->submitted &&
-        now_ms - pump->submitted_ms >= pump->cfg.ack_timeout_ms) {
+    if (pump_inflight_expired(pump, now_ms) ||
+        (pump->inflight_window == 1u && pump->submitted &&
+         now_ms - pump->submitted_ms >= pump->cfg.ack_timeout_ms)) {
         (void)pump_resolve_timeout(pump);
+    }
+    {
+        const size_t index = pump_inflight_index(pump, generation, packet_id);
+        if (index != SIZE_MAX &&
+            pump->inflight_count != 0u &&
+            now_ms - pump->inflight[index].submitted_ms >=
+                pump->cfg.ack_timeout_ms) {
+            (void)pump_resolve_timeout(pump);
+        }
     }
 
     r = td_puback(&pump->pipeline->delivery, generation, packet_id, negative);
     switch (r) {
     case TD_ACK_CONFIRMED:
         pump->submitted = false;
+        {
+            const size_t index =
+                pump_inflight_index(pump, generation, packet_id);
+            if (index != SIZE_MAX) {
+                pump_inflight_remove(pump, index);
+            }
+        }
         pump->confirms++;
         return GW_PUMP_ACK_CONFIRMED;
     case TD_ACK_NEGATIVE:
         /* Retained owner (td demoted it); pace the retry. */
         pump->submitted = false;
+        {
+            const size_t index =
+                pump_inflight_index(pump, generation, packet_id);
+            if (index != SIZE_MAX) {
+                pump_inflight_remove(pump, index);
+            }
+        }
         pump->negatives++;
         pump_pace(pump, now_ms);
         return GW_PUMP_ACK_NEGATIVE;
@@ -380,9 +488,19 @@ gw_pump_status_t gw_pump_on_puback(gw_pump_t *pump, uint32_t generation,
         return GW_PUMP_ACK_STALE;
     case TD_ACK_UNMATCHED:
         pump->unmatched_acks++;
+        if (generation == pump->generation) {
+            pump->fail_closed = true;
+            pump->retire_requested = true;
+            pump->fail_cause = GW_PUMP_FAIL_ACK_TIMEOUT;
+        }
         return GW_PUMP_ACK_UNMATCHED;
     case TD_ACK_NO_INFLIGHT:
         pump->no_inflight_acks++;
+        if (generation == pump->generation) {
+            pump->fail_closed = true;
+            pump->retire_requested = true;
+            pump->fail_cause = GW_PUMP_FAIL_ACK_TIMEOUT;
+        }
         return GW_PUMP_ACK_NO_INFLIGHT;
     case TD_ERR_ARGS:
         return GW_PUMP_ERR_ARGS;
@@ -414,6 +532,7 @@ gw_pump_status_t gw_pump_on_disconnect(gw_pump_t *pump, uint32_t generation)
     pump->ready = false;
     pump->pipeline->link_online = false;
     pump->submitted = false;
+    pump->inflight_count = 0u;
     pump->disconnects++;
     return r == TD_DISCONNECT_RETAINED ? GW_PUMP_DISCONNECT_RETAINED
                                        : GW_PUMP_DISCONNECT_OFFLINE;
@@ -445,6 +564,8 @@ gw_pump_status_t gw_pump_stats(const gw_pump_t *pump, uint64_t now_ms,
     out->submitted_age_ms = pump->submitted ? now_ms - pump->submitted_ms : 0u;
     out->ack_deadline_ms =
         pump->submitted ? pump->submitted_ms + pump->cfg.ack_timeout_ms : 0u;
+    out->inflight_window = pump->inflight_window;
+    out->inflight_count = pump->inflight_count;
     out->paced = pump->paced;
     out->pace_until_ms = pump->pace_until_ms;
     out->pace_remaining_ms = (pump->paced && pump->pace_until_ms > now_ms)

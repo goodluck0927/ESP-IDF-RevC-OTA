@@ -289,6 +289,45 @@ static bus_task_sample_t mk_sample(uint64_t captured, uint32_t lux)
     return s;
 }
 
+static td_sel_result_t test_pop(void *user, uint8_t *out, size_t cap,
+                                size_t *out_len, uint8_t *out_class)
+{
+    tx_queue_t *queue = user;
+    tx_queue_status_t result = tx_queue_safety_dequeue(queue, out, cap,
+                                                       out_len, NULL);
+    if (result == TX_QUEUE_OK) {
+        *out_class = TELEMETRY_PIPELINE_CLASS_SAFETY;
+        return TD_SEL_POPPED;
+    }
+    if (result != TX_QUEUE_ERR_EMPTY) {
+        return TD_SEL_ERROR;
+    }
+    {
+        tx_queue_prio_t priority;
+        result = tx_queue_dequeue(queue, out, cap, out_len, NULL, &priority);
+        if (result == TX_QUEUE_OK) {
+            *out_class = priority == TX_QUEUE_PRIO_CONTROL
+                ? TD_CLASS_CONTROL : TD_CLASS_LIVE;
+            return TD_SEL_POPPED;
+        }
+    }
+    return result == TX_QUEUE_ERR_EMPTY ? TD_SEL_EMPTY : TD_SEL_ERROR;
+}
+
+static void rebind_delivery(size_t entries)
+{
+    td_init_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.cache_pool = R.pool;
+    cfg.cache_pool_size = sizeof R.pool;
+    cfg.entry_cap = entries;
+    cfg.live_pool = I.pool;
+    cfg.live_pool_size = sizeof I.pool;
+    cfg.selector.pop = test_pop;
+    cfg.selector.user = &P.pipeline.queue;
+    CHECK(td_init(&P.pipeline.delivery, &cfg) == TD_OK);
+}
+
 /* History record through the REAL offline handoff path (link offline). */
 static void seed_offline(uint64_t captured, uint32_t lux)
 {
@@ -965,6 +1004,120 @@ static void test_waiting_and_stats_ages(void)
     CHECK(guards_ok());
 }
 
+static void test_multi_inflight_out_of_order_and_duplicate(void)
+{
+    gw_pump_config_t wide = def_cfg;
+    gw_pump_stats_t st;
+    td_stats_t td;
+    uint8_t record[4];
+    unsigned int i;
+
+    scenario_begin(1u, 100000u);
+    rebind_delivery(20u);
+    wide.inflight_window = 16u;
+    CHECK(gw_pump_start(pump_ptr(), &P.pipeline, &wide, fake_submit,
+                        NULL, 2u) == GW_PUMP_OK);
+    cur_gen = 2u;
+    CHECK(gw_pump_ready(pump_ptr(), T0) == GW_PUMP_OK);
+
+    for (i = 0u; i < 16u; ++i) {
+        record[0] = (uint8_t)i;
+        record[1] = 0xA0u;
+        record[2] = (uint8_t)(i ^ 0x5Au);
+        record[3] = 0x3Cu;
+        CHECK(tx_queue_enqueue(&P.pipeline.queue, TX_QUEUE_PRIO_LIVE,
+                               record, sizeof record,
+                               T0 + (uint64_t)i) == TX_QUEUE_OK);
+        CHECK(gw_pump_tick(pump_ptr(), T0) == GW_PUMP_SENT);
+    }
+    CHECK(fake.calls == 16);
+    CHECK(gw_pump_stats(pump_ptr(), T0, &st) == GW_PUMP_OK);
+    CHECK(st.inflight_window == 16u && st.inflight_count == 16u &&
+          st.sends == 16u);
+    CHECK(gw_pump_tick(pump_ptr(), T0) == GW_PUMP_WAITING);
+
+    CHECK(gw_pump_on_puback(pump_ptr(), 2u, 16u, false, T0 + 1u) ==
+          GW_PUMP_ACK_CONFIRMED);
+    CHECK(gw_pump_on_puback(pump_ptr(), 2u, 15u, false, T0 + 2u) ==
+          GW_PUMP_ACK_CONFIRMED);
+    CHECK(gw_pump_stats(pump_ptr(), T0 + 2u, &st) == GW_PUMP_OK);
+    CHECK(st.inflight_count == 14u && st.confirms == 2u);
+    for (i = 14u; i >= 1u; --i) {
+        CHECK(gw_pump_on_puback(pump_ptr(), 2u, (uint16_t)i, false,
+                                T0 + 3u) == GW_PUMP_ACK_CONFIRMED);
+    }
+    CHECK(td_snap(T0 + 3u, &td) == TD_OK);
+    CHECK(td.inflight_count == 0u && td.cache_depth == 0u &&
+          td.acks_unmatched == 0u);
+
+    CHECK(gw_pump_on_puback(pump_ptr(), 2u, 16u, false, T0 + 4u) ==
+          GW_PUMP_ACK_NO_INFLIGHT);
+    CHECK(gw_pump_stats(pump_ptr(), T0 + 4u, &st) == GW_PUMP_OK);
+    CHECK(st.fail_closed && st.no_inflight_acks == 1u);
+    CHECK(gw_pump_tick(pump_ptr(), T0 + 5u) == GW_PUMP_ERR_FAIL_CLOSED);
+}
+
+static void test_multi_refusal_disconnect_wrap(void)
+{
+    gw_pump_config_t wide = def_cfg;
+    gw_pump_stats_t st;
+    td_stats_t td;
+    uint8_t record[] = { 0xC3u, 0x4Au, 0x11u };
+
+    scenario_begin(1u, 100000u);
+    rebind_delivery(20u);
+    wide.inflight_window = 4u;
+    CHECK(gw_pump_start(pump_ptr(), &P.pipeline, &wide, fake_submit,
+                        NULL, 10u) == GW_PUMP_OK);
+    cur_gen = 10u;
+    CHECK(gw_pump_ready(pump_ptr(), T0) == GW_PUMP_OK);
+    CHECK(tx_queue_enqueue(&P.pipeline.queue, TX_QUEUE_PRIO_LIVE, record,
+                           sizeof record, T0) == TX_QUEUE_OK);
+    fake.refuse = true;
+    CHECK(gw_pump_tick(pump_ptr(), T0) == GW_PUMP_REFUSED);
+    CHECK(td_snap(T0, &td) == TD_OK);
+    CHECK(td.inflight_state == TD_SLOT_SELECTED &&
+          td.inflight_kind == TD_KIND_REALTIME && td.cache_depth == 1u);
+    fake.refuse = false;
+    CHECK(gw_pump_tick(pump_ptr(), T0 + 101u) == GW_PUMP_SENT);
+    CHECK(fake_log_equal(0, 1) && fake.log[1].info.attempt == 1u);
+    CHECK(gw_pump_on_puback(pump_ptr(), 10u, fake_last_pid(), false,
+                            T0 + 102u) == GW_PUMP_ACK_CONFIRMED);
+
+    CHECK(td_cache_store(&P.pipeline.delivery, record, sizeof record,
+                         T0 + 200u) == TD_OK);
+    CHECK(gw_pump_tick(pump_ptr(), T0 + 300u) == GW_PUMP_SENT);
+    CHECK(gw_pump_on_disconnect(pump_ptr(), 10u) ==
+          GW_PUMP_DISCONNECT_RETAINED);
+    CHECK(gw_pump_stats(pump_ptr(), T0 + 301u, &st) == GW_PUMP_OK);
+    CHECK(!st.ready && st.inflight_count == 0u);
+    CHECK(gw_pump_start(pump_ptr(), &P.pipeline, &wide, fake_submit,
+                        NULL, 11u) == GW_PUMP_OK);
+    cur_gen = 11u;
+    CHECK(gw_pump_ready(pump_ptr(), T0 + 400u) == GW_PUMP_OK);
+    CHECK(gw_pump_tick(pump_ptr(), T0 + 401u) == GW_PUMP_SENT);
+    CHECK(fake.log[3].info.attempt == 2u && fake_log_equal(2, 3));
+    CHECK(gw_pump_on_puback(pump_ptr(), 10u, fake.log[2].pid, false,
+                            T0 + 402u) == GW_PUMP_ACK_STALE);
+    CHECK(gw_pump_on_puback(pump_ptr(), 11u, fake_last_pid(), false,
+                            T0 + 403u) == GW_PUMP_ACK_CONFIRMED);
+
+    scenario_begin(3u, 200000u);
+    rebind_delivery(20u);
+    fake.next_pid = UINT16_MAX;
+    CHECK(gw_pump_start(pump_ptr(), &P.pipeline, &wide, fake_submit,
+                        NULL, 4u) == GW_PUMP_OK);
+    CHECK(gw_pump_ready(pump_ptr(), T0) == GW_PUMP_OK);
+    CHECK(td_cache_store(&P.pipeline.delivery, record, sizeof record,
+                         T0) == TD_OK);
+    CHECK(gw_pump_tick(pump_ptr(), T0) == GW_PUMP_SENT);
+    CHECK(td_cache_store(&P.pipeline.delivery, record, sizeof record,
+                         T0 + 1u) == TD_OK);
+    CHECK(gw_pump_tick(pump_ptr(), T0 + 1u) == GW_PUMP_ERR_FAIL_CLOSED);
+    CHECK(gw_pump_stats(pump_ptr(), T0 + 1u, &st) == GW_PUMP_OK);
+    CHECK(st.fail_cause == GW_PUMP_FAIL_INVALID_PID && st.invalid_submits == 1u);
+}
+
 /* ---- suite ---- */
 
 static void test_begin(const char *name)
@@ -1005,6 +1158,10 @@ int main(void)
     test_time_watermark_and_idle_puback();
     test_begin("waiting_and_stats_ages");
     test_waiting_and_stats_ages();
+    test_begin("multi_inflight_out_of_order_and_duplicate");
+    test_multi_inflight_out_of_order_and_duplicate();
+    test_begin("multi_refusal_disconnect_wrap");
+    test_multi_refusal_disconnect_wrap();
 
     CHECK(guards_ok());
     printf("checks=%d failed=%d sizeof(gw_pump_t)=%zu\n", s_run, s_fail,

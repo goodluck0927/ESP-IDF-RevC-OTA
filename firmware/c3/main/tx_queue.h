@@ -47,9 +47,15 @@
 extern "C" {
 #endif
 
-/* Regular queue hard bounds (§9.3: default 128 records, never more). */
+/* Regular queue hard bounds (§9.3: default 128 records, never more). A
+ * deployment with a smaller byte pool may lower the maximum/default for every
+ * translation unit; host tests keep the portable defaults. */
+#ifndef TX_QUEUE_MAX_RECORDS
 #define TX_QUEUE_MAX_RECORDS     128u
+#endif
+#ifndef TX_QUEUE_DEFAULT_RECORDS
 #define TX_QUEUE_DEFAULT_RECORDS 128u
+#endif
 
 /* Independent safety slot payload bound (safety-stop results are small). */
 #define TX_QUEUE_SAFETY_PAYLOAD_MAX 64u

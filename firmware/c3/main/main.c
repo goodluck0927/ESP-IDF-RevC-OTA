@@ -85,12 +85,19 @@ static void handle_rollback(const ota_attempt_rec_t *att,
 #define M1_LIVE_BYTES 4096u
 #define M1_REPLAY_BYTES 8192u
 #define M1_REPLAY_RECORDS 32u
+#define M1_QUEUE_RECORDS 4u
 #define M1_BUS_STACK_BYTES 4096u
 
 typedef struct {
     telemetry_pipeline_t pipeline;
     bus_task_t bus;
     bus_task_esp_t worker;
+    SemaphoreHandle_t stats_lock;
+    StaticSemaphore_t stats_lock_storage;
+    telemetry_timing_window_t endpoint_timing[BUS_TASK_ENDPOINTS];
+    telemetry_timing_window_t all_timing;
+    atomic_uint capture_dropped;
+    atomic_uint mailbox_full;
     uint8_t live[M1_LIVE_BYTES];
     uint8_t replay[M1_REPLAY_BYTES];
     uint8_t inflight[TELEMETRY_JSON_MAX_BYTES];
@@ -100,7 +107,6 @@ typedef struct {
     QueueHandle_t samples;
     StaticQueue_t samples_queue;
     uint8_t samples_bytes[8u * sizeof(bus_task_sample_t)];
-    atomic_uint mailbox_full;
     atomic_uint last_read_failures;
     char commands[GATEWAY_MQTT_TOPIC_MAX + 1u];
     char status[GATEWAY_MQTT_TOPIC_MAX + 1u];
@@ -166,6 +172,17 @@ static bus_task_sink_result_t m1_sample_mailbox(void *ctx, const bus_task_sample
     }
     atomic_store_explicit(&m1->last_read_failures, failures, memory_order_relaxed);
     if (xQueueSend(m1->samples, sample, 0u) == pdTRUE) {
+        const uint64_t mailbox_ms = (uint64_t)(esp_timer_get_time() / 1000);
+        if (sample->has_transaction_timing) {
+            (void)telemetry_timing_observe(&m1->endpoint_timing[sample->endpoint],
+                                           sample->transaction_start_ms,
+                                           sample->transaction_completed_ms,
+                                           mailbox_ms);
+            (void)telemetry_timing_observe(&m1->all_timing,
+                                           sample->transaction_start_ms,
+                                           sample->transaction_completed_ms,
+                                           mailbox_ms);
+        }
         return BUS_TASK_SINK_OK;
     }
     const unsigned int full = atomic_load_explicit(&m1->mailbox_full, memory_order_relaxed);
@@ -177,7 +194,6 @@ static bus_task_sink_result_t m1_sample_mailbox(void *ctx, const bus_task_sample
 
 static void m1_run_mqtt(m1_acquisition_t *m1)
 {
-    uint64_t dropped = 0u;
     for (;;) {
         bus_task_sample_t sample;
         const bool have_sample = xQueueReceive(m1->samples, &sample, pdMS_TO_TICKS(10u)) == pdTRUE;
@@ -198,16 +214,161 @@ static void m1_run_mqtt(m1_acquisition_t *m1)
         const gateway_mqtt_diagnostics_t diag = {
             .wifi_rssi = wifi_rssi, .free_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT),
             .read_failures = atomic_load_explicit(&m1->last_read_failures, memory_order_relaxed),
-            .dropped_samples = dropped + atomic_load_explicit(&m1->mailbox_full, memory_order_relaxed),
+            .dropped_samples = (uint64_t)atomic_load_explicit(&m1->capture_dropped,
+                                                              memory_order_relaxed) +
+                               atomic_load_explicit(&m1->mailbox_full,
+                                                    memory_order_relaxed),
         };
         (void)gateway_mqtt_runtime_step(&m1->mqtt, now, wifi && trusted, utc_ms, &diag);
-        if (have_sample && telemetry_capture_sink(&m1->pipeline.capture, &sample) != BUS_TASK_SINK_OK &&
-            dropped < GSW_JS_MAX - UINT_MAX) {
-            ++dropped;
+        if (have_sample) {
+            bus_task_sink_result_t captured;
+            (void)xSemaphoreTake(m1->stats_lock, portMAX_DELAY);
+            captured = telemetry_capture_sink(&m1->pipeline.capture, &sample);
+            xSemaphoreGive(m1->stats_lock);
+            if (captured != BUS_TASK_SINK_OK) {
+                const unsigned int dropped_count =
+                    atomic_load_explicit(&m1->capture_dropped,
+                                         memory_order_relaxed);
+                if (dropped_count < UINT_MAX) {
+                    atomic_store_explicit(&m1->capture_dropped,
+                                          dropped_count + 1u,
+                                          memory_order_relaxed);
+                }
+            }
         }
     }
 }
 #endif
+
+static void m1_timing_copy(const telemetry_timing_stats_t *src,
+                           maint_rpc_timing_stats_t *dst)
+{
+    dst->has_percentiles = src->has_percentiles;
+    dst->total_samples = src->total_samples;
+    dst->retained_samples = src->retained_samples;
+    dst->sum_ms = src->sum_ms;
+    dst->p50_ms = src->p50_ms;
+    dst->p95_ms = src->p95_ms;
+    dst->max_ms = src->max_ms;
+    dst->last_ms = src->last_ms;
+    dst->last_start_ms = src->last_start_ms;
+    dst->last_complete_ms = src->last_complete_ms;
+    dst->last_enqueue_ms = src->last_enqueue_ms;
+    dst->has_last = src->has_last;
+    dst->saturated = src->saturated;
+    dst->anomalies = src->anomalies;
+}
+
+static bool m1_bus_stats_snapshot(void *ctx, maint_rpc_bus_stats_t *out)
+{
+    m1_acquisition_t *m1 = ctx;
+    bus_task_stats_snapshot_t bus;
+    telemetry_capture_stats_t capture;
+    size_t i;
+
+    if (m1 == NULL || out == NULL ||
+        xSemaphoreTake(m1->stats_lock, pdMS_TO_TICKS(100u)) != pdTRUE) {
+        return false;
+    }
+    if (bus_task_stats_snapshot(&m1->bus,
+                                (uint64_t)(esp_timer_get_time() / 1000),
+                                &bus) != BUS_TASK_OK) {
+        xSemaphoreGive(m1->stats_lock);
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    out->now_ms = bus.now_ms;
+    out->steps = bus.steps;
+    out->capacity_events = bus.capacity_events;
+    out->mailbox_full = atomic_load_explicit(&m1->mailbox_full,
+                                             memory_order_relaxed);
+    out->capture_dropped = atomic_load_explicit(&m1->capture_dropped,
+                                                memory_order_relaxed);
+    out->dropped_total = (uint64_t)out->mailbox_full + out->capture_dropped;
+    for (i = 0u; i < BUS_TASK_ENDPOINTS; i++) {
+        const bus_task_ep_stats_t *src = &bus.ep[i];
+        maint_rpc_bus_endpoint_t *dst = &out->ep[i];
+        telemetry_timing_stats_t timing;
+        const bus_task_chan_stats_t *channel =
+            &bus.chan[src->channel - 1u];
+
+        dst->channel = src->channel;
+        dst->addr = src->addr;
+        dst->candidate = src->candidate;
+        dst->configured_interval_ms = src->configured_interval_ms;
+        dst->accepted_interval_ms = src->accepted_interval_ms;
+        dst->next_due_ms = src->next_due_ms;
+        dst->fail_streak = src->fail_streak;
+        dst->in_backoff = src->in_backoff;
+        dst->samples = src->samples;
+        dst->invalids = src->invalids;
+        dst->failures = src->failures;
+        dst->sink_full = src->sink_full;
+        dst->window_count = src->window_count;
+        dst->window_full = src->window_full;
+        dst->window_degraded = src->window_degraded;
+        dst->has_admission_p95 = src->has_p95;
+        dst->admission_p95_ms = src->p95_ms;
+        dst->capacity_pending = src->capacity_pending;
+        dst->window_events = src->window_events;
+        dst->quarantine_hard = channel->quarantine_hard;
+        dst->quarantine_active = channel->quarantine_active;
+        if (telemetry_timing_stats(&m1->endpoint_timing[i], &timing)) {
+            m1_timing_copy(&timing, &dst->read_to_enqueue);
+        }
+    }
+    for (i = 0u; i < MAINT_RPC_BUS_CHANNELS; i++) {
+        const bus_task_chan_stats_t *src = &bus.chan[i + 1u];
+        maint_rpc_bus_channel_t *dst = &out->chan[i];
+
+        dst->channel = (uint8_t)(i + 2u);
+        dst->gate_closed = src->gate_closed;
+        dst->quarantine_hard = src->quarantine_hard;
+        dst->quarantine_active = src->quarantine_active;
+        dst->quarantine_until_ms = src->quarantine_until_ms;
+        dst->recovery_ms = src->late_bound_ms;
+        dst->busy_transactions = src->timing.transactions;
+        dst->busy_us = src->timing.busy_us;
+        dst->last_busy_start_ms = src->timing.last_start_ms;
+        dst->last_busy_complete_ms = src->timing.last_complete_ms;
+        dst->has_busy = src->timing.has_last;
+        dst->busy_saturated = src->timing.saturated;
+        dst->tx_ok = src->uart.tx_ok;
+        dst->tx_io_err = src->uart.tx_io_err;
+        dst->tx_timeout = src->uart.tx_timeout;
+        dst->rx_timeout = src->uart.rx_timeout;
+        dst->rx_overflow = src->uart.rx_overflow;
+        dst->framing_err = src->uart.framing_err;
+        dst->frame_err = src->uart.frame_err;
+        dst->io_err = src->uart.io_err;
+        dst->quarantine_rejects = src->uart.quarantine_rejects;
+        dst->quarantines_set = src->uart.quarantines_set;
+        dst->quiet_fail = src->uart.quiet_fail;
+    }
+    {
+        telemetry_timing_stats_t timing;
+        if (telemetry_timing_stats(&m1->all_timing, &timing)) {
+            m1_timing_copy(&timing, &out->read_to_enqueue);
+        }
+    }
+    if (telemetry_capture_stats(&m1->pipeline.capture, &capture) ==
+        TELEMETRY_CAPTURE_OK) {
+        out->live_enqueued = capture.live_enqueued;
+        out->live_full_handoffs = capture.live_full_handoffs;
+        out->link_offline_handoffs = capture.link_offline_handoffs;
+        out->offline_enqueued = capture.offline_enqueued;
+        out->offline_rejected_full = capture.offline_rejected_full;
+        out->offline_rejected_error = capture.offline_rejected_error;
+        out->offline_absent = capture.offline_absent;
+        out->queue_errors = capture.queue_errors;
+        out->encode_errors = capture.encode_meta_errors +
+                             capture.encode_sample_errors +
+                             capture.encode_other_errors;
+        out->time_anomalies = capture.time_anomalies;
+    }
+    xSemaphoreGive(m1->stats_lock);
+    return true;
+}
 
 static m1_acquisition_t *m1_acquisition_start(const fw_config_t *config)
 {
@@ -226,13 +387,20 @@ static m1_acquisition_t *m1_acquisition_start(const fw_config_t *config)
         ESP_LOGW(TAG, "M1 acquisition skipped due to memory pressure");
         return NULL;
     }
+    m1->stats_lock = xSemaphoreCreateMutexStatic(&m1->stats_lock_storage);
+    atomic_init(&m1->capture_dropped, 0u);
+    telemetry_timing_init(&m1->all_timing);
+    for (size_t timing_index = 0u; timing_index < BUS_TASK_ENDPOINTS;
+         ++timing_index) {
+        telemetry_timing_init(&m1->endpoint_timing[timing_index]);
+    }
     const telemetry_pipeline_config_t cfg = {
         .gateway_id = config->gateway_id,
         .boot_id = boot_id,
         .profile_version = "1.0.0",
         .queue_pool = m1->live,
         .queue_bytes = sizeof m1->live,
-        .queue_records = TX_QUEUE_DEFAULT_RECORDS,
+        .queue_records = M1_QUEUE_RECORDS,
         .replay_pool = m1->replay,
         .replay_bytes = sizeof m1->replay,
         .replay_records = M1_REPLAY_RECORDS,
@@ -255,7 +423,11 @@ static m1_acquisition_t *m1_acquisition_start(const fw_config_t *config)
         return NULL;
     }
     const bus_uart_ops_t ops = bus_uart_esp_default_ops();
-    const bus_task_config_t bus_cfg = bus_task_config_default();
+    bus_task_config_t bus_cfg = bus_task_config_default();
+    /* The portable default is deliberately fail-closed for an isolated host
+     * harness. The wired M1 gateway keeps late-frame isolation but permits a
+     * bounded 1 s automatic recovery from transient startup interference. */
+    bus_cfg.late_bound_ms = 1000u;
     bus_task_sink_fn sink = telemetry_capture_sink;
     void *sink_ctx = &m1->pipeline.capture;
 #ifdef REVC_MQTT_ENABLED
@@ -268,8 +440,14 @@ static m1_acquisition_t *m1_acquisition_start(const fw_config_t *config)
         sink, sink_ctx,
         (uint64_t)(esp_timer_get_time() / 1000));
     if (result == BUS_TASK_OK) {
+        result = bus_task_esp_set_snapshot_mutex(&m1->worker, m1->stats_lock);
+    }
+    if (result == BUS_TASK_OK) {
         result = bus_task_esp_start(&m1->worker, &m1->bus,
                                     tskIDLE_PRIORITY + 1u, M1_BUS_STACK_BYTES);
+    }
+    if (result == BUS_TASK_OK) {
+        maint_rpc_set_bus_stats_owner(m1, m1_bus_stats_snapshot);
     }
     if (result != BUS_TASK_OK) {
         (void)uart_driver_delete(UART_NUM_1);
@@ -401,8 +579,16 @@ void app_main(void)
             }
         } else {
             /* local failure: mark invalid; bootloader rolls back on reboot */
+            maint_rpc_eventf("e",
+                             "selftest failed on new image: nvs=%d cfg=%d "
+                             "heap=%d slots=%d parts=%d maint=%d stacks=%d",
+                             sc.nvs_rw, sc.config_crc, sc.heap_ok, sc.slots_ok,
+                             sc.parts_ok, sc.maint_alive, sc.stacks_ok);
             maint_rpc_eventf("e", "selftest failed on new image: rollback");
             ESP_LOGE(TAG, "selftest FAILED on pending image - rollback");
+            /* Diagnostic window: let the maintenance task drain the detailed
+             * failure event before the expected rollback reset. */
+            vTaskDelay(pdMS_TO_TICKS(250u));
             esp_ota_mark_app_invalid_rollback_and_reboot();
             /* never reached on success; defensive hang */
             for (;;) {
