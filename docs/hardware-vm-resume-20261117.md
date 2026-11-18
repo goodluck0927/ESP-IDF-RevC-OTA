@@ -1,14 +1,14 @@
-# 实机验收暂停交接（2026-11-17）
+# 实机验收与 M1 恢复交接（2026-11-18）
 
-本文用于在另一台电脑、另一台 VM 上恢复 ESP32-C3 实机验收。Git 只保存代码、测试、脚本和证据；**运行时数据库、发布产物、服务 Token、设备 Token、TLS 私钥不进入 Git**。迁移动者必须通过安全渠道转移这些文件，或在 新 VM 上重置后重新配置设备。
+本文用于在另一台电脑、另一台 VM 上恢复 ESP32-C3 实机验收与后续 M1 工作。Git 只保存代码、测试、脚本和证据；**运行时数据库、发布产物、服务 Token、设备 Token、TLS 私钥不进入 Git**。迁移动者必须通过安全渠道转移这些文件，或在 新 VM 上重置后重新配置设备。
 
-## 1. 暂停时状态
+## 1. 当前状态（M0 已收口）
 
 - 工作目录：`F:\ESP-IDF-RevC-OTA`
 - 目标串口：仅允许操作 `COM3`（ESP32-C3 / USB Serial JTAG）。`COM4` 曾识别为 ESP8266/CH340，禁止读写。
-- 设备状态：`fw=0.1.12`、`ota_stage=confirmed`、`cfg_rev=4`、`blk=2`，维护密钥仍为设备原密钥。
-- 服务端活动版本：`rel-hw-o07-20261117-003` / `0.1.12`。
-- 当前 Windows 主机 8433 专用代理已停止，`Get-NetTCPConnection -LocalPort 8433 -State Listen` 应无结果。
+- 设备状态（2026-11-18 M0 最终收口后）：`fw=0.1.14`、`ota_stage=confirmed`、`cfg_rev=6`、维护密钥 `dc354721`，Wi-Fi/SNTP 正常。
+- 服务端活动版本：`rel-hw-final-20261118-001` / `0.1.14`。
+- Windows 标准代理已在 M0 收口提交前安全停止；VM 服务进程原 PID `5433`。后续恢复时按第 4.1 节重新启动代理，并先完成 HTTPS 健康检查。
 - 源码版本配置已恢复为 `0.1.2`：`firmware/c3/CMakeLists.txt`、`firmware/c3/sdkconfig`、`firmware/c3/sdkconfig.defaults`。
 - 0.1.12 应用镜像已保留：`.orca-worker-specs/20261116-m0-review/evidence/HW/228-ota-o07-final-0.1.12.bin`，SHA256 `9ee824a46f2b4fd245658bcde1b425dcf5a8537f9e839eff13f04730903cff69`。
 
@@ -22,10 +22,12 @@
 | O04 | PASS | 坏版本自检失败自动回滚，`rolled_back` 补报与配置保留通过。 |
 | O05 | PASS | 坏 SHA-256 与错误设备 Token 拒绝，活动槽/配置不受损，blocklist 生效。 |
 | O06 | PASS | 激活响应丢失同 ID 收敛、下载连接真实切断、恢复后完成升级与补报。 |
-| O07 | 未验收 | 0.1.12 已升级并确认，但 `applied` 已在服务可用时入库；两次代理触发均未形成“确认前离线”。不能用当前证据记 PASS。 |
-| O08 | 部分完成 | 坏 release blocklist 与整片包/OTA 包拒绝已有证据；NVS 备份/恢复、ROM 恢复仍待执行。 |
+| O07 | PASS | `0.1.13` 完整镜像下载后关闭代理，本地确认成功；恢复代理后同一 attempt 迟到 `applied` 补报（`261–271`）。 |
+| O08 | PASS | 全片关键区备份、NVS 擦除/恢复、活动槽与 otadata 擦除/ROM 回退/串口恢复完成，且无重复安装 attempt（`272–288`）。 |
 
-O07 关键证据：`229`–`248`。第一次失败是代理脚本将 `upstreamBytes` 双计数，约 72 万真实字节时提前断开；第二次 TLS 上游长连接不发出 `end`，listener 未自动关闭。当前 `vm-tcp-proxy-o07-offline.mjs` 已改为“镜像响应字节达标且客户端正常关闭后再延迟 10 秒关闭”。
+O07 最终证据为 `261–271`；早期 `229–248` 保留两次失败尝试。O08 备份文件与 SHA256 见 `273–274`，恢复链路见 `275–288`。M0 最终正式配置镜像 `0.1.14` 构建、OTA、确认与补报证据见 `289–309`；O01–O08 与 M0 最终收口均 PASS。
+
+M1 已允许启动。后续开发可先用 Modbus 模拟器，但实机完成 A03/A22 仍需 5 台 RS485 传感器；M1 执行拆解见 `docs/m1-workplan.md`。
 
 ## 2. 新电脑/新 VM 的两种恢复方式
 
@@ -173,7 +175,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File `
 
 若 Base URL、CA 或设备 Token 变更，使用 `-Mode Configure`，并传入新的 `-BaseUrl`、`-TokenFile`、`-CaFile`、`-Revision`；Wi-Fi 密码只作为运行时参数，不写入文档或证据。
 
-## 5. O07 继续步骤
+## 5. O07 历史执行步骤（勿重复执行）
 
 设备不会重复安装当前 `0.1.12`，下一轮需要构建更高版本（建议 `0.1.13`）。流程：
 
@@ -185,7 +187,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File `
 6. 离线期间用串口确认：`fw=<新版本>`、`ota_stage=confirmed`、`reports>0`；同时查询 VM DB，确认该新 release 尚无 `applied`。
 7. 停专用代理，启动标准代理，等待或触发设备补报；VM DB 收到 `applied` 后 O07 才可记 PASS。
 
-## 6. O08 继续步骤
+## 6. O08 历史执行步骤（勿重复执行）
 
 O08 破坏性较高，开始前再次确认只操作 `COM3`，并先保存现场：
 
