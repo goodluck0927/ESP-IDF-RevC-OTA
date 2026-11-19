@@ -110,6 +110,60 @@ typedef struct {
     uint32_t quiet_fail;
 } maint_rpc_bus_channel_t;
 
+/* Delivery (telemetry_delivery) mirror for the "delivery" page. Field
+ * names and widths follow td_stats_t exactly; the owner task refreshes
+ * this copy under the stats lock (see main.c). Counters are PER-BOOT
+ * (accumulated since td_init at boot). P0 subset only: the 512 B page
+ * budget caps a page at ~16 saturated u64 fields. */
+typedef struct {
+    /* cache */
+    size_t cache_depth;
+    size_t cache_bytes;
+    size_t cache_byte_cap;
+    /* in-flight owner */
+    size_t inflight_count;
+    size_t inflight_window;
+    /* lane counters */
+    uint64_t evicted_oldest_total;
+    uint64_t drops_total;
+    uint64_t acks_unmatched;
+    uint64_t acks_no_inflight;
+    uint64_t acks_stale;
+    uint64_t disconnects_retained;
+    uint64_t timeouts_retained;
+    uint64_t timeout_generation_retained;
+    uint32_t realtime_cache_refusals;
+    uint32_t rejected_protected;
+    uint32_t busy_selects;
+} maint_rpc_delivery_stats_t;
+
+/* Send-pump mirror for the "pump" page. Field names follow
+ * gw_pump_stats_t; fail_cause widens the enum to u32 so this header
+ * stays independent of gateway_send_pump.h. Counters are
+ * PER-GENERATION (reset by every gw_pump_start); the authoritative ack
+ * classification lives in the "delivery" page - same-named keys here
+ * are the current generation's mirror, read them with "since". */
+typedef struct {
+    bool started;
+    bool ready;
+    bool fail_closed;
+    bool retire_requested;
+    uint32_t fail_cause;      /* gw_pump_fail_cause_t */
+    uint32_t generation;
+    uint64_t sends;
+    uint64_t confirms;
+    uint64_t negatives;
+    uint64_t unmatched_acks;
+    uint64_t no_inflight_acks;
+    uint64_t stale_acks;
+    uint64_t disconnects;
+    uint64_t stale_disconnects;
+    uint64_t timeouts;
+    uint64_t refusals;
+    uint32_t submit_errors;
+    uint32_t oversized_selects;
+} maint_rpc_pump_stats_t;
+
 typedef struct {
     uint64_t now_ms;
     uint64_t steps;
@@ -130,6 +184,8 @@ typedef struct {
     maint_rpc_bus_endpoint_t ep[MAINT_RPC_BUS_ENDPOINTS];
     maint_rpc_bus_channel_t chan[MAINT_RPC_BUS_CHANNELS];
     maint_rpc_timing_stats_t read_to_enqueue;
+    maint_rpc_delivery_stats_t delivery;
+    maint_rpc_pump_stats_t pump;
 } maint_rpc_bus_stats_t;
 
 typedef bool (*maint_rpc_bus_stats_fn)(void *ctx,
@@ -277,6 +333,64 @@ static inline int maint_rpc_format_bus_stats(
             (unsigned long long)stats->encode_errors,
             (unsigned long long)stats->time_anomalies,
             (unsigned long long)stats->dropped_total);
+    }
+    if (strcmp(page, "delivery") == 0) {
+        const maint_rpc_delivery_stats_t *d = &stats->delivery;
+        return snprintf(
+            out, cap,
+            "{\"ok\":1,\"page\":\"delivery\",\"since\":\"boot\","
+            "\"depth\":%llu,\"bytes\":%llu,\"byte_cap\":%llu,"
+            "\"inflight\":%llu,\"window\":%llu,\"evicted\":%llu,"
+            "\"drops\":%llu,\"rt_refuse\":%lu,\"ack_unmatched\":%llu,"
+            "\"ack_no_inflight\":%llu,\"ack_stale\":%llu,"
+            "\"disconnects\":%llu,\"timeouts\":%llu,\"timeout_gen\":%llu,"
+            "\"rej_protected\":%lu,\"busy_selects\":%lu}",
+            (unsigned long long)d->cache_depth,
+            (unsigned long long)d->cache_bytes,
+            (unsigned long long)d->cache_byte_cap,
+            (unsigned long long)d->inflight_count,
+            (unsigned long long)d->inflight_window,
+            (unsigned long long)d->evicted_oldest_total,
+            (unsigned long long)d->drops_total,
+            (unsigned long)d->realtime_cache_refusals,
+            (unsigned long long)d->acks_unmatched,
+            (unsigned long long)d->acks_no_inflight,
+            (unsigned long long)d->acks_stale,
+            (unsigned long long)d->disconnects_retained,
+            (unsigned long long)d->timeouts_retained,
+            (unsigned long long)d->timeout_generation_retained,
+            (unsigned long)d->rejected_protected,
+            (unsigned long)d->busy_selects);
+    }
+    if (strcmp(page, "pump") == 0) {
+        const maint_rpc_pump_stats_t *p = &stats->pump;
+        return snprintf(
+            out, cap,
+            "{\"ok\":1,\"page\":\"pump\",\"since\":\"start\","
+            "\"started\":%s,\"ready\":%s,\"fail_closed\":%s,\"retire\":%s,"
+            "\"cause\":%lu,\"gen\":%lu,\"sends\":%llu,\"confirms\":%llu,"
+            "\"negatives\":%llu,\"ack_unmatched\":%llu,"
+            "\"ack_no_inflight\":%llu,\"ack_stale\":%llu,"
+            "\"disconnects\":%llu,\"stale_disc\":%llu,\"timeouts\":%llu,"
+            "\"refusals\":%llu,\"submit_err\":%lu,\"oversized\":%lu}",
+            maint_rpc_bool(p->started),
+            maint_rpc_bool(p->ready),
+            maint_rpc_bool(p->fail_closed),
+            maint_rpc_bool(p->retire_requested),
+            (unsigned long)p->fail_cause,
+            (unsigned long)p->generation,
+            (unsigned long long)p->sends,
+            (unsigned long long)p->confirms,
+            (unsigned long long)p->negatives,
+            (unsigned long long)p->unmatched_acks,
+            (unsigned long long)p->no_inflight_acks,
+            (unsigned long long)p->stale_acks,
+            (unsigned long long)p->disconnects,
+            (unsigned long long)p->stale_disconnects,
+            (unsigned long long)p->timeouts,
+            (unsigned long long)p->refusals,
+            (unsigned long)p->submit_errors,
+            (unsigned long)p->oversized_selects);
     }
     return -1;
 }
