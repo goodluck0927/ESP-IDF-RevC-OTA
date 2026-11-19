@@ -115,6 +115,12 @@ typedef struct {
 } m1_acquisition_t;
 
 #ifdef REVC_MQTT_ENABLED
+#ifndef CONFIG_ESP_MAIN_TASK_STACK_SIZE
+#error "REVC MQTT runtime requires CONFIG_ESP_MAIN_TASK_STACK_SIZE"
+#endif
+_Static_assert(CONFIG_ESP_MAIN_TASK_STACK_SIZE >= 16384,
+               "REVC MQTT owner loop requires at least a 16384-byte main task stack");
+
 static bool m1_mqtt_init(m1_acquisition_t *m1, const fw_config_t *config)
 {
     if (!config->mqtt_present) {

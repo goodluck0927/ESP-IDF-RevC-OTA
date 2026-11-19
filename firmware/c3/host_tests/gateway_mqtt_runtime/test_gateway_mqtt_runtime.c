@@ -230,13 +230,36 @@ int main(void)
     CHECK(last_topic == GATEWAY_MQTT_TELEMETRY_TOPIC &&
           runtime.status_id != 0u && runtime.wire.telemetry_count == 2u);
     inject(GATEWAY_MQTT_PUBACK, 1u, runtime.status_id, 0u);
-    CHECK(step(3600u) == GATEWAY_MQTT_WAIT_NETWORK && !pipeline.link_online && closes == 1u);
-    CHECK(td_stats(&pipeline.delivery, 3600u, &stats) == TD_OK &&
+    CHECK(step(4599u) == GATEWAY_MQTT_READY && pipeline.link_online && closes == 0u);
+    CHECK(step(4600u) == GATEWAY_MQTT_WAIT_NETWORK && !pipeline.link_online && closes == 1u);
+    CHECK(td_stats(&pipeline.delivery, 4600u, &stats) == TD_OK &&
           stats.cache_depth == 2u && stats.inflight_count == 0u);
-    CHECK(step(4599u) == GATEWAY_MQTT_WAIT_NETWORK && opens == 1u);
-    CHECK(step(4600u) == GATEWAY_MQTT_CONNECTING && opens == 2u);
+    CHECK(step(5599u) == GATEWAY_MQTT_WAIT_NETWORK && opens == 1u);
+    CHECK(step(5600u) == GATEWAY_MQTT_CONNECTING && opens == 2u);
     CHECK(runtime.generation == 2u && !pipeline.link_online);
-    CHECK(gateway_mqtt_runtime_stop(&runtime, 4600u) == ESP_OK && closes == 2u);
+    CHECK(gateway_mqtt_runtime_stop(&runtime, 5600u) == ESP_OK && closes == 2u);
+
+    /* Status uses the same 3000 ms deadline: 2999 ms is still live, while
+     * exactly 3000 ms retires the whole connection. */
+    memset(&runtime, 0, sizeof runtime);
+    memset(&pipeline, 0, sizeof pipeline);
+    wire_event_pending = false;
+    CHECK(telemetry_pipeline_init(&pipeline, &pipe_cfg));
+    CHECK(gateway_mqtt_runtime_init(&runtime, &pipeline, &cfg));
+    CHECK(step(0u) == GATEWAY_MQTT_CONNECTING);
+    inject(GATEWAY_MQTT_CONNECTED, 1u, 0u, 0u);
+    CHECK(step(1u) == GATEWAY_MQTT_SUBSCRIBING);
+    inject(GATEWAY_MQTT_SUBACK, 1u, 1u, 1u);
+    CHECK(step(2u) == GATEWAY_MQTT_WAIT_CHALLENGE);
+    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.status_packet_id, 0x10u);
+    CHECK(step(3u) == GATEWAY_MQTT_WAIT_CHALLENGE);
+    request(1u, false);
+    CHECK(step(5u) == GATEWAY_MQTT_WAIT_CHALLENGE);
+    inject(GATEWAY_MQTT_PUBACK, 1u, runtime.wire.status_packet_id, 0u);
+    CHECK(step(6u) == GATEWAY_MQTT_READY && pipeline.link_online);
+    CHECK(step(505u) == GATEWAY_MQTT_READY && runtime.status_id != 0u);
+    CHECK(step(3504u) == GATEWAY_MQTT_READY && pipeline.link_online);
+    CHECK(step(3505u) == GATEWAY_MQTT_WAIT_NETWORK && !pipeline.link_online);
     printf("%u checks, 0 failed\n", checks);
     return 0;
 }

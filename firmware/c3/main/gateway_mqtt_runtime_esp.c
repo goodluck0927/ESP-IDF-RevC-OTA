@@ -8,7 +8,7 @@
 #define NO_CHALLENGE_TIMEOUT_MS 15000u
 #define ANNOUNCEMENT_INTERVAL_MS 4000u
 #define STATUS_HEARTBEAT_INTERVAL_MS 500u
-#define STATUS_ACK_TIMEOUT_MS 2000u
+#define STATUS_ACK_TIMEOUT_MS 3000u
 #define CONNECTION_STABLE_MS 30000u
 
 _Static_assert(GSW_REQUEST_MAX_BYTES <= GATEWAY_MQTT_COMMAND_MAX,
@@ -19,7 +19,7 @@ _Static_assert(TELEMETRY_JSON_MAX_BYTES <= GATEWAY_MQTT_PAYLOAD_MAX,
                "MQTT payload buffer must fit telemetry");
 
 static const gw_pump_config_t send_config = {
-    .ack_timeout_ms = 2000u,
+    .ack_timeout_ms = 3000u,
     .retry_backoff_ms = 250u,
     .replay_round_interval_ms = 1000u,
     /* Eight owners sustain the measured ~10 msg/s demand while bounding how
