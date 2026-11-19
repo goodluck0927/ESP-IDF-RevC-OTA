@@ -8,7 +8,7 @@
 
 | 环境 | 事实与边界 | 证据口径 |
 | --- | --- | --- |
-| 当前 2 VM 实验室 | VM-A 承担 MQTT 5 Broker，VM-B 承担 HTTPS 后端、SQLite、OTA 服务和 MQTT 运行时。`0.1.30` 已通过服务端 OTA 激活并真实上报版本；300 秒稳态观测覆盖五端点，A05/A22 有真实证据但仍是部分验收。最新事实以 [项目总结与验收](project-status.md) 和 [双 VM 部署与恢复](deployment.md) 为准。 | `real hardware` 或 `live lab`，不得被居家复跑顶替。 |
+| 当前 2 VM 实验室 | VM-A 承担 MQTT 5 Broker，VM-B 承担 HTTPS 后端、SQLite、OTA 服务和 MQTT 运行时。`0.1.32` 已通过实机 OTA 并上报 `applied`。300 秒 MQTT 窗口覆盖五端点，USB 维护页提供丢样分项计数。A05/A22 为部分验收。最新事实以 [项目总结与验收](project-status.md) 和 [双 VM 部署与恢复](deployment.md) 为准。 | `real hardware` 或 `live lab`，不得被居家复跑顶替。 |
 | 居家三 VM 实验室 | VM-A 前端、VM-B 后端、VM-C Broker 与合成网关。所有设备行为由脚本生成，不复用当前实验室的主机名、主题、身份或凭据。 | `software` 或 `synthetic`，只证明软件行为。 |
 
 无硬件阶段能做和不能做的事必须分开：

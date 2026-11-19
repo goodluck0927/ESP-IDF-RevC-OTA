@@ -4,7 +4,7 @@ RevC 固件的已验证工具链为 ESP-IDF 6.1，目标为 `esp32c3`。下面�
 
 ## 当前 M1/MQTT 构建
 
-在已加载 ESP-IDF 6.1 环境的 PowerShell 中执行。当前 tracked `sdkconfig` 是 `0.1.30`，启用 M1 采集、主任务栈 16384、MQTT 5 和递增 packet id；`sdkconfig.defaults` 保留 `0.1.21` 基线并承载同一关键开关。M1 目标构建必须把 `$env:REVC_MQTT_COMPONENT_DIR` 指向包含 `include/mqtt_client.h` 的 ESP-MQTT `1.1.0` 组件根目录。
+在已加载 ESP-IDF 6.1 环境的 PowerShell 中执行。当前 tracked `sdkconfig` 是 `0.1.32`，启用 M1 采集、主任务栈 16384、MQTT 5 和递增 packet id；`sdkconfig.defaults` 保留 `0.1.21` 基线并承载同一关键开关。M1 目标构建必须把 `$env:REVC_MQTT_COMPONENT_DIR` 指向包含 `include/mqtt_client.h` 的 ESP-MQTT `1.1.0` 组件根目录。
 
 ```powershell
 $env:REVC_MQTT_COMPONENT_DIR = "<esp-mqtt-component-dir>"
@@ -29,6 +29,16 @@ idf.py -C firmware/c3 -B "$target/idf" "-DSDKCONFIG=$target/sdkconfig" "-DREVC_M
 | `revc-4m-v1` | `partitions-revc.csv` | `0x20000` / `0x1A0000` | `0x180000`（1,572,864 字节） |
 
 两个布局具有独立 active 指针。跨布局迁移走明确的串口迁移及备份流程。legacy NVS 为 24 KiB，OTA 状态与配置共享相应预算，关联实现见 `firmware/c3/main/ota_state.h`。
+
+## USB 维护页诊断（0.1.32）
+
+`bus.stats.get` 属于需授权操作：先 `hello` 取 nonce，再 `auth` 建立会话（仅 `hello` 与未置密时的 `provision.key` 开放）。请求参数 `part` 选页，默认 `summary`，单页响应上限 512 字节；页面格式化见 `firmware/c3/main/maint_rpc.h`，快照来源为 `main.c` 的 `m1_bus_stats_snapshot`。
+
+- `summary`：`cap_drop` 与 `mbox_full` 是采集侧丢弃，`drop` 即两者之和，不含投递侧丢弃。
+- `delivery`：`since=boot`，投递车道计数器自上电起累计；键名与 `telemetry_delivery.h` 的 `td_stats_t` 成员一一对应，其中 `evicted` 是容量逐出（evict-oldest），`drops` 是显式丢弃。
+- `pump`：`since=start`，发送泵计数器按代清零——重连或超时 fail-closed 后由 `gw_pump_start` 以更大 generation 重启即归零；同名 ack 键只是当前代的镜像，权威分类在 `delivery` 页，解读要结合 `since`。泵未启动时渲染 `started=false` 的合法零快照。
+
+MQTT `status.dropped_samples` 的字段映射为 `(cap_drop + mbox_full) + delivery.evicted + delivery.drops`，逐级饱和相加、封顶 `2^53-1`（`gateway_status_wire.h` 的 `GSW_JS_MAX`）；只看 `summary` 页 `drop` 得到的是子集，对账需补 `delivery` 页两键。同页字段出自同一次快照；`delivery`/`pump` 缓存镜像在 owner 循环成功取得快照后刷新，每次页面请求独立读取，不保证严格一个循环的新鲜度。跨次读数比较需同一 boot；仅对 `pump` 求差分时还要求 `gen` 相等。
 
 ## 主机复跑入口
 
