@@ -896,7 +896,8 @@ static void test_rpc_stats_response_bounds_and_purity(void)
 {
     static const char *pages[] = {
         "summary", "ep0", "ep1", "ep2", "ep3", "ep4",
-        "t0", "t1", "t2", "t3", "t4", "ch2", "ch3", "capture"
+        "t0", "t1", "t2", "t3", "t4", "ch2", "ch3", "capture",
+        "delivery", "pump"
     };
     maint_rpc_bus_stats_t stats;
     maint_rpc_bus_stats_t keep;
@@ -964,6 +965,43 @@ static void test_rpc_stats_response_bounds_and_purity(void)
         stats.chan[i].quarantines_set = UINT32_MAX;
         stats.chan[i].quiet_fail = UINT32_MAX;
     }
+    /* 0.1.32 delivery page: 13 fields saturate at the 16-digit JS bound
+     * (size_t counters count as u64), 3 u32 fields at UINT32_MAX - the
+     * page budget executor for the 512 B response cap. */
+    stats.delivery.cache_depth = 9007199254740991ULL;
+    stats.delivery.cache_bytes = 9007199254740991ULL;
+    stats.delivery.cache_byte_cap = 9007199254740991ULL;
+    stats.delivery.inflight_count = 9007199254740991ULL;
+    stats.delivery.inflight_window = 9007199254740991ULL;
+    stats.delivery.evicted_oldest_total = 9007199254740991ULL;
+    stats.delivery.drops_total = 9007199254740991ULL;
+    stats.delivery.acks_unmatched = 9007199254740991ULL;
+    stats.delivery.acks_no_inflight = 9007199254740991ULL;
+    stats.delivery.acks_stale = 9007199254740991ULL;
+    stats.delivery.disconnects_retained = 9007199254740991ULL;
+    stats.delivery.timeouts_retained = 9007199254740991ULL;
+    stats.delivery.timeout_generation_retained = 9007199254740991ULL;
+    stats.delivery.realtime_cache_refusals = UINT32_MAX;
+    stats.delivery.rejected_protected = UINT32_MAX;
+    stats.delivery.busy_selects = UINT32_MAX;
+    stats.pump.started = true;
+    stats.pump.ready = true;
+    stats.pump.fail_closed = true;
+    stats.pump.retire_requested = true;
+    stats.pump.fail_cause = UINT32_MAX;
+    stats.pump.generation = UINT32_MAX;
+    stats.pump.sends = 9007199254740991ULL;
+    stats.pump.confirms = 9007199254740991ULL;
+    stats.pump.negatives = 9007199254740991ULL;
+    stats.pump.unmatched_acks = 9007199254740991ULL;
+    stats.pump.no_inflight_acks = 9007199254740991ULL;
+    stats.pump.stale_acks = 9007199254740991ULL;
+    stats.pump.disconnects = 9007199254740991ULL;
+    stats.pump.stale_disconnects = 9007199254740991ULL;
+    stats.pump.timeouts = 9007199254740991ULL;
+    stats.pump.refusals = 9007199254740991ULL;
+    stats.pump.submit_errors = UINT32_MAX;
+    stats.pump.oversized_selects = UINT32_MAX;
     keep = stats;
     for (i = 0u; i < sizeof(pages) / sizeof(pages[0]); i++) {
         const int length = maint_rpc_format_bus_stats(
@@ -975,6 +1013,121 @@ static void test_rpc_stats_response_bounds_and_purity(void)
     CHECK(maint_rpc_format_bus_stats(&stats, "secret", response,
                                      sizeof(response)) < 0);
     CHECK(memcmp(&keep, &stats, sizeof(stats)) == 0);
+}
+
+/* 0.1.32 delivery/pump pages: zero snapshot (boot before any MQTT
+ * generation) must render legal counter output instead of unavailable;
+ * every P0 key must be present with its reset-domain annotation; a
+ * mid-value fixture must render the exact numbers (format-argument
+ * mixups show up here, not under saturation); page key sets must stay
+ * disjoint (same-named ack keys exist on BOTH pages by design for
+ * correlation - td is authoritative, pump is the generation mirror). */
+static void test_rpc_delivery_pump_pages_semantics(void)
+{
+    maint_rpc_bus_stats_t stats;
+    char response[MAINT_RPC_BUS_STATS_RESPONSE_MAX];
+    int n;
+
+    memset(&stats, 0, sizeof(stats));
+    n = maint_rpc_format_bus_stats(&stats, "delivery", response,
+                                   sizeof(response));
+    CHECK(n > 0 && (size_t)n < sizeof(response));
+    CHECK(strstr(response, "\"ok\":1") != NULL);
+    CHECK(strstr(response, "\"since\":\"boot\"") != NULL);
+    CHECK(strstr(response, "\"depth\":0,") != NULL);
+    CHECK(strstr(response, "\"sends\"") == NULL); /* pump-only key */
+    CHECK(strstr(response, "\"ack_unmatched\":0") != NULL);
+
+    n = maint_rpc_format_bus_stats(&stats, "pump", response, sizeof(response));
+    CHECK(n > 0 && (size_t)n < sizeof(response));
+    CHECK(strstr(response, "\"ok\":1") != NULL);
+    CHECK(strstr(response, "\"since\":\"start\"") != NULL);
+    CHECK(strstr(response, "\"started\":false") != NULL);
+    CHECK(strstr(response, "\"ready\":false") != NULL);
+    CHECK(strstr(response, "\"fail_closed\":false") != NULL);
+    CHECK(strstr(response, "\"retire\":false") != NULL);
+    CHECK(strstr(response, "\"cause\":0") != NULL);
+    CHECK(strstr(response, "\"gen\":0") != NULL);
+    CHECK(strstr(response, "\"sends\":0") != NULL);
+    CHECK(strstr(response, "\"depth\"") == NULL); /* delivery-only key */
+
+    /* Mid-value fixture: distinct magnitudes prove each field lands on
+     * its own key (equal values could hide swapped arguments). */
+    memset(&stats, 0, sizeof(stats));
+    stats.delivery.cache_depth = 3u;
+    stats.delivery.cache_bytes = 4096u;
+    stats.delivery.cache_byte_cap = 8192u;
+    stats.delivery.inflight_count = 1u;
+    stats.delivery.inflight_window = 8u;
+    stats.delivery.evicted_oldest_total = 11u;
+    stats.delivery.drops_total = 12u;
+    stats.delivery.realtime_cache_refusals = 13u;
+    stats.delivery.acks_unmatched = 21u;
+    stats.delivery.acks_no_inflight = 22u;
+    stats.delivery.acks_stale = 23u;
+    stats.delivery.disconnects_retained = 24u;
+    stats.delivery.timeouts_retained = 25u;
+    stats.delivery.timeout_generation_retained = 26u;
+    stats.delivery.rejected_protected = 27u;
+    stats.delivery.busy_selects = 28u;
+    n = maint_rpc_format_bus_stats(&stats, "delivery", response,
+                                   sizeof(response));
+    CHECK(n > 0 && (size_t)n < sizeof(response));
+    CHECK(strstr(response, "\"depth\":3,") != NULL);
+    CHECK(strstr(response, "\"bytes\":4096,") != NULL);
+    CHECK(strstr(response, "\"byte_cap\":8192,") != NULL);
+    CHECK(strstr(response, "\"inflight\":1,") != NULL);
+    CHECK(strstr(response, "\"window\":8,") != NULL);
+    CHECK(strstr(response, "\"evicted\":11,") != NULL);
+    CHECK(strstr(response, "\"drops\":12,") != NULL);
+    CHECK(strstr(response, "\"rt_refuse\":13,") != NULL);
+    CHECK(strstr(response, "\"ack_unmatched\":21,") != NULL);
+    CHECK(strstr(response, "\"ack_no_inflight\":22,") != NULL);
+    CHECK(strstr(response, "\"ack_stale\":23,") != NULL);
+    CHECK(strstr(response, "\"disconnects\":24,") != NULL);
+    CHECK(strstr(response, "\"timeouts\":25,") != NULL);
+    CHECK(strstr(response, "\"timeout_gen\":26,") != NULL);
+    CHECK(strstr(response, "\"rej_protected\":27,") != NULL);
+    CHECK(strstr(response, "\"busy_selects\":28") != NULL);
+
+    stats.pump.started = true;
+    stats.pump.ready = true;
+    stats.pump.fail_closed = false;
+    stats.pump.retire_requested = false;
+    stats.pump.fail_cause = 0u;
+    stats.pump.generation = 4u;
+    stats.pump.sends = 100u;
+    stats.pump.confirms = 90u;
+    stats.pump.negatives = 2u;
+    stats.pump.unmatched_acks = 31u;
+    stats.pump.no_inflight_acks = 32u;
+    stats.pump.stale_acks = 33u;
+    stats.pump.disconnects = 34u;
+    stats.pump.stale_disconnects = 35u;
+    stats.pump.timeouts = 36u;
+    stats.pump.refusals = 37u;
+    stats.pump.submit_errors = 38u;
+    stats.pump.oversized_selects = 39u;
+    n = maint_rpc_format_bus_stats(&stats, "pump", response, sizeof(response));
+    CHECK(n > 0 && (size_t)n < sizeof(response));
+    CHECK(strstr(response, "\"started\":true") != NULL);
+    CHECK(strstr(response, "\"ready\":true") != NULL);
+    CHECK(strstr(response, "\"fail_closed\":false") != NULL);
+    CHECK(strstr(response, "\"retire\":false") != NULL);
+    CHECK(strstr(response, "\"cause\":0") != NULL);
+    CHECK(strstr(response, "\"gen\":4,") != NULL);
+    CHECK(strstr(response, "\"sends\":100,") != NULL);
+    CHECK(strstr(response, "\"confirms\":90,") != NULL);
+    CHECK(strstr(response, "\"negatives\":2,") != NULL);
+    CHECK(strstr(response, "\"ack_unmatched\":31,") != NULL);
+    CHECK(strstr(response, "\"ack_no_inflight\":32,") != NULL);
+    CHECK(strstr(response, "\"ack_stale\":33,") != NULL);
+    CHECK(strstr(response, "\"disconnects\":34,") != NULL);
+    CHECK(strstr(response, "\"stale_disc\":35,") != NULL);
+    CHECK(strstr(response, "\"timeouts\":36,") != NULL);
+    CHECK(strstr(response, "\"refusals\":37,") != NULL);
+    CHECK(strstr(response, "\"submit_err\":38,") != NULL);
+    CHECK(strstr(response, "\"oversized\":39") != NULL);
 }
 
 /* ---- cross-language JSONL emission ----
@@ -1180,6 +1333,7 @@ int main(int argc, char **argv)
     test_timing_window_boundaries();
     test_timing_sum_saturation();
     test_rpc_stats_response_bounds_and_purity();
+    test_rpc_delivery_pump_pages_semantics();
 
     if (s_fail != 0) {
         printf("%d checks, %d failed\n", s_run, s_fail);
