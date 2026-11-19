@@ -111,6 +111,12 @@ typedef struct {
     char commands[GATEWAY_MQTT_TOPIC_MAX + 1u];
     char status[GATEWAY_MQTT_TOPIC_MAX + 1u];
     char telemetry[GATEWAY_MQTT_TOPIC_MAX + 1u];
+    /* Owner-task statistics mirrors for the USB maintenance pages: the
+     * MQTT owner loop refreshes them under stats_lock (the only cross-
+     * task path); the RPC task never touches pipeline.delivery or
+     * mqtt.pump directly (RV32 64-bit loads are not atomic). */
+    td_stats_t cached_td;
+    gw_pump_stats_t cached_pump;
 #endif
 } m1_acquisition_t;
 
@@ -226,6 +232,27 @@ static void m1_run_mqtt(m1_acquisition_t *m1)
                                                     memory_order_relaxed),
         };
         (void)gateway_mqtt_runtime_step(&m1->mqtt, now, wifi && trusted, utc_ms, &diag);
+        {
+            /* Owner-only snapshots (this task serializes pipeline and
+             * pump; safe only after runtime_step returned). Same-round
+             * now satisfies both time contracts (non-decreasing). Fill
+             * outside the lock, publish with one locked copy. */
+            td_stats_t td_local;
+            gw_pump_stats_t pump_local;
+            if (td_stats(&m1->pipeline.delivery, now, &td_local) == TD_OK) {
+                if (gw_pump_stats(&m1->mqtt.pump, now, &pump_local) !=
+                    GW_PUMP_OK) {
+                    /* Pump not started yet this boot: publish the legal
+                     * zero snapshot (started=false) so the page renders
+                     * counters instead of an unavailable error. */
+                    memset(&pump_local, 0, sizeof(pump_local));
+                }
+                (void)xSemaphoreTake(m1->stats_lock, portMAX_DELAY);
+                m1->cached_td = td_local;
+                m1->cached_pump = pump_local;
+                xSemaphoreGive(m1->stats_lock);
+            }
+        }
         if (have_sample) {
             bus_task_sink_result_t captured;
             (void)xSemaphoreTake(m1->stats_lock, portMAX_DELAY);
@@ -372,6 +399,57 @@ static bool m1_bus_stats_snapshot(void *ctx, maint_rpc_bus_stats_t *out)
                              capture.encode_other_errors;
         out->time_anomalies = capture.time_anomalies;
     }
+#ifdef REVC_MQTT_ENABLED
+    /* Delivery/pump mirrors: owner-refreshed every MQTT loop under this
+     * same lock (m1_run_mqtt); zero until the first loop iteration. The
+     * field mapping mirrors the td_stats_t/gw_pump_stats_t member names
+     * exactly - a missed field here shows up as a constant 0 on the
+     * page, harmless and easy to audit against the headers. */
+    {
+        const td_stats_t *td = &m1->cached_td;
+        maint_rpc_delivery_stats_t *d = &out->delivery;
+
+        d->cache_depth = td->cache_depth;
+        d->cache_bytes = td->cache_bytes;
+        d->cache_byte_cap = td->cache_byte_cap;
+        d->inflight_count = td->inflight_count;
+        d->inflight_window = td->inflight_window;
+        d->evicted_oldest_total = td->evicted_oldest_total;
+        d->drops_total = td->drops_total;
+        d->acks_unmatched = td->acks_unmatched;
+        d->acks_no_inflight = td->acks_no_inflight;
+        d->acks_stale = td->acks_stale;
+        d->disconnects_retained = td->disconnects_retained;
+        d->timeouts_retained = td->timeouts_retained;
+        d->timeout_generation_retained = td->timeout_generation_retained;
+        d->realtime_cache_refusals = td->realtime_cache_refusals;
+        d->rejected_protected = td->rejected_protected;
+        d->busy_selects = td->busy_selects;
+    }
+    {
+        const gw_pump_stats_t *pump = &m1->cached_pump;
+        maint_rpc_pump_stats_t *p = &out->pump;
+
+        p->started = pump->started;
+        p->ready = pump->ready;
+        p->fail_closed = pump->fail_closed;
+        p->retire_requested = pump->retire_requested;
+        p->fail_cause = (uint32_t)pump->fail_cause;
+        p->generation = pump->generation;
+        p->sends = pump->sends;
+        p->confirms = pump->confirms;
+        p->negatives = pump->negatives;
+        p->unmatched_acks = pump->unmatched_acks;
+        p->no_inflight_acks = pump->no_inflight_acks;
+        p->stale_acks = pump->stale_acks;
+        p->disconnects = pump->disconnects;
+        p->stale_disconnects = pump->stale_disconnects;
+        p->timeouts = pump->timeouts;
+        p->refusals = pump->refusals;
+        p->submit_errors = pump->submit_errors;
+        p->oversized_selects = pump->oversized_selects;
+    }
+#endif
     xSemaphoreGive(m1->stats_lock);
     return true;
 }
