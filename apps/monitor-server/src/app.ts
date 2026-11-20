@@ -234,6 +234,23 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
   );
 
   app.get(
+    '/internal/v1/ota/releases/:release_id/reports',
+    { preHandler: requireServiceAuth },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const releaseId = (request.params as { release_id?: string }).release_id;
+      if (typeof releaseId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,126}$/.test(releaseId) || releaseId.includes('..')) {
+        throw new OtaError(400, 'BAD_REQUEST', 'release_id path parameter is invalid', {});
+      }
+      const rows = app.ota.db.prepare(
+        `SELECT attempt_id, status, device_id, release_id, artifact_type, version, code, detail,
+                running_slot, target_slot, old_version, boot_id, timestamp_ms, received_at_ms
+         FROM ota_reports WHERE release_id = ? ORDER BY received_at_ms DESC LIMIT 200`,
+      ).all(releaseId);
+      return sendOk(reply, 200, { release_id: releaseId, reports: rows });
+    },
+  );
+
+  app.get(
     '/internal/v1/ota/active',
     { preHandler: requireServiceAuth },
     async (request: FastifyRequest, reply: FastifyReply) => {

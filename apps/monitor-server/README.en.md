@@ -1,0 +1,69 @@
+# RevC OTA Backend
+
+Languages: [中文](./README.md) | **English**
+
+`@revc/monitor-server` is the Fastify- and SQLite-based OTA authority. It stores application images, manages releases and the active pointer, records activations, serves device manifests and files, accepts OTA reports, and can ingest MQTT 5 gateway status and telemetry.
+
+Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
+
+## Capabilities
+
+- Strictly validates release manifests, application images, compatibility targets, and activation conditions.
+- Re-publishing identical content under one `release_id` is idempotent; different content returns a conflict and is never silently overwritten.
+- CAS prevents concurrent activation from overwriting the current active version.
+- Stores device reports for `downloading`, `pending_verify`, `applied`, `failed`, and `rolled_back`.
+- Supports TLS, service tokens, device tokens, a device registry, SQLite, and an optional MQTT 5 runtime.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/app.ts` | HTTP routes and application assembly |
+| `src/releases.ts`, `src/activation.ts` | Publishing, activation, and CAS |
+| `src/artifacts.ts`, `src/esp-image.ts` | Artifact storage and ESP application-image validation |
+| `src/device-api.ts` | Device manifest, file, and report APIs |
+| `src/gateway-*.ts` | MQTT sessions, telemetry, and gateway status |
+| `test/` | Unit, contract, HTTPS, database, and failure-scenario tests |
+| `scripts/dist-smoke.mjs` | Built-output smoke test |
+
+## Configuration
+
+Copy `config-templates/monitor-server.json` and `config-templates/devices.json` into a restricted directory outside the repository, remove `_comment`, and replace every placeholder. All configured paths must be absolute, and production `public_url` must use HTTPS.
+
+Sensitive files include service tokens, device tokens, TLS private keys, and the database. Never commit them or write them to logs.
+
+## Run
+
+```sh
+npm ci
+npm run dev:ota
+npm run start:ota -- --config /absolute/path/to/monitor-server.json
+```
+
+Development mode is for loopback use only. Production mode requires TLS and applies the configured reverse-proxy policy.
+
+## HTTP API
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /healthz` | Health check |
+| `POST /internal/v1/ota/releases` | Publish manifest and image |
+| `POST /internal/v1/ota/releases/:release_id/activate` | Activate |
+| `GET /internal/v1/ota/activations/:activation_id` | Query activation result |
+| `GET /internal/v1/ota/releases/:release_id/reports` | Query device reports |
+| `GET /internal/v1/ota/active` | Query active |
+| `GET /device/v1/ota/manifest` | Device manifest retrieval |
+| `GET /device/v1/ota/files/:release_id/:filename` | Device image download |
+| `POST /device/v1/ota/reports` | Device OTA status reporting |
+
+`/internal/v1/ota/*` uses the service token; device APIs use separate device tokens. Browsers must not call internal APIs directly and should use the server-side adapter in `apps/monitor-web`.
+
+## Tests
+
+```sh
+npm run typecheck -w @revc/monitor-server
+npm run test -w @revc/monitor-server
+npm run test:dist -w @revc/monitor-server
+```
+
+Publishing, activation, and device application are separate stages. Only an `applied` device report completes an upgrade.

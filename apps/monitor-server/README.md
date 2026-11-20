@@ -1,0 +1,69 @@
+# RevC OTA 后端
+
+语言：**中文** | [English](./README.en.md)
+
+`@revc/monitor-server` 是基于 Fastify 和 SQLite 的 OTA 权威服务，负责应用镜像存储、发布、active 指针、激活记录、设备 manifest/文件下载和 OTA 报告，并可接入 MQTT 5 网关状态与遥测。
+
+相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md)
+
+## 主要能力
+
+- 严格校验发布 manifest、应用镜像、兼容目标和激活条件。
+- 同一 `release_id` 的相同内容可幂等重发；不同内容返回冲突，不静默覆盖。
+- 使用 CAS 防止并发激活覆盖当前 active 版本。
+- 保存设备 `downloading`、`pending_verify`、`applied`、`failed`、`rolled_back` 报告。
+- 支持 TLS、service token、设备 token、设备登记、SQLite 和可选 MQTT 5 运行时。
+
+## 目录
+
+| 路径 | 用途 |
+| --- | --- |
+| `src/app.ts` | HTTP 路由和应用装配 |
+| `src/releases.ts`、`src/activation.ts` | 发布、激活和 CAS |
+| `src/artifacts.ts`、`src/esp-image.ts` | 镜像存储和 ESP 应用镜像检查 |
+| `src/device-api.ts` | 设备 manifest、文件和报告接口 |
+| `src/gateway-*.ts` | MQTT 会话、遥测和网关状态 |
+| `test/` | 单元、契约、HTTPS、数据库和故障场景测试 |
+| `scripts/dist-smoke.mjs` | 构建产物冒烟测试 |
+
+## 配置
+
+从 `config-templates/monitor-server.json` 和 `config-templates/devices.json` 复制模板到仓库外的受限目录，删除 `_comment` 并替换占位符。配置中的路径必须是绝对路径，生产 `public_url` 必须为 HTTPS。
+
+敏感文件包括 service token、设备 token、TLS 私钥和数据库；不得提交到仓库或写入日志。
+
+## 运行
+
+```sh
+npm ci
+npm run dev:ota
+npm run start:ota -- --config /absolute/path/to/monitor-server.json
+```
+
+开发模式只用于本地回环。生产模式要求 TLS，并按配置启用或禁用回环反向代理。
+
+## HTTP 接口
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /healthz` | 健康检查 |
+| `POST /internal/v1/ota/releases` | 发布 manifest 与镜像 |
+| `POST /internal/v1/ota/releases/:release_id/activate` | 激活 |
+| `GET /internal/v1/ota/activations/:activation_id` | 查询激活结果 |
+| `GET /internal/v1/ota/releases/:release_id/reports` | 查询设备报告 |
+| `GET /internal/v1/ota/active` | 查询 active |
+| `GET /device/v1/ota/manifest` | 设备获取 manifest |
+| `GET /device/v1/ota/files/:release_id/:filename` | 设备下载镜像 |
+| `POST /device/v1/ota/reports` | 设备上报 OTA 状态 |
+
+`/internal/v1/ota/*` 使用 service token；设备接口使用独立设备 token。浏览器不得直接连接内部接口，应通过 `apps/monitor-web` 的服务端代理。
+
+## 测试
+
+```sh
+npm run typecheck -w @revc/monitor-server
+npm run test -w @revc/monitor-server
+npm run test:dist -w @revc/monitor-server
+```
+
+发布、激活和设备应用是三个独立阶段。只有设备上报 `applied` 才能把升级记录为完成。

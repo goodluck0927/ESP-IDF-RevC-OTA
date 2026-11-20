@@ -1,5 +1,5 @@
 {
-  "comment": "Frozen wire vectors for tools/modbus-simulator. All frames are 9600 8N1 (10 bits per char), CRC16 init 0xFFFF poly 0xA001, CRC low byte first. 'designRequests' are copied verbatim from 系统设计文档.md §5.3 and are the independent expected wire vectors for request CRC verification. 'responses' are pre-computed expected frames pinned here so simulator output is checked against fixed bytes, not against round trips through the same CRC implementation. All values are synthetic simulator fixtures, never hardware confirmations.",
+  "comment": "Frozen wire vectors for tools/modbus-simulator. All frames are 9600 8N1 (10 bits per char), CRC16 init 0xFFFF poly 0xA001, CRC low byte first. 'designRequests' are copied verbatim from docs/项目设计文档.md §5.3 and are the independent expected wire vectors for request CRC verification. 'responses' are pre-computed expected frames pinned here so simulator output is checked against fixed bytes, not against round trips through the same CRC implementation. All values are synthetic simulator fixtures, never hardware confirmations.",
   "baudrate": 9600,
   "designRequests": {
     "light1Read": "01 03 00 0A 00 01 A4 08",
@@ -45,7 +45,7 @@
     "exceptionSlaveFailureSoil": "04 83 04 50 F2"
   },
   "rawRegisterMeaning": {
-    "comment": "Synthetic values chosen for determinism. Decode rules come from 系统设计文档.md §5.2; this simulator returns raw frames only and never applies range multipliers or correction factors.",
+    "comment": "Synthetic values chosen for determinism. Decode rules come from docs/项目设计文档.md §5.2; this simulator returns raw frames only and never applies range multipliers or correction factors.",
     "light1": {
       "measurementRaw": 300,
       "range": "0x0031",

@@ -121,3 +121,26 @@ test('error envelope includes request_id and details for validation failures', a
     await ctx.close();
   }
 });
+
+test('release reports are read-only service data and validate release ids', async () => {
+  const ctx = await buildTestServer();
+  try {
+    const missingAuth = await ctx.app.inject({ method: 'GET', url: '/internal/v1/ota/releases/rel-test/reports' });
+    assert.equal(missingAuth.statusCode, 401);
+    const invalid = await ctx.app.inject({
+      method: 'GET',
+      url: '/internal/v1/ota/releases/bad..id/reports',
+      headers: serviceHeaders(ctx.serviceToken),
+    });
+    assert.equal(invalid.statusCode, 400);
+    const empty = await ctx.app.inject({
+      method: 'GET',
+      url: '/internal/v1/ota/releases/rel-test/reports',
+      headers: serviceHeaders(ctx.serviceToken),
+    });
+    assert.equal(empty.statusCode, 200);
+    assert.deepEqual((empty.json() as { data: unknown }).data, { release_id: 'rel-test', reports: [] });
+  } finally {
+    await ctx.close();
+  }
+});

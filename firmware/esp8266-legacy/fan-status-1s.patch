@@ -1,0 +1,11 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -84,7 +84,7 @@
+ bool networkConfigured = false;
+ const unsigned long MQTT_RETRY_INTERVAL = 5000;
+ unsigned long lastRelayStatus = 0;
+-const unsigned long RELAY_STATUS_INTERVAL = 5000;
++const unsigned long RELAY_STATUS_INTERVAL = 1000;
+ unsigned long lastCustomPublishAttempt = 0;
+ unsigned long customPublishInterval = 0;
+ bool customPublishEnabled = false;

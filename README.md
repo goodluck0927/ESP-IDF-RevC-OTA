@@ -1,41 +1,59 @@
 # ESP-IDF-RevC-OTA
 
-RevC ESP32-C3 网关、应用 OTA 后端与发布工具。M0 已通过 O01–O08 实机验收。**M1 `0.1.32` 已通过实机 OTA，后端收到 `applied`。** 同一启动期间的 300 秒 MQTT 观测覆盖五个端点，USB 诊断将这段时间的丢样增量定位到投递缓存淘汰。A05/A22 为部分验证，A01–A03 仍需现场证据。
+[English](README.en.md)
 
-## 文档
+RevC ESP32-C3 智慧农业监控与控制系统，包含 C3 固件、MQTT/RS485 遥测、监控网页、OTA 后端、发布 CLI 和虚拟机部署工具。当前网页前端与后端分别部署在两台 Ubuntu 虚拟机中，OTA 网页支持预检、发布、激活、状态查询、灰度和回滚。
 
-| 文档 | 内容 |
+## 核心文档
+
+| 文档 | 用途 |
 | --- | --- |
-| [项目总结与验收](docs/project-status.md) | 已交付功能、M0 实机记录、M1 验收矩阵、发布候选和剩余工作 |
-| [固件构建与测试](docs/firmware.md) | ESP-IDF 6.1、M0/M1 构建、分区布局和主机复跑入口 |
-| [双 VM 部署与恢复](docs/deployment.md) | VM-A Broker、VM-B 后端、MQTT 启用及迁移回退 |
-| [OTA CLI](docs/ota-cli.md) | 打包、发布、激活和查询 |
-| [无硬件居家续作手册](docs/home-lab.md) | 当前 2 VM 事实、可复现三 VM 软件实验、合成网关、主机测试、发布准备与实机交接 |
-| [系统设计文档](系统设计文档.md) | 设计规格、协议、安全约束与里程碑 |
+| [项目总体总结](docs/项目总体总结.md) | 项目能力、架构、里程碑、验收状态、风险与后续方向 |
+| [项目使用说明书](docs/项目使用说明书.md) | 登录、设备监控、继电器、历史数据、规则链和 OTA 网页操作 |
+| [部署说明书](docs/部署说明书.md) | 两台 Ubuntu VM 的前端、后端、OTA 服务、备份、升级和回滚 |
+| [项目设计文档](docs/项目设计文档.md) | 系统架构、模块边界、数据流、协议、OTA 和安全设计 |
+| [OTA 升级操作手册](docs/OTA升级操作手册.md) | 如何通过网页和命令行完成 C3 设备的 OTA 升级、排查与回滚 |
+| [版本升级记录](docs/版本升级记录.md) | 每次版本升级的登记、历史记录与当前活跃版本 |
 
-## 仓库结构
+## 模块文档
 
-| 路径 | 组件 |
+| 模块 | 文档 |
 | --- | --- |
-| `firmware/c3` | ESP-IDF 固件，包含 OTA、RS485 采集及 MQTT 遥测 |
-| `apps/monitor-server` | HTTPS OTA 后端及可选 MQTT 5 入库运行时，使用 Fastify 和 SQLite |
-| `packages/contracts` | OTA、网关状态和遥测的共享契约 |
-| `tools/ota-cli` | `revc-ota` 发布 CLI |
-| `tools/modbus-simulator` | 五端点 Modbus RTU 模拟和互验向量 |
-| `deploy/vm/frontend` | 可选状态页和 HTTPS 健康代理；当前实验室未部署在 VM-A |
+| 监控网页 | [中文](apps/monitor-web/README.md) · [English](apps/monitor-web/README.en.md) |
+| 监控与 OTA 后端 | [中文](apps/monitor-server/README.md) · [English](apps/monitor-server/README.en.md) |
+| 共享契约 | [中文](packages/contracts/README.md) · [English](packages/contracts/README.en.md) |
+| OTA 发布 CLI | [中文](tools/ota-cli/README.md) · [English](tools/ota-cli/README.en.md) |
+| Modbus 模拟器 | [中文](tools/modbus-simulator/README.md) · [English](tools/modbus-simulator/README.en.md) |
+| C3 固件 | [中文](firmware/c3/README.md) · [English](firmware/c3/README.en.md) |
+| ESP8266 继电器固件 | [中文](firmware/esp8266-relay/README.md) · [English](firmware/esp8266-relay/README.en.md) |
+| ESP8266 旧版固件 | [中文](firmware/esp8266-legacy/README.md) · [English](firmware/esp8266-legacy/README.en.md) |
+| VM 前端部署组件 | [中文](deploy/vm/frontend/README.md) · [English](deploy/vm/frontend/README.en.md) |
 
-## 安装与检查
+## 功能概览
 
-使用 Node.js `>=22.20.0`。SQLite 原生扩展需要与当前 Node 版本匹配。切换 Node 主版本后重新安装依赖。先构建再运行针对 `dist` 的冒烟测试。
+- C3 端采集 RS485 传感器并通过 MQTT 5 上报状态与遥测。
+- 监控网页展示设备状态、历史曲线、继电器控制、操作记录和规则链。
+- OTA 网页在浏览器内预检 `app.bin` 与 manifest，并通过服务端代理发布和激活。
+- OTA 后端保存候选镜像、维护 active 指针、接收设备报告并提供查询接口。
+- `revc-ota` 提供打包、发布、激活和状态查询命令。
+- 前端 VM 使用 nginx 托管网页并反向代理 `/api/`；后端 VM 运行 `revc-console` 与 OTA 服务。
+
+## 开发入口
+
+使用 Node.js `>=22.20.0`。SQLite 原生扩展必须与当前 Node.js 主版本匹配。
 
 ```sh
 npm ci
 npm run typecheck
 npm run build
 npm test
-npm run test:dist -w @revc/monitor-server
 ```
 
-本机开发可用 `npm run dev:ota` 启动回环服务，通过 `npm run ota:help` 查看 CLI。正式运行参数和凭据路径见部署文档。
+本地启动和两台虚拟机部署的完整步骤分别见[项目使用说明书](docs/项目使用说明书.md)和[部署说明书](docs/部署说明书.md)。
 
-上传只保存候选镜像。激活只移动对应兼容目标的 active 指针，实机升级完成以设备的 `applied` 报告为准。App OTA 必须匹配设备的分区布局。
+## 安全边界
+
+- 不把密码、token、私钥、真实地址、设备标识、完整固件或原始日志写入仓库和文档。
+- 浏览器不读取或保存 service token；写操作要求登录、同源 Origin 和 CSRF。
+- 发布只保存候选版本，激活只移动 active 指针；设备实际上报 `applied` 后才算升级完成。
+- App OTA 必须匹配芯片、板型和分区布局，不使用 merged 整片镜像。
