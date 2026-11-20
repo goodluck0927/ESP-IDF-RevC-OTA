@@ -1,6 +1,6 @@
 /**
  * @revc/contracts — shared TypeScript types and runtime validators for the
- * RevC OTA pipeline (design doc 系统设计文档.md §16.2–16.4, §17, §6.1, §20.2).
+ * RevC OTA pipeline (design doc docs/项目设计文档.md §16.2–16.4, §17, §6.1, §20.2).
  *
  * Pure data contracts for application OTA and gateway telemetry. No firmware runtime,
  * no server framework, no I/O, no runtime dependencies. Every parse function

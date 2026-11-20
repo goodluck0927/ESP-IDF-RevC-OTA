@@ -35,3 +35,9 @@ firmware/*/sdkconfig.old
 # OS junk
 Thumbs.db
 .DS_Store
+
+# Python maintenance tools
+__pycache__/
+
+# Per-board build configuration
+firmware/esp8266-relay/src/config.h

@@ -4,7 +4,7 @@
  * Every case here was a VERIFIED divergence at the initial T4 audit
  * (2026-11-16): the then-live server mirror (contracts-impl.ts, now deleted)
  * disagreed with the frozen shared contracts (@revc/contracts, which mirror
- * 系统设计文档.md §16.2–16.4) on the shared verdict.
+ * docs/项目设计文档.md §16.2–16.4) on the shared verdict.
  *
  * After T1-R3 the server validates through the REAL production entry
  * (apps/monitor-server/src/contracts-api.ts). This suite asserts the

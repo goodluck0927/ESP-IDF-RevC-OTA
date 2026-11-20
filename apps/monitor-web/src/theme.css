@@ -1,0 +1,256 @@
+:root {
+  --app-background: #f4f5f4;
+  --app-text: #202624;
+  --app-muted: #52605b;
+  --app-meta: #626b66;
+  --app-border: #dce1de;
+  --app-accent: #29674f;
+  --app-accent-hover: #20573f;
+  --app-accent-soft: #edf3ef;
+  --app-accent-contrast: #ffffff;
+  /* 卡片面/次级面/悬停与遮罩 */
+  --app-surface: #ffffff;
+  --app-surface-2: #fafbfa;
+  --app-hover: #e3e7e4;
+  --app-overlay: rgb(24 32 28 / 40%);
+  /* 中性色阶 */
+  --neutral-50: #fafbfa;
+  --neutral-100: #f4f6f4;
+  --neutral-200: #e3e7e4;
+  --neutral-300: #a8b4ac;
+  --neutral-500: #626b66;
+  --neutral-600: #52605b;
+  --neutral-700: #3d4441;
+  --neutral-900: #202624;
+  /* 语义色 */
+  --danger: #b24f46;
+  --danger-soft: #fbece7;
+  --danger-border: #edd0c8;
+  --warning: #805e27;
+  --warning-soft: #faf1df;
+  --warning-border: #e9dcc0;
+  --success: #326344;
+  --success-soft: #edf4ee;
+  /* 焦点环 */
+  --focus-ring: 0 0 0 3px rgb(41 103 79 / 15%);
+  /* 圆角/阴影 */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --shadow-sm: 0 1px 2px rgb(20 28 24 / 6%);
+  --shadow-md: 0 4px 16px rgb(20 28 24 / 8%);
+  --shadow-lg: 0 12px 32px rgb(20 28 24 / 12%);
+  font-family: Inter, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  color: var(--app-text);
+  background-color: var(--app-background);
+}
+
+/* 深色模式：由 stores/theme.ts 写入 html[data-theme="dark"] 后生效。 */
+[data-theme="dark"] {
+  --app-background: #16191b;
+  --app-text: #e6eae7;
+  --app-muted: #a3aeaa;
+  --app-meta: #8d9793;
+  --app-border: #2e3537;
+  --app-accent: #4c9a7c;
+  --app-accent-hover: #5fae8e;
+  --app-accent-soft: #1d2a25;
+  --app-accent-contrast: #ffffff;
+  --app-surface: #1f2426;
+  --app-surface-2: #181c1e;
+  --app-hover: #2a3133;
+  --app-overlay: rgb(6 9 8 / 60%);
+  --neutral-50: #181c1e;
+  --neutral-100: #1d2224;
+  --neutral-200: #2e3537;
+  --neutral-300: #4a5350;
+  --neutral-500: #8d9793;
+  --neutral-600: #a3aeaa;
+  --neutral-700: #c3ccc7;
+  --neutral-900: #e6eae7;
+  /* 语义色深色变体：正文级文字与深底对比 ≥ 4.5:1 */
+  --danger: #e8908a;
+  --danger-soft: #33201f;
+  --danger-border: #553230;
+  --warning: #d9b36c;
+  --warning-soft: #2d2517;
+  --warning-border: #4a3c22;
+  --success: #8cc9a8;
+  --success-soft: #1a2b21;
+  --focus-ring: 0 0 0 3px rgb(122 187 159 / 25%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-md: 0 4px 16px rgb(0 0 0 / 45%);
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / 55%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button, input, select, textarea { font-family: inherit; }
+:focus-visible { outline: 3px solid #79966b; outline-offset: 3px; }
+[data-theme="dark"] :focus-visible { outline-color: #6fae92; }
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: var(--app-background);
+  color: var(--app-text);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body { transition: none; }
+}
+
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.card {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: var(--shadow-sm);
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.badge {
+  display: inline-block;
+  min-width: 56px;
+  text-align: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.badge.on {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.badge.off {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.button {
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 16px;
+  color: var(--app-accent-contrast);
+  background: var(--app-accent);
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.button.secondary {
+  color: var(--app-text);
+  background: var(--app-accent-soft);
+}
+
+.muted {
+  color: var(--app-muted);
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .page {
+    padding: 16px;
+  }
+}
+
+.m-button:not(.danger):not(:disabled),
+.wb-button:not(.danger):not(:disabled),
+.button:not(.danger):not(:disabled),
+.m-button.small:not(.danger):not(:disabled) {
+  transform-origin: center;
+}
+
+.m-button:not(.danger):not(:disabled):active,
+.wb-button:not(.danger):not(:disabled):active,
+.button:not(.danger):not(:disabled):active,
+.m-button.small:not(.danger):not(:disabled):active {
+  transform: scale(.96);
+}
+
+.m-button.press-release:not(.danger):not(:disabled),
+.wb-button.press-release:not(.danger):not(:disabled),
+.button.press-release:not(.danger):not(:disabled),
+.m-button.small.press-release:not(.danger):not(:disabled) {
+  animation: press-spring 260ms cubic-bezier(.2, .8, .2, 1);
+}
+
+@keyframes press-spring {
+  0% { transform: scale(.96); }
+  55% { transform: scale(1.02); }
+  100% { transform: scale(1); }
+}
+
+.m-switch:not(:disabled)::after {
+  transition: transform 160ms cubic-bezier(.2, .8, .2, 1), width 160ms cubic-bezier(.2, .8, .2, 1);
+}
+
+.m-switch:not(:disabled)[aria-checked="false"]::after {
+  animation: switch-off-spring 220ms cubic-bezier(.2, .8, .2, 1);
+}
+
+.m-switch:not(:disabled)[aria-checked="true"]::after {
+  animation: switch-on-spring 220ms cubic-bezier(.2, .8, .2, 1);
+}
+
+@keyframes switch-on-spring {
+  0% { width: 13px; transform: translateX(0); }
+  55% { width: 17px; transform: translateX(10px); }
+  100% { width: 13px; transform: translateX(14px); }
+}
+
+@keyframes switch-off-spring {
+  0% { width: 13px; transform: translateX(14px); }
+  55% { width: 17px; transform: translateX(0); }
+  100% { width: 13px; transform: translateX(0); }
+}
+
+.m-switch:disabled::after {
+  animation: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-button:not(.danger):not(:disabled),
+  .wb-button:not(.danger):not(:disabled),
+  .button:not(.danger):not(:disabled),
+  .m-button.small:not(.danger):not(:disabled) {
+    animation: none;
+    transform: none;
+  }
+
+  .m-switch::after,
+  .m-switch:not(:disabled)::after,
+  .m-switch:not(:disabled)[aria-checked="false"]::after,
+  .m-switch:not(:disabled)[aria-checked="true"]::after {
+    animation: none;
+    transition: none;
+  }
+}
