@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import ipaddress
 import json
+import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
@@ -14,8 +15,12 @@ from uuid import uuid4
 import paho.mqtt.client as mqtt
 
 
-PROFILE_DIR = Path(__file__).resolve().parents[1] / '.dev' / 'actuators'
+PROFILE_DIR = Path(os.environ.get(
+    'ACTUATOR_PROFILE_DIR',
+    Path(__file__).resolve().parents[1] / '.dev' / 'actuators',
+))
 LAN = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8')))
+ROLE_RE = re.compile(r'[a-z][a-z0-9_]{0,31}')
 
 
 SINGLE = 'revc-single-topic-v1'
@@ -32,17 +37,30 @@ def require_dedicated_route(profile):
 
 def normalize_profile(role, raw):
     profile = dict(raw)
-    if role not in ('fan', 'lamp1', 'lamp2') or profile['role'] != role:
+    if not isinstance(role, str) or not ROLE_RE.fullmatch(role) or profile['role'] != role:
         raise ValueError('role mismatch')
-    if not any(ipaddress.ip_address(profile['host']) in subnet for subnet in LAN):
+    host = profile.get('host')
+    if not isinstance(host, str) or not host:
+        raise ValueError('缺少 MQTT 地址')
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError as error:
+        raise ValueError('MQTT 地址不是合法 IP') from error
+    if not any(address in subnet for subnet in LAN):
         raise ValueError('expected a local IPv4 broker')
-    if profile['protocol'] == SINGLE:
-        channel = profile['channel']
+    protocol = profile.get('protocol')
+    if protocol == SINGLE:
+        channel = profile.get('channel')
+        if not isinstance(channel, str) or not channel:
+            raise ValueError('缺少专属通道')
         if any(profile.get(key, channel) != channel for key in ('status_topic', 'control_topic')):
             raise ValueError('one board must use one exact topic')
         profile.update(status_topic=channel, control_topic=channel)
         topics = [channel]
-    elif profile['protocol'] == 'zhny-legacy':
+    elif protocol == 'zhny-legacy':
+        missing = [k for k in ('status_topic', 'auto_topic', 'control_topic') if not profile.get(k)]
+        if missing:
+            raise ValueError('缺少订阅主题：' + '、'.join(missing))
         topics = [profile[k] for k in ('status_topic', 'auto_topic', 'control_topic')]
         if len(set(topics)) != 3:
             raise ValueError('expected distinct legacy topics')
@@ -52,13 +70,13 @@ def normalize_profile(role, raw):
         raise ValueError('expected exact topics')
     if type(profile.get('shared_control_route', False)) is not bool:
         raise ValueError('invalid control route flag')
-    if not profile['device_id'] or not profile['username'] or type(profile['active_low']) is not bool:
+    if not profile.get('device_id') or not profile.get('username') or type(profile.get('active_low')) is not bool:
         raise ValueError('incomplete board profile')
     return profile
 
 
 def load_profile(role):
-    if role not in ('fan', 'lamp1', 'lamp2'):
+    if not isinstance(role, str) or not ROLE_RE.fullmatch(role):
         raise ValueError('unknown role')
     raw = json.loads((PROFILE_DIR / (role + '.json')).read_text(encoding='utf-8-sig'))
     profile = normalize_profile(role, raw)
@@ -205,7 +223,7 @@ def watch(profile, password):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('fan', 'lamp1', 'lamp2'))
+    parser.add_argument('role')
     parser.add_argument('action', choices=('status', 'watch', 'off', 'on'))
     args = parser.parse_args()
     try:

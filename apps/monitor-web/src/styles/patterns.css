@@ -1,0 +1,40 @@
+:where(.module-tabs, .ops-tabs, .field-tabs) {
+  display: flex;
+  gap: 6px;
+  padding: 0 18px 12px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+:where(.module-tabs, .ops-tabs, .field-tabs) button {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-surface);
+  color: var(--app-muted);
+  font-size: var(--font-xs);
+  white-space: nowrap;
+  scroll-snap-align: start;
+}
+:where(.module-tabs, .ops-tabs, .field-tabs) button.is-active {
+  color: var(--app-accent);
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+.module-form, .ops-form, .field-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 0 18px 14px; }
+:where(.module-field, .ops-field, .field-input) { display: grid; gap: 5px; min-width: 180px; flex: 1 1 180px; font-size: var(--font-xs); color: var(--app-muted); }
+:where(.module-field--short, .ops-field--short, .field-input--short) { min-width: 130px; flex: 0 1 150px; }
+:where(.module-field--wide, .field-input--wide) { min-width: 260px; flex: 1 1 260px; }
+:where(.module-field, .ops-field, .field-input) :is(input, select) { min-height: 44px; padding: 8px 10px; border: 1px solid var(--app-border); border-radius: 8px; background: var(--app-surface); color: var(--app-text); font-size: 13px; }
+.module-table-wrap, .ops-table-wrap, .field-table-wrap { overflow-x: auto; padding: 0 18px 18px; }
+.module-table, .ops-table, .field-table { width: 100%; border-collapse: collapse; font-size: var(--font-xs); }
+:where(.module-table, .ops-table, .field-table) :is(th, td) { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--app-border); white-space: nowrap; }
+:where(.module-table, .ops-table, .field-table) th { color: var(--app-muted); font-weight: 500; }
+:where(.module-table, .ops-table, .field-table) td strong { display: block; font-weight: 600; }
+:where(.module-table, .ops-table, .field-table) td small { display: block; color: var(--app-muted); margin-top: 2px; }
+:where(.module-table, .ops-table, .field-table) tbody tr:nth-child(even) { background: var(--app-surface-2); }
+:where(.module-table, .ops-table, .field-table) tbody tr:hover { background: var(--app-accent-soft); }
+.module-empty, .ops-empty, .field-empty { text-align: center; color: var(--app-muted); padding: 24px 12px !important; white-space: normal !important; line-height: 1.8; }
+.module-link, .ops-link, .field-link { min-height: 44px; padding: 0 10px; border: 0; background: transparent; color: var(--app-accent); font-size: var(--font-xs); }
+.module-card, .ops-card, .ops-metric { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface); }
+@media (prefers-reduced-motion: reduce) { :where(.module-tabs, .ops-tabs, .field-tabs) { scroll-behavior: auto; } }

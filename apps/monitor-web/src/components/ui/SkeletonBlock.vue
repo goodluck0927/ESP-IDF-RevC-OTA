@@ -16,7 +16,7 @@ const blockStyle = computed(() => ({ width: props.width, height: props.height, b
 </script>
 
 <style scoped>
-.skeleton-block { display: block; max-width: 100%; background: #e8ede3; animation: skeleton-block-pulse 1.5s ease-in-out infinite; }
+.skeleton-block { display: block; max-width: 100%; background: var(--color-bg-surface-3); animation: skeleton-block-pulse 1.5s ease-in-out infinite; }
 @keyframes skeleton-block-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .skeleton-block { animation: none; } }
 </style>

@@ -1,0 +1,122 @@
+/* 组件内共享视觉规则；变量由现有主题 tokens 提供，不在此处覆盖主题定义。 */
+.trend .legend {
+  background: var(--chart-line-primary);
+}
+.trend .panelnote {
+  border-color: var(--app-border);
+  color: var(--app-muted);
+}
+.trend .legend--compare {
+  background: var(--chart-line-secondary);
+}
+.trend .legend--overlay {
+  background: var(--status-delayed);
+}
+
+.maplist button:focus-visible,
+.vision-link:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.rm-node:focus-visible .rm-halo {
+  stroke: var(--color-focus);
+}
+
+.vision-watch-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vision-evidence-label {
+  padding: 3px 7px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  color: var(--app-text);
+  background: var(--app-surface-2);
+  font-size: var(--font-xs);
+}
+.vision-watch .vision-field {
+  max-width: 640px;
+  margin-bottom: 12px;
+}
+.visionwatch-panel {
+  padding: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-lg);
+  background: var(--app-surface-2);
+}
+.vision-watch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-bottom: 10px;
+  color: var(--app-text);
+  font-size: var(--font-xs);
+}
+.vision-watch-meta strong {
+  color: var(--app-text);
+}
+.detection-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 160px;
+  overflow: hidden;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-md);
+  background: var(--video-overlay);
+}
+.detection-box {
+  min-width: 2px;
+  min-height: 2px;
+  border-style: solid;
+  border-color: var(--detection-box);
+  box-sizing: border-box;
+}
+.detection-box.is-led-off {
+  border-color: var(--detection-off);
+  border-style: dashed;
+}
+.detection-box.is-fire {
+  border-color: var(--detection-fire);
+  border-style: double;
+}
+.detection-box.is-false-positive {
+  border-color: var(--detection-review);
+  border-style: dashed;
+}
+.detection-box.is-review {
+  border-color: var(--detection-review);
+  border-style: dotted;
+}
+.detection-label {
+  position: absolute;
+  left: -1px;
+  bottom: 100%;
+  max-width: min(100%, 32rem);
+  padding: 5px 8px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  font-size: var(--font-xs);
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.detection-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  padding: 20px;
+  color: var(--detection-label-fg);
+  text-align: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .visionwatch-panel,
+  .detection-box,
+  .detection-label {
+    transition: none;
+    animation: none;
+  }
+}

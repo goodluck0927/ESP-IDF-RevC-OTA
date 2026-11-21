@@ -1,12 +1,12 @@
 {
   "name": "@revc/monitor-web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && node scripts/optimize-css.mjs && node scripts/prune-unused-css.mjs && node scripts/optimize-css.mjs && node scripts/performance-budget.mjs",
     "start": "python server.py",
-    "test": "node --test src/ota/*.test.js"
+    "test": "node --test \"src/**/*.test.js\""
   },
   "dependencies": {
     "vue": "3.5.39"

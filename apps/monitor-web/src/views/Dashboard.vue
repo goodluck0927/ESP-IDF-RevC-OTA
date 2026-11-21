@@ -1,16 +1,27 @@
 ﻿<script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 import MetricCard from '../components/monitor/MetricCard.vue'
-import EnvironmentTrend from '../components/EnvironmentTrend.vue'
-import RuleChain from './RuleChain.vue'
-import OtaUpgrade from './OtaUpgrade.vue'
-import { api, signOut } from '../stores/session'
-import { STALE_MS, age, cadence, deviceStatus, dur, endpoint, fields, names, number, sessionNote, stamp } from '../format'
+import DevvizNodeTable from '../components/monitor/devviz-node-table.vue'
+import ReconnectHint from '../components/ui/ReconnectHint.vue'
+import { api, session, signOut } from '../stores/session'
+import { can } from '../permissions'
+import { STATUS, createStatusMachine, guardDuplicate, withTimeout } from '../state'
+import { STALE_MS, age, cadence, deviceStatus, dur, endpoint, fields, number, roleName, sessionNote, stamp } from '../format'
+import { createRetryController } from '../data-quality.js'
+import { summarizeSensor } from '../quality-marks.js'
+
+const RuleChain = defineAsyncComponent(() => import('./RuleChain.vue'))
+const OtaUpgrade = defineAsyncComponent(() => import('./OtaUpgrade.vue'))
+const HistoryTrend = defineAsyncComponent(() => import('../components/EnvironmentTrend.vue'))
+const RegionMap = defineAsyncComponent(() => import('../components/monitor/RegionMap.vue'))
+const DeviceDetailPanel = defineAsyncComponent(() => import('../components/monitor/DeviceDetailPanel.vue'))
+const NotificationCenter = defineAsyncComponent(() => import('../components/monitor/NotificationCenter.vue'))
+const DeviceView = defineAsyncComponent(() => import('./DeviceView.vue'))
 
 const pages = [
   { id: 'overview', name: '设备总览', icon: 'grid', description: '查看现场读数、采集趋势与执行器状态' },
-  { id: 'devices', name: '设备管理', icon: 'chip', description: '查看采集端点与三路继电器的最新回报' },
+  { id: 'devices', name: '设备管理', icon: 'chip', description: '查看采集端点与继电器，并维护设备登记' },
   { id: 'history', name: '历史曲线', icon: 'trend', description: '回放本次服务运行期间最近十分钟的现场读数' },
   { id: 'alerts', name: '运行提醒', icon: 'bell', description: '查看上报超时、连接和采集质量提醒' },
   { id: 'rules', name: '规则链', icon: 'terminal', description: '配置传感器条件触发的继电器动作规则' },
@@ -21,20 +32,52 @@ const pages = [
 const current = ref('overview')
 const search = ref('')
 const searchBox = ref(null)
+const resultsPanel = ref(null)
+const railNav = ref(null)
 const guide = ref(null)
-const selected = ref('lamp1')
-const pending = ref(false)
+const selected = ref('')
+const viewMode = ref('table')
+const users = ref([])
+// 归属列仅管理员可见，子用户不暴露其他账户信息。
+const ownerNames = computed(() => can(session, 'user:read')
+  ? Object.fromEntries(users.value.map(user => [user.id, user.displayName || user.username]))
+  : null)
+const mapData = ref({ devices: [], regions: [] })
+const mapSelectedId = ref('')
+const notifyOpen = ref(false)
+const unreadCount = ref(0)
+// 继电器控制使用统一状态机：请求中 → 等待设备回报 → 成功 / 失败 / 超时。
+const relayState = createStatusMachine(STATUS.IDLE)
+const pending = computed(() => relayState.status === STATUS.PENDING || relayState.status === STATUS.WAITING)
 const feedback = ref('')
-const failure = ref(false)
+const failure = computed(() => relayState.status === STATUS.FAILED || relayState.status === STATUS.TIMEOUT)
+// 客户端看门狗略高于服务端 15 秒设备回执等待，避免用浏览器侧超时提前误判设备结果。
+const COMMAND_TIMEOUT_MS = 30_000
+// 切换目标设备时递增令牌并取消在途请求，防止把上一台设备的结果显示给当前设备。
+let relayToken = 0
+let relayCancel = null
+const alertFilter = ref('all')
+const toast = reactive({ show: false, message: '', tone: 'info', timer: null })
 const data = ref({ now: Date.now(), devices: [], sensors: [], events: [], sensorLink: false, sensorsConfigured: false })
 const connected = ref(false)
+// 断线重连状态：记录已重试次数与下一次尝试时间，界面上明示而不是静默轮询。
+const reconnect = ref({ attempt: 0, nextAttemptAt: 0, nextDelayMs: 0 })
+const retry = createRetryController({ baseMs: 1000, maxMs: 30_000 })
 const error = ref('')
 const loaded = ref(false)
+const authError = ref('')
+const conflict = ref('')
+const dataState = ref('loading')
+const confirmPending = ref(false)
 let timer
 let active = true
+let refreshQueued = false
+let lastRefreshAt = 0
 
 const page = computed(() => pages.find(p => p.id === current.value) || pages[0])
 const target = computed(() => data.value.devices.find(d => d.role === selected.value))
+const configuredDevices = computed(() => data.value.devices.filter(device => device.configured))
+const deviceName = computed(() => new Map(configuredDevices.value.map(device => [device.role, roleName(device)])))
 // 已加载过数据但本机服务当前断开：界面停留在上次快照，只标「待确认 / 上次快照」，不伪装设备离线。
 const stale = computed(() => loaded.value && !connected.value)
 
@@ -43,26 +86,44 @@ const stale = computed(() => loaded.value && !connected.value)
 const alerts = computed(() => {
   const { devices, sensors, sensorsConfigured, sensorLink, now } = data.value
   const rows = devices.filter(d => !d.fresh).map(d => ({
-    name: names[d.role],
+    name: deviceName.value.get(d.role) || d.role,
+    role: d.role,
     text: deviceStatus(d) + (d.seen ? ' · ' + age(d.seen, now) : ''),
     seen: d.seen,
-    page: 'devices'
+    page: 'devices',
+    category: 'connection',
+    severity: 2,
   }))
-  if (!sensorLink) rows.push({ name: '采集网关', text: sensorsConfigured ? '等待遥测连接' : '尚未配置采集订阅', page: 'history' })
+  if (!sensorLink) rows.push({ name: '采集网关', text: sensorsConfigured ? '等待遥测连接' : '尚未配置采集订阅', page: 'history', category: 'connection', severity: 2, seen: now })
   else for (const s of sensors) {
-    if (s.seen && now - s.seen > STALE_MS) rows.push({ name: endpoint(s), text: '更新延迟 · ' + dur(now - s.seen), seen: s.seen, page: 'devices' })
-    else if (Object.values(s.readings).includes(null)) rows.push({ name: endpoint(s), text: '采集值无效', seen: s.seen, page: 'devices' })
+    if (s.seen && now - s.seen > STALE_MS) rows.push({ name: endpoint(s), role: s.id, text: '更新延迟 · ' + dur(now - s.seen), seen: s.seen, page: 'devices', category: 'collection', severity: 1 })
+    else if (Object.values(s.readings).includes(null)) rows.push({ name: endpoint(s), role: s.id, text: '采集值无效', seen: s.seen, page: 'devices', category: 'collection', severity: 3 })
   }
-  return rows
+  for (const event of data.value.events.filter(item => !item.ok).slice(0, 8)) {
+    rows.push({
+      name: deviceName.value.get(event.role) || event.role,
+      role: event.role,
+      text: `${event.action === 'on' ? '开启' : '关闭'}操作未确认`,
+      seen: event.at,
+      page: 'events',
+      category: 'control',
+      severity: 3,
+    })
+  }
+  return rows.sort((a, b) => b.severity - a.severity || (b.seen || 0) - (a.seen || 0))
 })
+const filteredAlerts = computed(() => alertFilter.value === 'all'
+  ? alerts.value
+  : alerts.value.filter(item => item.category === alertFilter.value))
 const online = computed(() => data.value.devices.filter(d => d.fresh).length + data.value.sensors.filter(s => s.fresh).length)
 const nodes = computed(() => {
   const boards = data.value.devices.map(d => ({
     id: d.role,
-    name: names[d.role],
+    name: deviceName.value.get(d.role) || d.role,
     kind: '继电器',
     status: stale.value && d.fresh ? '待确认' : deviceStatus(d),
     fresh: d.fresh,
+    owner: d.ownerUserId,
     seen: d.seen,
     detail: d.state ? (d.state === 'on' ? '手动 · 开启' : '手动 · 关闭') : '等待设备状态',
     count: d.count,
@@ -74,14 +135,26 @@ const nodes = computed(() => {
     kind: '传感器',
     status: stale.value && s.fresh ? '待确认' : !data.value.sensorLink ? (s.seen ? '待遥测' : '等待上报') : s.fresh ? '在线' : '更新延迟',
     fresh: s.fresh,
+    owner: s.ownerUserId,
     seen: s.seen,
     detail: Object.entries(s.readings).map(([k, v]) => `${number(v)} ${fields[k][1]}`).join(' / '),
     count: s.count,
-    pace: cadence(s.timing)
+    pace: cadence(s.timing),
+    // 数据质量标记：只陈述观测事实，正常时保持安静，异常时才升级为可读提示。
+    quality: summarizeSensor(s, { now: data.value.now })
   }))
   return [...boards, ...sensors]
 })
 const visibleNodes = computed(() => nodes.value.filter(n => current.value !== 'devices' || `${n.name} ${n.kind} ${n.id}`.toLowerCase().includes(search.value.trim().toLowerCase())))
+const controlState = computed(() => {
+  const status = relayState.status
+  if (status === STATUS.PENDING) return 'submitting'
+  if (status === STATUS.WAITING) return 'waiting'
+  if (status === STATUS.SUCCESS) return 'confirmed'
+  if (status === STATUS.TIMEOUT) return 'timeout'
+  if (status === STATUS.FAILED || status === STATUS.CANCELLED) return 'failed'
+  return target.value?.state === 'on' ? 'on' : target.value?.state === 'off' ? 'off' : 'unknown'
+})
 const reports = computed(() => data.value.devices.reduce((total, d) => total + (d.count || 0), 0) + data.value.sensors.reduce((total, s) => total + (s.count || 0), 0))
 const dateLabel = computed(() => new Date(data.value.now).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }))
 const connText = computed(() => connected.value ? '本机服务已连接' : loaded.value ? '正在重连本机服务' : '正在连接本机服务')
@@ -113,6 +186,23 @@ function navigate(id) {
   current.value = id
   if (id !== 'devices') search.value = ''
   window.scrollTo({ top: 0, behavior: 'instant' })
+  nextTick(() => {
+    railNav.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' })
+  })
+}
+async function openDeviceResults() {
+  await navigate('devices')
+  await nextTick()
+  resultsPanel.value?.focus()
+}
+function clearSearch() {
+  search.value = ''
+  searchBox.value?.focus()
+}
+function showToast(message, tone = 'info') {
+  window.clearTimeout(toast.timer)
+  Object.assign(toast, { show: true, message, tone })
+  toast.timer = window.setTimeout(() => { toast.show = false }, tone === 'error' ? 7000 : 3500)
 }
 function onKey(e) {
   if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
@@ -121,36 +211,237 @@ function onKey(e) {
   searchBox.value?.focus()
 }
 async function refresh() {
+  if (document.hidden) {
+    refreshQueued = true
+    return
+  }
+  const now = performance.now()
+  if (now - lastRefreshAt < 500) {
+    refreshQueued = true
+    window.setTimeout(() => { if (refreshQueued) { refreshQueued = false; refresh() } }, 520)
+    return
+  }
+  lastRefreshAt = now
+  refreshQueued = false
   try {
     const snapshot = await api('dashboard')
-    if (active) { data.value = snapshot; connected.value = true; error.value = ''; loaded.value = true }
+    if (active) {
+      data.value = snapshot
+      syncSelectedDevice()
+      connected.value = true
+      error.value = ''
+      loaded.value = true
+      retry.recordSuccess()
+      reconnect.value = { ...retry.state }
+    }
   } catch (e) {
-    if (active) { connected.value = false; error.value = e.message || '无法获取实时数据' }
+    if (active) {
+      connected.value = false
+      error.value = e.message || '无法获取实时数据'
+      retry.recordFailure()
+      reconnect.value = { ...retry.state }
+    }
   } finally {
-    if (active) timer = setTimeout(refresh, 1000)
+    if (active) timer = setTimeout(refresh, connected.value ? 1000 : Math.max(1000, retry.state.nextDelayMs))
   }
 }
-async function operate(action) {
-  const role = selected.value
-  if (pending.value || !connected.value || !target.value?.fresh) return
-  pending.value = true
-  failure.value = false
-  feedback.value = `等待${names[role]}回执…`
+
+async function loadUsers() {
+  if (!can(session, 'user:read')) return
   try {
-    const reply = await api(`devices/${role}/command`, { action })
-    feedback.value = `${names[role]}已确认${reply.action === 'on' ? '开启' : '关闭'} · ${stamp(reply.at)}`
-  } catch (e) {
-    failure.value = true
-    feedback.value = e.message
-  } finally {
-    pending.value = false
+    const reply = await api('users')
+    users.value = reply.users || []
+  } catch {
+    users.value = []
   }
+}
+function onVisibilityChange() {
+  if (!document.hidden && refreshQueued) {
+    refreshQueued = false
+    refresh()
+  }
+}
+// 设备是否「已回报但超时」：服务端会阻塞等待设备回执，未收到回执时以超时错误返回。
+function isAckTimeout(error) {
+  if (!error) return false
+  if (error.code === 'REQUEST_TIMEOUT' || error.category === 'timeout') return true
+  return typeof error.message === 'string' && error.message.includes('未收到匹配的设备回执')
+}
+
+// 继电器指令分级反馈：网页已接收 → 已下发到本机服务 → 设备已回报确认。
+// guardDuplicate 阻止并发重复提交；relayToken 保证切换设备后旧结果不会写进新目标。
+const submitCommand = guardDuplicate(async (action) => {
+  const role = selected.value
+  const label = deviceName.value.get(role) || role
+  if (!role || !connected.value || !target.value?.fresh) return
+  // 用 set 强制回到「请求中」：新一轮指令允许从任意终态重新开始。
+  relayState.set(STATUS.PENDING)
+  feedback.value = `指令已提交，正在下发到 ${label}…`
+  const token = ++relayToken
+  const [request, cancel] = withTimeout(api(`devices/${role}/command`, { action }), COMMAND_TIMEOUT_MS)
+  relayCancel = cancel
+  // 提前挂载拒绝处理器：切换设备时请求会被取消，这里避免出现未处理拒绝。
+  let settled = false
+  request.then(() => { settled = true }, () => { settled = true })
+  try {
+    // 让「请求中」短暂可感知，再进入「等待设备回报」。
+    await new Promise(resolve => window.setTimeout(resolve, 320))
+    if (token !== relayToken) return
+    if (!settled) {
+      relayState.transition(STATUS.WAITING)
+      feedback.value = `指令已下发到本机服务，等待 ${label} 回报…`
+    }
+    const reply = await request
+    if (token !== relayToken) return
+    relayState.transition(STATUS.SUCCESS)
+    const elapsed = typeof reply.elapsed === 'number' ? ` · 耗时 ${(reply.elapsed / 1000).toFixed(1)}s` : ''
+    // 幂等回放：服务端已执行过同一请求，不会重复下发设备命令，界面如实说明。
+    const replayNote = reply.replayed ? ' · 本次为同一请求的幂等回放，未重复下发' : ''
+    feedback.value = `${label} 已回报并确认${reply.action === 'on' ? '开启' : '关闭'} · ${stamp(reply.at)}${elapsed}${replayNote}`
+    showToast(feedback.value, 'success')
+  } catch (error) {
+    if (token !== relayToken) return
+    if (error?.message === 'REQUEST_CANCELLED') {
+      relayState.reset()
+      feedback.value = ''
+      return
+    }
+    if (isAckTimeout(error)) {
+      relayState.transition(STATUS.TIMEOUT)
+      feedback.value = `网页已发送${action === 'on' ? '开启' : '关闭'}指令，但 ${label} 未在规定时间内回报，无法确认是否执行，请到「操作记录」核对。`
+    } else if (error?.code === 'RATE_LIMITED') {
+      relayState.transition(STATUS.FAILED)
+      feedback.value = `操作过于频繁：${error?.message || '一分钟内对同一设备的操作次数已达上限，请稍后再试。'}`
+    } else {
+      relayState.transition(STATUS.FAILED)
+      feedback.value = `${label} ${action === 'on' ? '开启' : '关闭'}指令失败：${error?.message || '未知错误'}`
+    }
+    showToast(feedback.value, 'error')
+  } finally {
+    if (relayCancel === cancel) relayCancel = null
+  }
+})
+
+function operate(action) {
+  return submitCommand(action)
+}
+
+// 切换目标设备：取消在途请求并清空上一台设备的状态，避免回报与目标不匹配。
+function onTargetChange() {
+  relayToken += 1
+  if (relayCancel) { relayCancel(); relayCancel = null }
+  relayState.reset()
+  feedback.value = ''
+}
+function applyDeviceReply(reply) {
+  data.value.devices = reply.devices
+  syncSelectedDevice()
+}
+
+// 地图数据独立拉取：接口不可用时降级为「仅有列表」，不阻塞实时刷新。
+async function loadMap() {
+  try {
+    const reply = await api('map')
+    mapData.value = { devices: reply.devices || [], regions: reply.regions || [] }
+  } catch {
+    mapData.value = { devices: [], regions: [] }
+  }
+}
+
+async function loadUnread() {
+  try {
+    const reply = await api('notifications')
+    unreadCount.value = reply.unread ?? (reply.items || []).filter(item => !item.read).length
+  } catch {
+    unreadCount.value = 0
+  }
+}
+
+// 地图项 = 本机实时节点 + 地图坐标/区域/告警数。
+const mapItems = computed(() => {
+  const located = new Map((mapData.value.devices || []).map(item => [item.role, item]))
+  // 地图接口当前不返回告警数，这里用本机实时提醒统计补上，保证异常徽标可用。
+  const alertCount = new Map()
+  for (const row of alerts.value) {
+    if (!row.role) continue
+    alertCount.set(row.role, (alertCount.get(row.role) || 0) + 1)
+  }
+  const base = nodes.value.map(node => {
+    const extra = located.get(node.id) || {}
+    return {
+      id: node.id,
+      name: node.name,
+      kind: node.kind,
+      status: node.status,
+      fresh: node.fresh,
+      seen: node.seen,
+      detail: node.detail,
+      location: extra.location || null,
+      region: extra.region || '',
+      alerts: extra.alerts || alertCount.get(node.id) || 0,
+      readings: extra.readings || null,
+    }
+  })
+  // 地图独有但本机尚未上报的设备也保留，避免登记后立刻消失。
+  for (const item of mapData.value.devices || []) {
+    if (base.some(entry => entry.id === item.role)) continue
+    base.push({
+      id: item.role,
+      name: item.name || item.role,
+      kind: '设备',
+      status: item.status || '等待上报',
+      fresh: false,
+      seen: null,
+      detail: '',
+      location: item.location || null,
+      region: item.region || '',
+      alerts: item.alerts || alertCount.get(item.role) || 0,
+      readings: item.readings || null,
+    })
+  }
+  return base
+})
+
+const mapSelectedItem = computed(() => mapItems.value.find(item => item.id === mapSelectedId.value) || null)
+
+function selectOnMap(id) {
+  mapSelectedId.value = id
+  const node = nodes.value.find(item => item.id === id)
+  if (node?.kind === '继电器') setTarget(id)
+}
+
+function useInRelayControl(id) {
+  setTarget(id)
+  mapSelectedId.value = ''
+  showToast('已在继电器控制中选中该设备', 'info')
+}
+// 统一改写目标设备：切换后清空上一台设备的控制状态。
+function setTarget(role) {
+  if (selected.value === role) return
+  selected.value = role
+  onTargetChange()
+}
+function syncSelectedDevice() {
+  if (configuredDevices.value.some(device => device.role === selected.value)) return
+  setTarget(configuredDevices.value[0]?.role || '')
 }
 async function logout() {
   try { await signOut() } catch (e) { error.value = e.message }
 }
-onMounted(() => { refresh(); window.addEventListener('keydown', onKey) })
-onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListener('keydown', onKey) })
+onMounted(() => {
+  refresh()
+  loadUsers()
+  loadMap()
+  loadUnread()
+  window.addEventListener('keydown', onKey)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onUnmounted(() => {
+  active = false
+  clearTimeout(timer)
+  window.removeEventListener('keydown', onKey)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 </script>
 <template>
   <div class="workspace">
@@ -163,12 +454,13 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
         </div>
       </div>
       <div class="navtitle">工作空间</div>
-      <nav aria-label="监控功能导航">
+      <nav ref="railNav" aria-label="监控功能导航">
         <button
           v-for="p in pages"
           :key="p.id"
           :class="{ selected: current === p.id }"
           :aria-current="current === p.id ? 'page' : undefined"
+          :data-nav-id="p.id"
           @click="navigate(p.id)"
         >
           <UiIcon :name="p.icon" :size="17"/>
@@ -193,19 +485,23 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
             <input
               ref="searchBox"
               v-model="search"
-              placeholder="搜索设备，回车查看"
+              placeholder="搜索设备名称或 ID"
               aria-label="搜索设备"
-              @keydown.enter="navigate('devices')"
+              @keydown.enter="openDeviceResults"
             />
+            <button v-if="search" class="search-clear" type="button" aria-label="清空设备搜索" @click="clearSearch">
+              <UiIcon name="close" :size="13"/>
+            </button>
             <kbd>/</kbd>
           </label>
           <button
             class="iconbutton"
-            :aria-label="alerts.length ? `查看运行提醒，${alerts.length} 条待处理` : '查看运行提醒'"
-            @click="navigate('alerts')"
+            :aria-label="notifyOpen ? '关闭通知中心' : (unreadCount ? `打开通知中心，${unreadCount} 条未读` : '打开通知中心')"
+            :aria-expanded="notifyOpen"
+            @click="notifyOpen = !notifyOpen"
           >
             <UiIcon name="bell" :size="19"/>
-            <i v-if="alerts.length" class="indicator"/>
+            <i v-if="unreadCount" class="indicator"/>
           </button>
         </div>
       </header>
@@ -217,6 +513,7 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
         </div>
         <div class="datebox">
           <span class="connlabel"><i class="dot" :class="{ ok: connected }"/>{{ connText }}</span>
+          <ReconnectHint :connected="connected" :reconnect="reconnect" />
           <span class="datetext">{{ dateLabel }}</span>
           <button class="m-button small" @click="guide.showModal()"><UiIcon name="info" :size="13"/>接入说明</button>
         </div>
@@ -228,15 +525,16 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
           <strong>{{ loaded ? '正在等待本机服务连接' : '暂时无法获取实时数据' }}</strong>
           <p>{{ error }}。连接恢复后，设备状态与现场读数会自动继续更新。</p>
         </div>
+        <ReconnectHint :connected="connected" :reconnect="reconnect" />
         <button class="m-button small" @click="guide.showModal()">查看接入说明<UiIcon name="arrow" :size="12"/></button>
       </div>
 
       <template v-if="current === 'overview'">
-        <div class="livebar">
+        <div class="livebar" aria-live="polite">
           <span><i class="dot" :class="{ ok: connected && online > 0 }"/>{{ liveText }}</span>
-          <span>{{ loaded ? (connected ? '最近刷新' : '最近成功刷新') + ' ' + stamp(data.now) : '尚未刷新' }}</span>
+          <span>{{ stale ? '离线快照 · ' : '' }}{{ loaded ? (connected ? '最近刷新' : '最近成功刷新') + ' ' + stamp(data.now) : '尚未刷新' }}</span>
         </div>
-        <section class="metrics" aria-label="关键指标">
+        <section class="metrics" aria-label="关键指标" aria-live="polite">
           <MetricCard
             v-for="m in metrics"
             :key="m.field"
@@ -263,61 +561,123 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
         </section>
       </template>
 
-      <div class="panels" :class="{ overview: current === 'overview' }">
+      <div :key="current" class="panels page-enter" :class="{ overview: current === 'overview' }">
         <div class="primary">
-          <EnvironmentTrend
-            v-if="['overview', 'history'].includes(current)"
+          <component
+            :is="current === 'history' ? HistoryTrend : null"
+            v-if="current === 'history'"
             :sensors="data.sensors"
             :now="data.now"
           />
 
-          <section v-if="['overview', 'devices'].includes(current)" class="panel">
+          <component
+            :is="DeviceView"
+            v-if="current === 'devices'"
+            ref="resultsPanel"
+            :data="data"
+            :nodes="visibleNodes"
+            :connected="connected"
+            :stale="stale"
+            :search="search"
+            @updated="applyDeviceReply"
+            @notice="payload => showToast(payload.message, payload.tone)"
+          />
+
+          <section v-if="current === 'overview'" ref="resultsPanel" class="panel" tabindex="-1">
             <div class="panelhead">
               <div>
                 <h2>设备状态</h2>
                 <p>{{ online }} 台在线 · {{ nodes.length }} 台设备与端点{{ stale ? ' · 上次快照' : '' }}</p>
               </div>
-              <button v-if="current === 'overview'" class="link" @click="navigate('devices')">
-                全部设备<UiIcon name="arrow" :size="13"/>
-              </button>
+              <div class="panel-actions">
+                <div class="viewtoggle" role="group" aria-label="设备视图切换">
+                  <button
+                    type="button"
+                    :class="{ selected: viewMode === 'table' }"
+                    :aria-pressed="viewMode === 'table'"
+                    @click="viewMode = 'table'"
+                  >
+                    列表
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ selected: viewMode === 'map' }"
+                    :aria-pressed="viewMode === 'map'"
+                    @click="viewMode = 'map'"
+                  >
+                    区域地图
+                  </button>
+                </div>
+                <button v-if="current === 'overview'" class="link" @click="navigate('devices')">
+                  全部设备<UiIcon name="arrow" :size="13"/>
+                </button>
+              </div>
             </div>
-            <div class="tablewrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">设备</th>
-                    <th scope="col">连接</th>
-                    <th scope="col">最新状态</th>
-                    <th scope="col">上报时间</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="n in visibleNodes" :key="n.id">
-                    <td><strong>{{ n.name }}</strong><small>{{ n.kind }}</small></td>
-                    <td>
-                      <span class="pill" :class="{ good: n.fresh && connected }"><i class="dot" :class="{ ok: n.fresh && connected }"/>{{ n.status }}</span>
-                    </td>
-                    <td>{{ n.detail }}</td>
-                    <td>
-                      {{ stamp(n.seen) }}
-                      <small v-if="n.seen">{{ age(n.seen, data.now) }}{{ n.pace ? ' · ' + n.pace : '' }}</small>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+            <template v-if="viewMode === 'map'">
+              <RegionMap
+                :items="mapItems"
+                :regions="mapData.regions || []"
+                :selected="mapSelectedId"
+                :now="data.now"
+                :connected="connected"
+                :stale="stale"
+                @select="selectOnMap"
+                @close="mapSelectedId = ''"
+              />
+              <div class="mapdetail">
+                <DeviceDetailPanel
+                  :item="mapSelectedItem"
+                  :now="data.now"
+                  :connected="connected"
+                  :stale="stale"
+                  @close="mapSelectedId = ''"
+                  @select-relay="useInRelayControl"
+                />
+              </div>
+            </template>
+            <DevvizNodeTable
+              v-else
+              :nodes="visibleNodes"
+              :data="data"
+              :now="data.now"
+              :connected="connected"
+              :stale="stale"
+              :owner-names="ownerNames"
+            />
+            <div v-if="!visibleNodes.length" class="empty-state">
+              <UiIcon name="search" :size="25"/>
+              <strong>{{ search ? '没有匹配的设备' : '等待设备上报' }}</strong>
+              <span>{{ search ? `未找到“${search}”，可清空搜索后查看全部设备。` : '设备登记后，等待首次回报即可显示实时状态。' }}</span>
+              <button v-if="search" class="m-button small" @click="clearSearch">清空搜索</button>
+              <button v-else class="m-button small" @click="guide.showModal()">查看接入说明</button>
             </div>
-            <p v-if="!visibleNodes.length" class="blank">{{ search ? '没有匹配的设备' : '等待设备上报' }}</p>
           </section>
 
           <section v-if="current === 'alerts'" class="panel">
             <div class="panelhead">
               <h2>{{ stale ? '上次快照提醒' : '当前提醒' }}</h2>
-              <span class="count">{{ alerts.length }} 条</span>
+              <span class="count">{{ filteredAlerts.length }} / {{ alerts.length }} 条未处理</span>
             </div>
-            <button v-for="a in alerts" :key="a.name" class="listrow" @click="navigate(a.page)">
-              <i class="dot amber"/><strong>{{ a.name }}</strong><span>{{ a.text }}</span><small>{{ stamp(a.seen) }}</small>
-            </button>
-            <p v-if="!alerts.length" class="blank">设备连接与采集状态正常</p>
+            <div class="filterbar" role="group" aria-label="提醒分类筛选">
+              <button v-for="item in [
+                ['all', '全部'], ['connection', '连接'], ['collection', '采集'], ['control', '控制']
+              ]" :key="item[0]" :class="{ selected: alertFilter === item[0] }" @click="alertFilter = item[0]">
+                {{ item[1] }}
+              </button>
+            </div>
+            <div class="alert-list" aria-live="polite">
+              <button v-for="a in filteredAlerts" :key="a.category + '-' + a.name + '-' + a.seen" class="listrow alert-row" @click="navigate(a.page)">
+                <i class="dot" :class="{ amber: a.severity < 3, bad: a.severity === 3 }"/>
+                <strong>{{ a.name }}</strong>
+                <span>{{ a.text }}</span>
+                <small>{{ stamp(a.seen) }}</small>
+              </button>
+            </div>
+            <div v-if="!filteredAlerts.length" class="empty-state">
+              <UiIcon name="check" :size="25"/>
+              <strong>当前筛选下没有提醒</strong>
+              <span>设备连接、采集质量和控制回执暂未发现需要处理的问题。</span>
+            </div>
           </section>
 
           <RuleChain v-if="current === 'rules'" />
@@ -330,7 +690,7 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
               <span class="count">最近 {{ data.events.length }} 条</span>
             </div>
             <div v-for="(e, i) in data.events" :key="e.at + '-' + i" class="listrow">
-              <i class="dot" :class="{ ok: e.ok }"/><strong>{{ names[e.role] }}</strong><span>{{ e.action === 'on' ? '开启' : '关闭' }} · {{ e.ok ? '设备已确认' : '待核对' }}</span><small>{{ stamp(e.at) }}</small>
+              <i class="dot" :class="{ ok: e.ok }"/><strong>{{ deviceName.get(e.role) || e.role }}</strong><span>{{ e.action === 'on' ? '开启' : '关闭' }} · {{ e.ok ? '设备已确认' : '待核对' }}</span><small>{{ stamp(e.at) }}</small>
             </div>
             <p v-if="!data.events.length" class="blank">本次运行尚无网页开关操作</p>
           </section>
@@ -342,30 +702,41 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
               <h2>继电器控制</h2>
               <UiIcon name="power" :size="18"/>
             </div>
-            <div class="controlbody">
+            <div v-if="configuredDevices.length" class="controlbody">
               <label class="m-field">
                 目标设备
-                <select v-model="selected" :disabled="pending" aria-label="目标设备" @change="feedback = ''">
-                  <option v-for="(name, role) in names" :key="role" :value="role">{{ name }}</option>
+                <select v-model="selected" :disabled="pending" aria-label="目标设备" @change="onTargetChange">
+                  <option v-for="device in configuredDevices" :key="device.role" :value="device.role">{{ roleName(device) }}</option>
                 </select>
               </label>
-              <div class="output">
+              <div class="output" :class="`control-${controlState}`">
                 <div>
                   <small>{{ stale ? '最近回报' : '设备回报' }}</small>
                   <strong>{{ target?.state ? (target.state === 'on' ? '已开启' : '已关闭') : '等待上报' }}</strong>
                   <small v-if="targetTiming" class="paceline">{{ targetTiming }}</small>
                 </div>
-                <span class="pill" :class="{ good: target?.fresh && connected }">
+                <span class="pill status-pill" :class="{ good: target?.fresh && connected, neutral: !target?.fresh }">
                   <i class="dot" :class="{ ok: target?.fresh && connected }"/>{{ target ? (stale && target.fresh ? '待确认' : deviceStatus(target)) : '连接中' }}
                 </span>
               </div>
               <div class="actions">
-                <button class="m-button primary" :disabled="pending || !connected || !target?.fresh" @click="operate('on')">开启</button>
-                <button class="m-button" :disabled="pending || !connected || !target?.fresh" @click="operate('off')">关闭</button>
+                <button class="m-button primary" :disabled="pending || !connected || !target?.fresh" @click="operate('on')">
+                  {{ relayState.status === STATUS.PENDING ? '提交中…' : relayState.status === STATUS.WAITING ? '确认中…' : '开启' }}
+                </button>
+                <button class="m-button" :disabled="pending || !connected || !target?.fresh" @click="operate('off')">
+                  {{ relayState.status === STATUS.PENDING ? '提交中…' : relayState.status === STATUS.WAITING ? '确认中…' : '关闭' }}
+                </button>
               </div>
-              <p class="feedback" :class="{ bad: failure }" role="status">
+              <p class="feedback" :class="{ bad: failure, waiting: pending, success: controlState === 'confirmed' }" :role="failure ? 'alert' : 'status'" aria-live="polite">
+                <span class="statechip" :class="`chip-${relayState.status}`">{{ relayState.label }}</span>
                 {{ feedback || (target?.seen ? (stale ? '上次回报 ' : '最新回报 ') + stamp(target.seen) : '等待设备回报后可控制') }}
               </p>
+            </div>
+            <div v-else class="empty-control">
+              <UiIcon name="chip" :size="24"/>
+              <strong>暂无可控制设备</strong>
+              <span>请先在设备管理中登记继电器设备。</span>
+              <button class="m-button small" @click="navigate('devices')">添加设备</button>
             </div>
           </section>
 
@@ -394,6 +765,20 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
     </main>
   </div>
 
+  <Transition name="toast">
+    <aside v-if="toast.show" class="toast" :class="toast.tone" role="status" aria-live="polite">
+      <UiIcon :name="toast.tone === 'error' ? 'shield' : toast.tone === 'success' ? 'check' : 'info'" :size="17"/>
+      <span>{{ toast.message }}</span>
+      <button aria-label="关闭提示" @click="toast.show = false"><UiIcon name="close" :size="13"/></button>
+    </aside>
+  </Transition>
+
+  <NotificationCenter
+    :open="notifyOpen"
+    @close="notifyOpen = false"
+    @changed="loadUnread"
+  />
+
   <dialog ref="guide" aria-labelledby="guide-title" @click="e => { if (e.target === guide) guide.close() }">
     <div class="dialoghead">
       <h2 id="guide-title">设备接入说明</h2>
@@ -403,8 +788,8 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
     </div>
     <ol>
       <li>
-        <strong>三路独立通道</strong>
-        <p>三台继电器各自通过专用 MQTT 通道上报，互不影响；最近 15 秒内有回报的设备才可操作。</p>
+        <strong>独立继电器通道</strong>
+        <p>每台继电器通过专用 MQTT 通道上报，互不影响；最近 15 秒内有回报的设备才可操作。</p>
       </li>
       <li>
         <strong>环境遥测</strong>
@@ -423,3 +808,364 @@ onUnmounted(() => { active = false; clearTimeout(timer); window.removeEventListe
     </div>
   </dialog>
 </template>
+
+<style>
+.m-field { display: grid; gap: 7px; font-size: 13px; }
+.workspace { display: grid; grid-template-columns: 202px minmax(0, 1fr); max-width: 1600px; margin: 0 auto; min-height: 100vh; }
+.rail { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; border-right: 1px solid var(--color-border); padding: 28px 14px 21px; background: var(--color-bg-surface-2); }
+.brand { display: flex; align-items: center; gap: 9px; margin-bottom: 42px; padding-left: 5px; }
+.brandmark { display: grid; place-items: center; flex: none; color: var(--app-accent); width: 32px; height: 38px; }
+.brand strong { display: block; font-size: 15px; font-weight: 650; }
+.brand small, .railfoot small { display: block; color: var(--app-meta); margin-top: 4px; }
+.navtitle { color: var(--app-meta); font-size: 12px; padding: 0 12px 10px; }
+.rail nav { display: grid; gap: 4px; position: relative; }
+.rail nav button { display: flex; align-items: center; text-align: left; gap: 10px; min-height: 44px; padding: 10px 12px; border-radius: 7px; background: transparent; color: var(--app-muted); transition: background-color 160ms ease, color 160ms ease, transform 160ms ease; }
+.rail nav button:hover { background: var(--color-bg-surface-3); }
+.rail nav button.selected { position: relative; color: var(--app-accent); background: var(--app-accent-soft); }
+.rail nav button.selected::before { content: ''; position: absolute; left: 0; width: 3px; height: 22px; border-radius: 0 3px 3px 0; background: var(--app-accent); }
+.rail nav button:active { transform: scale(.98); }
+.push, .counter { margin-left: auto; }
+.counter { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; color: var(--status-delay-fg); background: var(--status-delay-bg); }
+.railfoot { margin-top: auto; border-top: 1px solid var(--app-border); padding: 16px 8px 0; }
+.railfoot strong { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 500; }
+.signout { color: var(--app-muted); font-size: 12px; background: transparent; padding: 9px 0 0; min-height: 44px; }
+.content { min-width: 0; padding: 22px clamp(16px, 2.4vw, 40px) 14px; }
+.toolbar, .heading, .livebar, .panelhead, .panelnote, .foot, .datebox, .output, .chartfilters, .actions, .listrow { display: flex; align-items: center; }
+.toolbar, .heading, .livebar, .panelhead, .output, .foot { justify-content: space-between; gap: 12px; }
+.crumb, .tools, .datebox, .foot, .livebar, .panelhead p, .heading p, .m-field, .chartfilters label, .panelnote, .blank, .listrow small, .connlabel { color: var(--app-muted); }
+.crumb, .livebar, .foot, .datebox, .connlabel { font-size: 12px; }
+.crumb span { color: var(--app-text); }
+.tools { gap: 12px; }
+.search { padding: 6px 8px; color: var(--app-meta); }
+.search:focus-within { border-color: var(--app-accent); }
+.search input { border: 0; background: transparent; width: 150px; font-size: 12px; min-height: 44px; }
+.search kbd { padding: 0 4px; border: 1px solid var(--app-border); border-radius: 3px; }
+.heading { margin: 26px 0 24px; }
+.heading h1 { font-size: clamp(22px, 2.3vw, 29px); font-weight: 650; letter-spacing: -.02em; }
+.heading p { font-size: 13px; margin-top: 5px; }
+.datebox { gap: 12px; }
+.connlabel { white-space: nowrap; }
+.connbanner { display: flex; align-items: center; gap: 12px; border: 1px solid var(--app-border); background: var(--color-bg-surface-3); border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
+.connbanner-icon { display: grid; place-items: center; flex: none; width: 24px; height: 32px; color: var(--app-muted); }
+.connbanner > div { flex: 1; min-width: 0; }
+.connbanner strong { font-size: 13px; font-weight: 600; }
+.connbanner p { margin: 3px 0 0; font-size: 12px; line-height: 1.7; color: var(--app-muted); }
+.livebar { min-height: 35px; margin-bottom: 8px; }
+.metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-auto-rows: minmax(150px, 1fr); gap: 14px; margin-bottom: 17px; }
+.panels, .panels > .primary, .panels > .controls { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.panels.overview { grid-template-columns: minmax(0, 1fr) minmax(215px, 27%); align-items: start; }
+.panelhead { padding: 17px 18px 12px; }
+.panelhead h2, dialog h2 { font-size: 16px; font-weight: 650; }
+.panelhead p { font-size: 12px; margin-top: 3px; }
+.panelhead > svg { color: var(--app-accent); }
+.panelnote, .footlink { border-top: 1px solid var(--color-border); padding: 13px 18px; font-size: 12px; gap: 7px; }
+.legend { width: 15px; height: 3px; border-radius: 2px; }
+.chartfilters { flex-wrap: wrap; gap: 6px 10px; padding: 0 18px 6px; }
+.chartfilters label { display: flex; align-items: center; gap: 5px; font-size: 11px; }
+.chartfilters select { font-size: 12px; padding: 4px; max-width: 100%; min-height: 44px; min-width: 96px; }
+.plot { display: block; width: 100%; height: auto; max-height: 255px; }
+.plot text { font-size: 11px; fill: var(--chart-axis); font-variant-numeric: tabular-nums; }
+.emptychart { min-height: 165px; display: grid; place-content: center; justify-items: center; gap: 8px; color: var(--app-meta); }
+.controlbody { padding: 0 18px 14px; }
+.controlbody .m-field { font-size: 12px; }
+.output { padding: 12px; margin: 12px 0; background: var(--color-bg-surface-2); border: 1px solid var(--color-border); border-radius: 8px; }
+.output small { color: var(--app-meta); }
+.output strong { display: block; font-size: 19px; margin-top: 3px; }
+.output .paceline { display: block; margin-top: 6px; }
+.pill { color: var(--app-muted); white-space: nowrap; display: inline-flex; gap: 5px; align-items: center; font-size: 12px; }
+.pill.good { color: var(--status-online-fg); }
+.quality-pill { margin-left: 6px; padding: 2px 8px; border: 1px solid var(--app-border); border-radius: 999px; font-size: 11px; color: var(--app-muted); }
+.quality-pill .dot { width: 6px; height: 6px; }
+.quality-pill.quality-warning { color: var(--warning); border-color: var(--warning-border); background: var(--warning-soft); }
+.quality-pill.quality-error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+.actions { gap: 8px; }
+.actions button { flex: 1; min-height: 40px; }
+.feedback { color: var(--app-muted); font-size: 12px; margin-top: 9px; min-height: 17px; }
+.feedback.bad { color: var(--danger); }
+.link, .footlink { background: transparent; color: var(--app-accent); font-size: 12px; min-height: 44px; }
+.footlink { width: 100%; justify-content: space-between; }
+.brief { padding: 0 18px 7px; }
+.brief div { display: flex; gap: 7px; align-items: center; padding: 6px 0; }
+.brief small { margin-left: auto; color: var(--app-meta); }
+.blank { padding: 12px 18px 20px; font-size: 13px; }
+.count { color: var(--app-meta); font-size: 12px; }
+.listrow { padding: 12px 18px; width: 100%; text-align: left; gap: 10px; background: var(--color-bg-surface); border-top: 1px solid var(--app-border); }
+.listrow small { margin-left: auto; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; table-layout: fixed; }
+th, td { text-align: left; padding: 9px 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+th:first-child, td:first-child { width: 25%; padding-left: 18px; }
+th:nth-child(2), td:nth-child(2) { width: 17%; }
+th:nth-child(3), td:nth-child(3) { width: 25%; }
+th { color: var(--app-muted); background: var(--color-bg-surface-2); font-weight: 500; }
+td { border-top: 1px solid var(--color-border); font-variant-numeric: tabular-nums; }
+td strong { font-weight: 550; }
+td small { display: block; margin-top: 2px; color: var(--app-meta); font-size: 11px; }
+.foot { margin-top: 18px; padding-bottom: 4px; }
+.foot svg { color: var(--color-text-muted); }
+dialog { padding: 23px; width: min(420px, 90vw); color: var(--app-text); animation: dialog-surface-enter 190ms ease-out both; }
+dialog p { line-height: 1.6; margin: 12px 0; color: var(--app-muted); }
+.dialoghead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+dialog ol { margin: 14px 0 0; padding-left: 20px; }
+dialog li { margin: 10px 0; font-size: 13px; color: var(--app-muted); }
+dialog li strong { color: var(--app-text); font-weight: 600; }
+dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
+.dialognote { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; padding: 10px 12px; border-radius: 6px; background: var(--app-accent-soft); color: var(--app-muted); font-size: 12px; line-height: 1.6; }
+.dialognote svg { flex: none; color: var(--app-accent); }
+.dialogfoot { display: flex; justify-content: flex-end; margin-top: 16px; }
+@media (max-width: 1120px) {
+  .workspace { grid-template-columns: 170px minmax(0, 1fr); }
+  .rail { padding-inline: 10px; }
+  .metrics { gap: 8px; }
+  .metric-card { padding: 13px !important; }
+  .content { padding-inline: 17px; }
+  .panels.overview { grid-template-columns: minmax(0, 1fr) 215px; }
+  .datebox { gap: 7px; }
+  .chartfilters { gap: 4px; }
+  .brand { gap: 5px; }
+}
+@media (max-width: 860px) {
+  .workspace { display: block; }
+  .rail { position: static; height: auto; display: block; padding: 12px 16px 8px; border-right: 0; border-bottom: 1px solid var(--app-border); }
+  .brand { margin-bottom: 8px; }
+  .brand small { font-size: 11px; }
+  .railfoot { position: absolute; right: 17px; top: 10px; margin: 0; padding: 0; border: 0; }
+  .railfoot strong, .railfoot small, .navtitle { display: none; }
+  .rail nav { display: flex; gap: 4px; overflow-x: auto; scroll-snap-type: x proximity; overscroll-behavior-x: contain; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent); padding-bottom: 3px; }
+  .rail nav button { min-height: 44px; padding: 10px 12px; white-space: nowrap; font-size: 13px; scroll-snap-align: start; transition: background-color 180ms ease, color 180ms ease, transform 180ms ease; }
+  .rail nav button.selected::before, .rail nav::-webkit-scrollbar { display: none; }
+  .rail nav button > .push { display: none; }
+  .content { padding-top: 12px; }
+  .heading { margin: 17px 0 10px; }
+  .metric-value strong { font-size: 25px !important; }
+}
+@media (max-width: 690px) {
+  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .panels.overview { display: flex; flex-direction: column; }
+  .panels > .controls, .panels > .primary { width: 100%; }
+  .panels > .controls { order: -1; grid-template-columns: 1fr; }
+  .panels > .controls > .panel:nth-child(2) { display: none; }
+  .controlbody { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: 8px; }
+  .controlbody .output { margin: 0; padding: 4px 8px; }
+  .output strong { font-size: 15px; margin: 0; }
+  .controlbody .actions { grid-column: 1; }
+  .controlbody .feedback { align-self: center; margin: 0; }
+  .datebox .datetext, .search kbd { display: none; }
+  .content { padding-inline: 12px; }
+  .search input { width: 110px; }
+  .toolbar .tools { gap: 6px; }
+  .livebar span:last-child { font-size: 11px; }
+  .chartfilters label { font-size: 10px; }
+  .foot { flex-wrap: wrap; }
+  .metric-card { padding: 10px !important; }
+  .metric-bottom { min-height: 18px !important; }
+  .metric-value { margin: 3px 0 !important; }
+  .rail nav svg { width: 14px; }
+  .rail nav button { gap: 4px; }
+  .metric-caption { font-size: 10px !important; }
+  .datebox .m-button { white-space: nowrap; }
+  th, td { padding: 8px 10px; }
+  th:first-child, td:first-child { padding-left: 12px; }
+}
+@media (max-width: 470px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metrics > .metric-card:last-child { grid-column: 1 / -1; }
+  .toolbar { flex-wrap: wrap; }
+  .toolbar .tools, .search { flex: 1; min-width: 0; }
+  .search input { width: 100%; min-width: 0; }
+  .heading { flex-direction: column; align-items: stretch; gap: 10px; }
+  .datebox { justify-content: space-between; }
+  .connbanner { flex-direction: column; align-items: stretch; gap: 10px; }
+  .connbanner-icon { height: 24px; }
+  dialog { padding: 18px; }
+  .m-button, .iconbutton, .search-clear, .rail nav button, input, select { min-height: 44px; }
+  .iconbutton { min-width: 44px; }
+  .actions { gap: 8px; }
+  .actions button, .search-clear, .iconbutton { margin-bottom: max(0px, env(safe-area-inset-bottom)); }
+}
+.workspace { animation: workspace-enter 240ms ease-out both; }
+.page-enter { animation: page-enter 190ms ease-out both; }
+.search-clear {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: -4px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--app-muted);
+}
+.search-clear:hover { background: var(--app-hover); }
+.filterbar {
+  display: flex;
+  gap: 7px;
+  padding: 0 18px 12px;
+}
+.filterbar button {
+  min-height: 38px;
+  padding: 7px 13px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-surface);
+  color: var(--app-muted);
+}
+.filterbar button.selected {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+  font-weight: 650;
+}
+.viewtoggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-pill);
+  background: var(--app-surface-2);
+}
+.viewtoggle button {
+  min-height: 44px;
+  padding: 5px 13px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--app-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+.viewtoggle button.selected {
+  background: var(--app-surface);
+  color: var(--app-accent);
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
+}
+.mapdetail {
+  padding: 0 18px 16px;
+}
+.mapdetail:empty {
+  display: none;
+}
+.alert-row { transition: background-color 160ms ease; }
+.alert-row:hover { background: var(--app-surface-2); }
+.status-pill {
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-surface-2);
+}
+.status-pill.good { color: var(--app-accent); border-color: var(--success); background: var(--success-soft); }
+.status-pill.amber { color: var(--warning); border-color: var(--warning-border); background: var(--warning-soft); }
+.status-pill.bad { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+.status-pill.neutral { color: var(--app-muted); }
+.status-pill .dot { background: currentColor; }
+.status-pill.good .dot { animation: status-breathe 2.8s ease-in-out infinite; }
+.device-row { transition: background-color 160ms ease, transform 160ms ease; }
+.device-row:nth-child(even) { background: var(--app-surface-2); }
+.device-row:hover { background: var(--app-hover); }
+.device-row:focus-within { outline: 2px solid var(--app-accent); outline-offset: -2px; }
+.table-row-enter-active, .table-row-leave-active { transition: opacity 180ms ease, transform 180ms ease; }
+.table-row-enter-from, .table-row-leave-to { opacity: 0; transform: translateY(-5px); }
+.empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  padding: 34px 18px;
+  color: var(--app-muted);
+  text-align: center;
+}
+.empty-state svg { color: var(--app-accent); }
+.empty-state strong { color: var(--app-text); }
+.empty-state span { max-width: 390px; line-height: 1.6; }
+.control-waiting { border-color: var(--warning-border); background: var(--warning-soft); }
+.control-confirmed { border-color: var(--success); background: var(--success-soft); }
+.control-failed { border-color: var(--danger-border); background: var(--danger-soft); }
+.control-submitting { border-color: var(--warning-border); background: var(--warning-soft); }
+.control-timeout { border-color: var(--danger-border); border-style: dashed; background: var(--danger-soft); }
+.control-on { border-color: var(--success); }
+.control-off { border-color: var(--app-border); }
+.feedback.waiting { color: var(--warning); }
+.feedback.success { color: var(--success); }
+.statechip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-surface);
+  color: var(--app-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  white-space: nowrap;
+  vertical-align: 1px;
+  transition: color 200ms ease, border-color 200ms ease, background-color 200ms ease;
+}
+.statechip::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.statechip.chip-pending,
+.statechip.chip-waiting { border-color: var(--warning-border); background: var(--warning-soft); color: var(--warning); }
+.statechip.chip-success { border-color: var(--success); background: var(--success-soft); color: var(--success); }
+.statechip.chip-failed,
+.statechip.chip-timeout { border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger); }
+.statechip.chip-cancelled { color: var(--app-muted); }
+.empty-control {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  padding: 30px 18px;
+  color: var(--app-muted);
+  text-align: center;
+}
+.empty-control svg { color: var(--app-accent); }
+.empty-control strong { color: var(--app-text); }
+.empty-control span { line-height: 1.6; }
+.empty-control .m-button { margin-top: 4px; }
+.toast {
+  position: fixed;
+  z-index: 20;
+  top: 18px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: min(390px, calc(100vw - 32px));
+  padding: 13px 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 11px;
+  background: var(--app-surface);
+  box-shadow: var(--shadow-md);
+  font-size: 12px;
+}
+.toast.success { border-color: var(--success); }
+.toast.error { border-color: var(--danger); color: var(--danger); }
+.toast button { margin-left: auto; background: transparent; color: inherit; }
+.toast-enter-active, .toast-leave-active { transition: opacity 180ms ease, transform 180ms ease; }
+.toast-enter-from, .toast-leave-to { opacity: 0; transform: translateY(-8px); }
+.dialoghead { animation: dialog-enter 190ms ease-out both; }
+@keyframes workspace-enter { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes page-enter { from { opacity: .35; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes status-breathe { 0%, 100% { opacity: .75; } 50% { opacity: 1; } }
+@keyframes dialog-enter { from { opacity: 0; transform: scale(.98); } to { opacity: 1; transform: scale(1); } }
+.panel-actions {
+  display: flex;
+  align-items: center;
+}
+@media (max-width: 520px) {
+  .filterbar { overflow-x: auto; padding-bottom: 10px; }
+  .filterbar button { min-height: 44px; white-space: nowrap; }
+  .toast { top: 12px; right: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace, .page-enter, .status-pill.good .dot, .device-row, .table-row-enter-active,
+  .table-row-leave-active, .toast-enter-active, .toast-leave-active, .dialoghead { animation: none; transition: none; }
+}
+</style>

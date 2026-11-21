@@ -1,0 +1,45 @@
+[data-theme="compact"] .panelhead { padding: 10px 12px 8px; }
+[data-theme="compact"] .content { padding-top: 12px; }
+[data-theme="compact"] th, [data-theme="compact"] td { padding-top: 5px; padding-bottom: 5px; }
+[data-theme="compact"] .vision-form { gap: 6px; }
+
+[data-theme="outdoor"] .panel,
+[data-theme="contrast"] .panel { box-shadow: none; }
+[data-theme="outdoor"] .login-brand,
+[data-theme="outdoor"] .login-form,
+[data-theme="outdoor"] .login-hint,
+[data-theme="outdoor"] .panel { animation: none; }
+
+[data-theme="wallboard"] .app-shell { max-width: none; }
+[data-theme="wallboard"] .workspace-brand strong { font-size: var(--font-size-title); }
+[data-theme="wallboard"] .workspace-nav button,
+[data-theme="wallboard"] .global-search,
+[data-theme="wallboard"] .account-menu { display: none; }
+[data-theme="wallboard"] .workspace-bar { min-height: 64px; }
+[data-theme="wallboard"] .wallboard-clock { display: flex; }
+[data-theme="wallboard"] .content { max-width: none; }
+[data-theme="wallboard"] .metric strong,
+[data-theme="wallboard"] .vision-metric strong { font-size: var(--font-size-display); }
+[data-theme="wallboard"] .workspace { grid-template-columns: minmax(0, 1fr); }
+[data-theme="wallboard"] .rail { display: none; }
+[data-theme="wallboard"] .vision-form,
+[data-theme="wallboard"] .vision-row-actions,
+[data-theme="wallboard"] .vision-filter,
+[data-theme="wallboard"] .tools,
+[data-theme="wallboard"] .actions { display: none; }
+
+.wallboard-clock { display: none; margin-left: auto; align-items: center; gap: var(--space-4); }
+.wallboard-clock time { font-size: var(--font-size-title); font-variant-numeric: tabular-nums; }
+.wallboard-clock small { color: var(--color-text-secondary); }
+
+[data-theme="vision"] .vision-watch { padding: 0 18px 18px; }
+[data-theme="vision"] .visionwatch-panel { background: var(--video-overlay); }
+
+@media (prefers-contrast: more) {
+  :root:not([data-theme="dark"]):not([data-theme="wallboard"]):not([data-theme="vision"]) {
+    --border-width: 2px;
+    --color-border: #454545;
+    --color-border-strong: #111111;
+    --shadow-card: none;
+  }
+}

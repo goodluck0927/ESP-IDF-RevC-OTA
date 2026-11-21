@@ -1,0 +1,44 @@
+.maturity { display: grid; gap: 16px; }
+.maturity-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; }
+.maturity-head h3, .maturity-head p, .maturity-card h4, .maturity-card p { margin: 0; }
+.maturity-head p, .maturity-hint, .maturity-card small { color: var(--app-muted); font-size: 12px; line-height: 1.6; }
+.maturity-head button { flex: 0 0 auto; white-space: nowrap; }
+.maturity-score-grid { display: grid; grid-template-columns: 1.3fr repeat(5, minmax(100px, 1fr)); gap: 10px; }
+.maturity-score, .maturity-dimension, .maturity-card { padding: 14px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface); }
+.maturity-score { background: var(--app-accent-soft); }
+.maturity-score span, .maturity-dimension span { font-size: 12px; color: var(--app-muted); }
+.maturity-score strong, .maturity-dimension strong { display: block; margin: 4px 0; font-size: 28px; font-variant-numeric: tabular-nums; transition: opacity 200ms ease; }
+.maturity-score small, .maturity-dimension small { color: var(--app-muted); font-size: 11px; overflow-wrap: anywhere; }
+.maturity-dimension.is-unknown { background: var(--app-surface-2); }
+.maturity-progress { height: 4px; margin: 6px 0; overflow: hidden; border-radius: 4px; background: var(--app-border); }
+.maturity-progress i { display: block; height: 100%; transform-origin: left; background: var(--app-accent); transition: transform 240ms ease, background-color 200ms ease; }
+.maturity-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.maturity-card { display: grid; gap: 12px; align-content: start; }
+.maturity-metrics { display: grid; gap: 8px; margin: 0; }
+.maturity-metrics div { display: grid; grid-template-columns: minmax(110px, .7fr) 1fr; gap: 8px; }
+.maturity-metrics dt { color: var(--app-muted); font-size: 12px; }
+.maturity-metrics dd { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.maturity-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.maturity-form label { display: grid; flex: 1 1 190px; gap: 4px; font-size: 12px; color: var(--app-muted); }
+.maturity-form input { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--app-border); border-radius: 8px; background: var(--app-surface); color: var(--app-text); }
+.maturity-form .m-button { min-height: 44px; }
+.maturity-row { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--app-border); border-radius: 8px; animation: maturity-in 200ms ease; }
+.maturity-row strong, .maturity-row small { display: block; overflow-wrap: anywhere; }
+.maturity-row small { color: var(--app-muted); font-size: 12px; }
+.maturity-check { padding: 8px 0; border-bottom: 1px solid var(--app-border); }
+.maturity-check summary { min-height: 44px; cursor: pointer; line-height: 1.6; }
+.maturity-check summary span { display: inline-block; min-width: 52px; margin-right: 8px; color: var(--app-muted); }
+.maturity-check[data-status='warning'] summary span { color: var(--warning, #8a5b00); }
+.maturity-check[data-status='ok'] summary span { color: var(--app-accent); }
+.maturity-check p { color: var(--app-muted); font-size: 12px; line-height: 1.6; }
+.maturity-lifecycle { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.maturity-lifecycle li { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.maturity-lifecycle span { color: var(--app-muted); }
+.maturity-error, .maturity-notice { margin: 0; padding: 10px; border-radius: 8px; }
+.maturity-error { color: var(--danger); background: var(--danger-soft); }
+.maturity-notice { color: var(--app-accent); background: var(--app-accent-soft); }
+@keyframes maturity-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 1200px) { .maturity-score-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 768px) { .maturity-grid, .maturity-score-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .maturity-head { gap: 10px; } .maturity-metrics div { grid-template-columns: 1fr; gap: 3px; } }
+@media (max-width: 420px) { .maturity-score-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .maturity-score { grid-column: 1 / -1; } }
+@media (prefers-reduced-motion: reduce) { .maturity *, .maturity *::before, .maturity *::after { animation: none !important; transition: none !important; } }
