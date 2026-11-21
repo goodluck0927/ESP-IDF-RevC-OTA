@@ -22,12 +22,12 @@
   background: var(--app-accent-soft);
 }
 .module-form, .ops-form, .field-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 0 18px 14px; }
-:where(.module-field, .ops-field, .field-input) { display: grid; gap: 5px; min-width: 180px; flex: 1 1 180px; font-size: var(--font-xs); color: var(--app-muted); }
-:where(.module-field--short, .ops-field--short, .field-input--short) { min-width: 130px; flex: 0 1 150px; }
-:where(.module-field--wide, .field-input--wide) { min-width: 260px; flex: 1 1 260px; }
-:where(.module-field, .ops-field, .field-input) :is(input, select) { min-height: 44px; padding: 8px 10px; border: 1px solid var(--app-border); border-radius: 8px; background: var(--app-surface); color: var(--app-text); font-size: 13px; }
-.module-table-wrap, .ops-table-wrap, .field-table-wrap { overflow-x: auto; padding: 0 18px 18px; }
-.module-table, .ops-table, .field-table { width: 100%; border-collapse: collapse; font-size: var(--font-xs); }
+:where(.module-field, .ops-field, .field-input) { display: grid; gap: 5px; min-width: 0; flex: 1 1 180px; font-size: var(--font-xs); color: var(--app-muted); }
+:where(.module-field--short, .ops-field--short, .field-input--short) { min-width: 0; flex: 0 1 150px; }
+:where(.module-field--wide, .field-input--wide) { min-width: 0; flex: 1 1 260px; }
+:where(.module-field, .ops-field, .field-input) :is(input, select) { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; border: 1px solid var(--app-border); border-radius: 8px; background: var(--app-surface); color: var(--app-text); font-size: 13px; }
+.module-table-wrap, .ops-table-wrap, .field-table-wrap { min-width: 0; overflow-x: auto; padding: 0 18px 18px; }
+.module-table, .ops-table, .field-table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: var(--font-xs); }
 :where(.module-table, .ops-table, .field-table) :is(th, td) { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--app-border); white-space: nowrap; }
 :where(.module-table, .ops-table, .field-table) th { color: var(--app-muted); font-weight: 500; }
 :where(.module-table, .ops-table, .field-table) td strong { display: block; font-weight: 600; }

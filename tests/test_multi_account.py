@@ -153,6 +153,49 @@ class MultiAccountIsolationTest(unittest.TestCase):
         audit = self.get('/api/audit').get_json()['items']
         self.assertTrue(any(item['action'] == 'device_transfer' for item in audit))
 
+    def test_delegates_every_non_ota_permission_and_filters_legacy_ota_grants(self):
+        self.assertEqual(self.login('admin', ADMIN_PASSWORD).status_code, 200)
+        grant_options = {entry['id'] for entry in self.get('/api/users').get_json()['grants']}
+        all_non_ota = accounts.ALL_PERMISSIONS - accounts.OTA_PERMISSIONS
+        self.assertEqual(grant_options | accounts.role_base_permissions('sub_user'), all_non_ota)
+        create = dict(name='delegated-all', role='sub_user', password=SUB_PASSWORD, mustChangePassword=False)
+        self.assertEqual(self.post('/api/users', dict(create, permissions=['ota:read'])).status_code, 400)
+        reply = self.post('/api/users', dict(create, permissions=sorted(grant_options)))
+        self.assertEqual(reply.status_code, 200, reply.get_json())
+        self.assertEqual(set(reply.get_json()['permissions']), all_non_ota)
+        self.platform.find_user('delegated-all')['permissions'].extend(accounts.OTA_PERMISSIONS)
+        self.assertEqual(self.get('/api/ota/active').status_code, 503)  # admissible; gateway disabled in fixture
+        self.logout()
+        self.assertEqual(self.login('delegated-all', SUB_PASSWORD).status_code, 200)
+        self.assertEqual(self.get('/api/settings').status_code, 200)
+        self.assertEqual(self.get('/api/audit').status_code, 200)
+        self.assertEqual(self.get('/api/users').status_code, 200)
+        self.assertEqual(self.get('/api/ota/active').status_code, 403)
+        self.assertEqual(self.post('/api/ota/releases/example/activate', {}).status_code, 403)
+        self.assertEqual(self.post('/api/users', dict(create, name='invalid-admin', role='admin')).status_code, 403)
+        self.assertEqual(self.post('/api/users', dict(create, name='limited-user', permissions=[])).status_code, 200)
+
+    def test_delegated_user_update_rejects_peer_access_and_grant_changes(self):
+        self.assertEqual(self.login('admin', ADMIN_PASSWORD).status_code, 200)
+        update_grants = ['user:update', 'user:read']
+        def create(name, grants):
+            r = self.post('/api/users', dict(name=name, role='sub_user', password=SUB_PASSWORD,
+                                            mustChangePassword=False, permissions=grants))
+            self.assertEqual(r.status_code, 200, r.get_json())
+            return r.get_json()['id']
+        actor = create('delegate-editor', update_grants)
+        peer = create('delegate-peer', update_grants)
+        target = create('delegate-target', [])
+        self.logout()
+        self.assertEqual(self.login('delegate-editor', SUB_PASSWORD).status_code, 200)
+        headers = {'Origin': ORIGIN, 'X-Console-CSRF': self.session_info()['csrf']}
+        def patch(user_id, body):
+            return self.client.patch(f'/api/users/{user_id}', json=body, headers=headers)
+        self.assertEqual(patch(actor, {'displayName': 'self'}).status_code, 403)
+        self.assertEqual(patch(peer, {'displayName': 'peer'}).status_code, 403)
+        self.assertEqual(patch(target, {'permissions': ['system:manage']}).status_code, 403)
+        self.assertEqual(patch(target, {'displayName': 'managed'}).status_code, 200)
+
     def test_permissions_are_only_enforced_on_server(self):
         account = {'id': 'x', 'role': 'viewer'}
         self.assertFalse(accounts.can(account, 'device:control'))

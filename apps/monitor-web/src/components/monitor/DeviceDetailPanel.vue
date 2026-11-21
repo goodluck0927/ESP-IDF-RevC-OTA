@@ -8,6 +8,7 @@ const props = defineProps({
   now: { type: Number, required: true },
   connected: { type: Boolean, default: false },
   stale: { type: Boolean, default: false },
+  canControl: { type: Boolean, default: false },
 })
 const emit = defineEmits(['close', 'select-relay'])
 
@@ -64,7 +65,7 @@ function tone(item) {
       </div>
 
       <button
-        v-if="item.kind === '继电器'"
+        v-if="canControl && item.kind === '继电器'"
         class="m-button primary detailaction"
         type="button"
         @click="emit('select-relay', item.id)"

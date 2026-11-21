@@ -148,6 +148,7 @@ function buildLine(series) {
   return segments.join(' ')
 }
 const line = computed(() => buildLine(points.value))
+const hasGap = computed(() => good.value.some(([time], index) => index > 0 && time - good.value[index - 1][0] > 15_000))
 const compareLines = computed(() => compareSeries.value.map((item) => ({
   ...item,
   d: buildLine(item.points),
@@ -347,6 +348,7 @@ const tableRows = computed(() => good.value.slice(-40).reverse().map(([time, val
         </tbody>
       </table>
     </div>
+    <p v-if="hasGap" class="panelnote">曲线断开表示两次有效上报间隔超过 15 秒。</p>
     <div v-if="compareLines.length" class="panelnote">
       <span v-for="item in compareLines" :key="item.id" class="compare-chip">
         <i class="legend legend--compare" />{{ item.name }}

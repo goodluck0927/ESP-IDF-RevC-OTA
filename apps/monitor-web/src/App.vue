@@ -1,28 +1,54 @@
 <script setup>
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import NetworkBanner from './components/ui/NetworkBanner.vue'
+import WorkspaceLoadState from './components/ui/WorkspaceLoadState.vue'
+import { clearWorkspaceReload, workspaceRecoveryKey, workspaceReloadMarker } from './workspace-recovery.js'
+import { network } from './offline.js'
 import { flagStore } from './feature-flags'
 import { api, session, restore, signOut } from './stores/session'
-import { can } from './permissions'
 import { WORKSPACES, visibleWorkspaces as visibleWorkspacesFor, workspaceName } from './workspaces'
 import { applyThemePreference, configureThemePersistence, destroyThemeManager, resetThemePreference, saveThemePreference, themeState, toggleLightDark } from './theme-manager'
 import { canToggleTheme, nextWallboardPage, shouldRotateWallboard, themeDefinition } from './theme-preferences'
 
+import { liquidGlass as vLiquidGlass } from './liquid-glass'
+import { glassDrag as vGlassDrag } from './glass-drag'
+
 const LoginView = defineAsyncComponent(() => import('./views/LoginView.vue'))
 const CommandPalette = defineAsyncComponent(() => import('./components/ui/CommandPalette.vue'))
-const Dashboard = defineAsyncComponent(() => import('./views/Dashboard.vue'))
-const PlatformView = defineAsyncComponent(() => import('./views/PlatformView.vue'))
-const AnalysisView = defineAsyncComponent(() => import('./views/AnalysisView.vue'))
-const ReportView = defineAsyncComponent(() => import('./views/ReportView.vue'))
-const SceneView = defineAsyncComponent(() => import('./views/SceneView.vue'))
-const OperationsView = defineAsyncComponent(() => import('./views/OperationsView.vue'))
-const FieldOpsView = defineAsyncComponent(() => import('./views/FieldOpsView.vue'))
-const VisionView = defineAsyncComponent(() => import('./views/VisionView.vue'))
-const SystemView = defineAsyncComponent(() => import('./views/SystemView.vue'))
-const UserManagement = defineAsyncComponent(() => import('./views/UserManagement.vue'))
-const AccountView = defineAsyncComponent(() => import('./views/AccountView.vue'))
+function loadWorkspace(loader) {
+  return defineAsyncComponent({
+    async loader() {
+      const recoveryKey = workspaceRecoveryKey(window.location)
+      const previousMarker = workspaceReloadMarker(recoveryKey)
+      const component = await loader()
+      clearWorkspaceReload(recoveryKey, previousMarker)
+      return component
+    },
+    loadingComponent: WorkspaceLoadState,
+    errorComponent: WorkspaceLoadState,
+    delay: 0,
+    timeout: 15_000,
+  })
+}
+
+const Dashboard = loadWorkspace(() => import('./views/Dashboard.vue'))
+const PlatformView = loadWorkspace(() => import('./views/PlatformView.vue'))
+const AnalysisView = loadWorkspace(() => import('./views/AnalysisView.vue'))
+const SceneView = loadWorkspace(() => import('./views/SceneView.vue'))
+const OperationsView = loadWorkspace(() => import('./views/OperationsView.vue'))
+const FieldOpsView = loadWorkspace(() => import('./views/FieldOpsView.vue'))
+const VisionView = loadWorkspace(() => import('./views/VisionView.vue'))
+const SystemView = loadWorkspace(() => import('./views/SystemView.vue'))
+const UserManagement = loadWorkspace(() => import('./views/UserManagement.vue'))
+const AccountView = loadWorkspace(() => import('./views/AccountView.vue'))
 const error = ref('')
-const workspace = ref('monitor')
+const route = ref(readWorkspace())
+const restoring = ref(false)
+const accountButton = ref(null)
+const accountPanel = ref(null)
+const workspaceNav = ref(null)
+const signingOut = ref(false)
+const accountError = ref('')
 const globalSearch = ref('')
 const commandOpen = ref(false)
 const accountOpen = ref(false)
@@ -57,6 +83,33 @@ const workspaceView = computed(() => {
 })
 
 const visibleWorkspaces = computed(() => visibleWorkspacesFor(session, pluginState.value))
+const workspace = computed(() => {
+  if (session.mustChangePassword || (session.twoFactorSetupRequired && session.role === 'admin')) return 'account'
+  return visibleWorkspaces.value.find(item => item.id === route.value.id)?.id
+    || visibleWorkspaces.value.find(item => item.id === 'monitor')?.id
+    || 'account'
+})
+const isMonitorView = computed(() => workspaceView.value === Dashboard)
+const workspaceProps = computed(() => {
+  if (isMonitorView.value) {
+    return {
+      hasAnalysisWorkspace: visibleWorkspaces.value.some(item => item.id === 'analysis'),
+    }
+  }
+  if (workspaceView.value === SceneView) return { globalSearch: globalSearch.value, context: route.value }
+  if (workspaceView.value === AnalysisView) return { canOpenAutomation: visibleWorkspaces.value.some(item => item.id === 'automation'), onOpenRules: openRelatedRules }
+  return {}
+})
+const searchPlaceholder = computed(() => workspaceView.value === SceneView ? '搜索场景名称或描述' : '')
+
+watch(workspace, () => {
+  globalSearch.value = ''
+  nextTick(() => workspaceNav.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+}, { flush: 'post' })
+
+watch([workspace, visibleWorkspaces, () => session.user, () => route.value.id], () => {
+  if (session.user && workspace.value !== route.value.id) setWorkspace(workspace.value, {}, true)
+}, { flush: 'post' })
 
 
 const workspaceLabel = computed(() => workspaceName(workspace.value))
@@ -64,20 +117,24 @@ const wallboard = computed(() => themeState.resolved === 'wallboard')
 const currentTheme = computed(() => themeDefinition(themeState.resolved))
 const clockText = computed(() => clock.value.toLocaleTimeString('zh-CN', { hour12: false }))
 
-// 支持 #monitor / #analysis / #automation / #system 深链，PWA 快捷方式据此直达工作区。
-const WORKSPACE_HASHES = ['platform', 'monitor', 'analysis', 'automation', 'operations', 'field', 'vision', 'users', 'account', 'system']
-
-function workspaceFromHash() {
-  const key = (window.location.hash || '').replace(/^#\/?/, '')
-  return WORKSPACE_HASHES.includes(key) ? key : ''
+function readWorkspace() {
+  const [id, query] = window.location.hash.replace(/^#\/?/, '').split('?')
+  const params = new URLSearchParams(query)
+  return { id: id || 'monitor', metric: params.get('metric') || '', device: params.get('device') || '' }
 }
 
-// 切换工作区时同步地址栏，便于收藏与 PWA 快捷方式直达；不写入历史记录。
-function setWorkspace(id) {
-  if (session.twoFactorSetupRequired && session.role === 'admin') id = 'account'
-  workspace.value = id
-  const next = `#${id}`
-  if (window.location.hash !== next) window.history.replaceState(null, '', next)
+function setWorkspace(id, context = {}, replace = false) {
+  if (!visibleWorkspaces.value.some(item => item.id === id)) return
+  const params = new URLSearchParams()
+  if (context.metric) params.set('metric', context.metric)
+  if (context.device) params.set('device', context.device)
+  const next = `#${id}${params.size ? `?${params}` : ''}`
+  if (window.location.hash !== next) window.history[replace ? 'replaceState' : 'pushState'](null, '', next)
+  onHashChange()
+}
+
+function openRelatedRules(context) {
+  setWorkspace('automation', context)
 }
 
 function syncRotation() {
@@ -90,7 +147,7 @@ function syncRotation() {
   rotationTimer = window.setInterval(() => {
     const editing = !canToggleTheme(document.activeElement)
     if (!shouldRotateWallboard({ theme: themeState.resolved, hidden: pageHidden.value, reducedMotion: reducedMotion.value, editing })) return
-    setWorkspace(nextWallboardPage(workspace.value, visibleWorkspaces.value.map(item => item.id)))
+    setWorkspace(nextWallboardPage(workspace.value, visibleWorkspaces.value.map(item => item.id)), {}, true)
   }, themeState.wallboardIntervalSeconds * 1000)
 }
 
@@ -127,30 +184,59 @@ watch(() => session.themePreference, value => {
   if (session.user && value) applyThemePreference(value)
 }, { immediate: true })
 watch(() => session.user, (user, previous) => {
-  if (!user && previous) resetThemePreference()
+  if (!user && previous) {
+    resetThemePreference()
+    closeAccount(false)
+    commandOpen.value = false
+    globalSearch.value = ''
+    window.history.replaceState(null, '', '#monitor')
+    onHashChange()
+  }
 })
 watch([wallboard, () => themeState.wallboardIntervalSeconds, () => session.user], syncRotation)
 
 function onHashChange() {
-  const next = workspaceFromHash()
-  if (next) setWorkspace(next)
+  route.value = readWorkspace()
 }
 
-function openUserManagement() {
+async function toggleAccount() {
+  if (accountOpen.value) return closeAccount()
+  accountError.value = ''
+  accountOpen.value = true
+  await nextTick()
+  accountPanel.value?.querySelector('button')?.focus()
+}
+
+function closeAccount(restoreFocus = true) {
   accountOpen.value = false
-  setWorkspace(can(session, 'user:read') ? 'users' : 'system')
+  if (restoreFocus) accountButton.value?.focus()
 }
 
-// 管理员重置密码后必须先改密，否则写操作会被服务端拒绝；界面直接引导到账户页。
-watch(() => session.mustChangePassword, (flag) => {
-  if (flag) setWorkspace('account')
-})
+function openAccountPage(id) {
+  closeAccount()
+  setWorkspace(id)
+}
 
-watch(() => session.twoFactorSetupRequired, (flag) => {
-  if (flag && session.role === 'admin') setWorkspace('account')
-}, { immediate: true })
+async function logOut() {
+  signingOut.value = true
+  accountError.value = ''
+  try {
+    await signOut()
+    await nextTick()
+    document.querySelector('input[autocomplete="username"]')?.focus()
+  } catch (cause) {
+    accountError.value = cause.message
+  } finally {
+    signingOut.value = false
+  }
+}
 
 function onGlobalKey(event) {
+  if (event.key === 'Escape' && accountOpen.value) {
+    event.preventDefault()
+    closeAccount()
+    return
+  }
   if (onThemeShortcut(event)) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && commandEnabled.value) {
     event.preventDefault()
@@ -161,9 +247,12 @@ function onGlobalKey(event) {
     commandOpen.value = false
     return
   }
-  if (event.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) {
+  if (event.key === '/' && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) || event.target?.isContentEditable || accountOpen.value || document.querySelector('dialog[open]')) return
+    const input = document.querySelector('.global-search input')
+    if (!input) return
     event.preventDefault()
-    document.querySelector('.global-search input')?.focus()
+    input.focus()
   }
 }
 
@@ -173,24 +262,34 @@ function onCommandSelect(command) {
 }
 
 async function init() {
+  if (restoring.value) return
+  restoring.value = true
   error.value = ''
   try {
     await restore()
-    await loadPluginState()
   } catch {
     error.value = '暂时无法连接本机服务'
+  } finally {
+    restoring.value = false
   }
 }
 
-// 读取服务端功能开关；读取失败时按全部启用处理，不影响监控入口。
-async function loadPluginState() {
+watch(() => network.online, online => {
+  if (online && !session.ready) init()
+})
+
+watch(() => session.user, async (user, _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  pluginState.value = {}
+  if (!user) return
   try {
     const reply = await api('r7/governance/plugins/state')
-    pluginState.value = reply.plugins || {}
+    if (current && session.user === user) pluginState.value = reply.plugins || {}
   } catch {
-    pluginState.value = {}
+    // 功能开关暂不可读时继续按会话权限显示页面。
   }
-}
+}, { immediate: true })
 
 onMounted(() => {
   init()
@@ -202,8 +301,6 @@ onMounted(() => {
     commandEnabled.value = state.commandPalette
     if (!state.commandPalette) commandOpen.value = false
   })
-  const initial = workspaceFromHash()
-  if (initial) workspace.value = initial
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKey)
@@ -218,53 +315,62 @@ onUnmounted(() => {
 
 <template>
   <div v-if="!session.ready" class="startup" role="status">
-    {{ error || '正在连接本机控制台…' }}
-    <button v-if="error" class="m-button" @click="init">重试</button>
+    {{ !network.online ? '网络已断开，恢复连接后会自动重试。' : error || '正在连接本机控制台…' }}
+    <button v-if="error && network.online" class="m-button" @click="init">重试</button>
   </div>
   <div v-else-if="session.user" class="app-shell">
-    <header class="workspace-bar">
+    <header class="workspace-bar" :class="{ 'workspace-scene': !wallboard }">
       <div class="workspace-brand">
         <strong>智云物联空间</strong>
         <small>{{ workspaceLabel }}</small>
       </div>
-      <nav v-if="!wallboard" class="workspace-nav" aria-label="一级工作区导航">
-        <button
-          v-for="w in visibleWorkspaces"
-          :key="w.id"
-          type="button"
-          :class="{ selected: workspace === w.id }"
-          :aria-current="workspace === w.id ? 'page' : undefined"
-          @click="setWorkspace(w.id)"
-        >
-          <span>{{ w.name }}</span>
-        </button>
-      </nav>
-      <button v-if="!wallboard" type="button" class="account-menu" @click="accountOpen = !accountOpen">
-        <span>{{ session.displayName || session.user }}</span>
-      </button>
-      <label v-if="!wallboard" class="global-search">
-        <input v-model="globalSearch" type="search" placeholder="搜索设备、传感器、规则、告警或设置" aria-label="全局搜索" />
+      <div v-if="!wallboard" v-liquid-glass class="workspace-nav-frame glass-surface">
+        <nav ref="workspaceNav" v-glass-drag="setWorkspace" class="workspace-nav" aria-label="一级工作区导航">
+          <button
+            v-for="w in visibleWorkspaces"
+            :key="w.id"
+            :data-workspace="w.id"
+            type="button"
+            :class="{ selected: workspace === w.id }"
+            :aria-current="workspace === w.id ? 'page' : undefined"
+            @click="setWorkspace(w.id)"
+          >
+            <span>{{ w.name }}</span>
+          </button>
+        </nav>
+      </div>
+      <label v-if="!wallboard && searchPlaceholder" v-liquid-glass class="global-search glass-surface glass-tinted">
+        <input
+          v-model="globalSearch"
+          type="search"
+          :placeholder="searchPlaceholder"
+          :aria-label="searchPlaceholder"
+        />
         <kbd>/</kbd>
       </label>
+      <button v-if="!wallboard" ref="accountButton" v-liquid-glass type="button" class="account-menu glass-surface"
+        :aria-expanded="accountOpen" :aria-controls="accountOpen ? 'workspace-account-panel' : undefined" @click="toggleAccount">
+        <span>{{ session.displayName || session.user }}</span>
+      </button>
       <div v-if="wallboard" class="wallboard-clock">
         <small>大屏值守 · {{ currentTheme.label }} · {{ themeState.wallboardIntervalSeconds }} 秒轮播</small>
         <time :datetime="clock.toISOString()">{{ clockText }}</time>
         <button type="button" class="m-button" @click="setWorkspace('account')">退出大屏</button>
       </div>
+      <div v-if="accountOpen" id="workspace-account-panel" ref="accountPanel" v-liquid-glass class="account-panel glass-surface glass-tinted" role="group" aria-label="账户菜单">
+        <strong>{{ session.displayName || session.user }}</strong>
+        <small>{{ session.role === 'admin' ? '管理员' : session.role === 'auditor' ? '审计员' : '子用户' }}</small>
+        <button v-if="visibleWorkspaces.some(item => item.id === 'users')" type="button" @click="openAccountPage('users')">用户管理</button>
+        <button type="button" @click="openAccountPage('account')">我的账户</button>
+        <button type="button" :disabled="signingOut" @click="logOut">{{ signingOut ? '正在退出…' : '退出登录' }}</button>
+        <span v-if="accountError" role="alert">{{ accountError }}</span>
+      </div>
     </header>
     <CommandPalette v-if="commandEnabled" :open="commandOpen" @close="commandOpen = false" @select="onCommandSelect" />
     <NetworkBanner />
-    <Transition name="workspace-fade" mode="out-in">
-      <component :is="workspaceView" :key="workspace" :global-search="globalSearch" />
-    </Transition>
+    <!-- 工作区允许多个根节点，切换不能等待旧视图的退场回调。 -->
+    <component :is="workspaceView" :key="workspace" v-bind="workspaceProps" />
     <p class="theme-toast" role="status" aria-live="polite" :class="{ 'is-error': themeNotice.includes('未保存') }">{{ themeNotice }}</p>
-    <div v-if="accountOpen" class="account-panel" role="dialog" aria-label="账户菜单">
-      <strong>{{ session.displayName || session.user }}</strong>
-      <small>{{ session.role === 'admin' ? '管理员 · 全部设备' : '子用户 · 我的设备' }}</small>
-      <button v-if="can(session, 'user:read')" type="button" @click="openUserManagement">用户管理</button>
-      <button type="button" @click="accountOpen = false; setWorkspace('account')">我的账户</button>
-      <button type="button" @click="signOut(); accountOpen = false">退出登录</button>
-    </div>
   </div>
   <LoginView v-else />
 </template>
@@ -306,6 +412,7 @@ onUnmounted(() => {
 .workspace-nav {
   display: flex;
   gap: 6px;
+  min-width: 0;
   overflow-x: auto;
   scroll-snap-type: x proximity;
   scrollbar-width: none;
@@ -344,12 +451,12 @@ onUnmounted(() => {
   position: relative;
   display: flex;
   align-items: center;
-  margin-left: auto;
+  margin-left: 0;
 }
 
 .global-search input {
   min-height: 44px;
-  min-width: 200px;
+  width: clamp(140px, 15vw, 220px);
   padding: 0 34px 0 12px;
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
@@ -366,6 +473,12 @@ onUnmounted(() => {
 }
 
 .account-menu {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-height: 44px;
   min-width: 44px;
   padding: 0 14px;
@@ -378,13 +491,15 @@ onUnmounted(() => {
 }
 
 .account-panel {
-  position: fixed;
-  top: 64px;
-  right: 18px;
+  position: absolute;
+  top: calc(100% + 4px);
+  right: var(--space-4);
   z-index: 40;
   display: grid;
   gap: var(--space-2);
-  min-width: 220px;
+  width: min(260px, calc(100vw - 36px));
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   padding: var(--space-3);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -422,23 +537,26 @@ onUnmounted(() => {
 .theme-toast { position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: 60; max-width: min(420px, calc(100vw - 32px)); padding: var(--space-3); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-surface); box-shadow: var(--shadow-popover); color: var(--status-online-fg); }
 .theme-toast.is-error { color: var(--status-error-fg); background: var(--status-error-bg); }
 .wallboard-clock button { min-height: var(--control-height); }
-.workspace-fade-enter-active, .workspace-fade-leave-active { transition: opacity var(--transition-normal) ease; }
-.workspace-fade-enter-from, .workspace-fade-leave-to { opacity: 0; }
 
 @media (max-width: 860px) {
   .workspace-bar {
-    flex-wrap: wrap;
-    gap: 10px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
   }
 
-  .workspace-nav {
-    order: 3;
+  .workspace-nav-frame {
+    grid-area: 2 / 1 / 3 / -1;
     width: 100%;
   }
 
   .global-search {
+    grid-column: 1 / -1;
     margin-left: 0;
   }
+
+  .account-menu { grid-area: 1 / 2; justify-self: end; max-width: min(42vw, 12rem); }
+  .workspace-brand { overflow-wrap: anywhere; }
 
   .global-search input {
     min-width: 0;
@@ -454,6 +572,5 @@ onUnmounted(() => {
   .account-panel {
     animation: none;
   }
-  .workspace-fade-enter-active, .workspace-fade-leave-active { transition: none; }
 }
 </style>

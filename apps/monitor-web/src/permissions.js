@@ -32,7 +32,9 @@ export const PERMISSION_LABELS = {
 
 export function can(session, permission) {
   if (!session?.user) return false
-  if (session.isAdmin || session.role === 'admin') return true
+  if (session.role === 'admin') return true
+  if (permission.startsWith('ota:')) return false
+  if (session.isAdmin) return true
   return Boolean((session.permissions || []).includes(permission))
 }
 

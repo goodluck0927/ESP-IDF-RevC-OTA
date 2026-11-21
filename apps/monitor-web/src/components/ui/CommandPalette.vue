@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { liquidGlass as vLiquidGlass } from '../../liquid-glass'
 import { BASE_COMMANDS, filterCommands } from '../../command-palette.js'
 
 const props = defineProps({
@@ -69,7 +70,7 @@ function onGlobalKey(event) {
 
 <template>
   <div v-if="open" class="palette-backdrop" @keydown="onBackdropKeydown" @click.self="emit('close')">
-    <section class="palette" role="dialog" aria-modal="true" aria-label="全局命令面板">
+    <section v-liquid-glass class="palette glass-surface glass-tinted" role="dialog" aria-modal="true" aria-label="全局命令面板">
       <input
         ref="inputRef"
         v-model="query"

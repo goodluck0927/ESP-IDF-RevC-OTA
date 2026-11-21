@@ -224,8 +224,8 @@ test('空白场景带一个默认指标条件与默认策略', () => {
 
 test('规则冲突检测识别同一设备相同字段的相反动作', () => {
   const rules = [
-    { id: 'a', target: 'fan1', action: 'on', sensor: 'temperature', enabled: true },
-    { id: 'b', target: 'fan1', action: 'off', sensor: 'temperature', enabled: true },
+    { id: 'a', target: 'fan1', action: 'on', sensor: 'temperature', operator: '>=', threshold: 25, enabled: true },
+    { id: 'b', target: 'fan1', action: 'off', sensor: 'temperature', operator: '>=', threshold: 25, enabled: true },
   ]
   const conflicts = detectRuleConflicts(rules)
   assert.equal(conflicts.length, 1)
@@ -234,15 +234,39 @@ test('规则冲突检测识别同一设备相同字段的相反动作', () => {
 
 test('规则冲突检测忽略停用规则、不同设备与相同动作', () => {
   assert.equal(detectRuleConflicts([
-    { id: 'a', target: 'fan1', action: 'on', sensor: 'temperature', enabled: false },
-    { id: 'b', target: 'fan1', action: 'off', sensor: 'temperature', enabled: true },
+    { id: 'a', target: 'fan1', action: 'on', sensor: 'temperature', operator: '>=', threshold: 25, enabled: false },
+    { id: 'b', target: 'fan1', action: 'off', sensor: 'temperature', operator: '>=', threshold: 25, enabled: true },
   ]).length, 0)
   assert.equal(detectRuleConflicts([
-    { id: 'a', target: 'fan1', action: 'on', sensor: 'temperature', enabled: true },
-    { id: 'b', target: 'pump1', action: 'off', sensor: 'temperature', enabled: true },
+    { id: 'a', target: 'fan1', action: 'on', sensor: 'temperature', operator: '>=', threshold: 25, enabled: true },
+    { id: 'b', target: 'pump1', action: 'off', sensor: 'temperature', operator: '>=', threshold: 25, enabled: true },
   ]).length, 0)
   assert.equal(detectRuleConflicts([
-    { id: 'a', target: 'fan1', action: 'on', sensor: 'temperature', enabled: true },
-    { id: 'b', target: 'fan1', action: 'on', sensor: 'temperature', enabled: true },
+    { id: 'a', target: 'fan1', action: 'on', sensor: 'temperature', operator: '>=', threshold: 25, enabled: true },
+    { id: 'b', target: 'fan1', action: 'on', sensor: 'temperature', operator: '>=', threshold: 25, enabled: true },
   ]).length, 0)
+})
+
+test('规则冲突根据阈值交集判断，包括空档、临界值和等于条件', () => {
+  const cases = [
+    ['<', 20, '>=', 21, false],
+    ['<', 20, '>=', 20, false],
+    ['<=', 20, '>=', 20, true],
+    ['<=', 20, '>', 20, false],
+    ['<', 21, '>', 20, true],
+    ['=', 20.5, '>', 20, true],
+    ['=', 20, '<', 20, false],
+    ['=', 20, '=', 21, false],
+    ['=', 20, '=', 20, true],
+    ['<', 20, '>=', null, false],
+  ]
+  for (const [first, a, second, b, overlap] of cases) {
+    const sensor = 'illuminance'
+    const target = 'lamp1'
+    const left = { id: 'on', target, sensor, action: 'on', operator: first, threshold: a }
+    const right = { id: 'off', target, sensor, action: 'off', operator: second, threshold: b }
+    const label = `${first} ${a} / ${second} ${b}`
+    assert.equal(detectRuleConflicts([left, right]).length, Number(overlap), label)
+    assert.equal(detectRuleConflicts([right, left]).length, Number(overlap), label)
+  }
 })

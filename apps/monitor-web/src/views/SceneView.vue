@@ -1,5 +1,6 @@
 <script setup>
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { liquidGlass as vLiquidGlass } from '../liquid-glass'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 const RuleChain = defineAsyncComponent(() => import('./RuleChain.vue'))
 const NotifyView = defineAsyncComponent(() => import('./NotifyView.vue'))
@@ -40,6 +41,7 @@ const simulation = ref(null)
 const section = ref('scenes')
 
 const props = defineProps({
+  context: { type: Object, default: () => ({}) },
   globalSearch: { type: String, default: '' },
 })
 
@@ -49,6 +51,10 @@ const sections = [
   { id: 'rules', name: '规则链', description: '传感器条件触发的继电器动作' },
   { id: 'notify', name: '通知与值班', description: '告警生命周期、通知策略与值班记录' },
 ]
+
+watch(() => props.context.metric, metric => {
+  if (metric) section.value = 'rules'
+}, { immediate: true })
 
 const selected = computed(() => scenes.value.find(scene => scene.id === selectedId.value) || null)
 const deviceName = computed(() => {
@@ -305,22 +311,25 @@ onMounted(async () => {
 </script>
 
 <template>
-  <nav class="automation-tabs" role="tablist" aria-label="自动化中心子功能">
-    <button
-      v-for="item in sections"
-      :key="item.id"
-      type="button"
-      role="tab"
-      :aria-selected="section === item.id"
-      :class="{ 'is-active': section === item.id }"
-      @click="section = item.id"
-    >
-      <span>{{ item.name }}</span>
-      <small>{{ item.description }}</small>
-    </button>
-  </nav>
+  <div v-liquid-glass class="glass-local-scene glass-content-tabs">
+    <span class="glass-material" aria-hidden="true"></span>
+    <nav class="automation-tabs glass-tab-scroll" role="tablist" aria-label="自动化中心子功能">
+      <button
+        v-for="item in sections"
+        :key="item.id"
+        type="button"
+        role="tab"
+        :aria-selected="section === item.id"
+        :class="{ 'is-active': section === item.id }"
+        @click="section = item.id"
+      >
+        <span>{{ item.name }}</span>
+        <small>{{ item.description }}</small>
+      </button>
+    </nav>
+  </div>
 
-  <section class="panel" v-if="section === 'scenes'">
+  <section class="panel glass-scene-panel" v-if="section === 'scenes'">
     <div class="panelhead">
       <div>
         <h2>自动化场景中心</h2>
@@ -459,25 +468,11 @@ onMounted(async () => {
     </div>
   </section>
 
-  <RuleChain v-else-if="section === 'rules'" />
+  <RuleChain v-else-if="section === 'rules'" :metric="context.metric" :source-device="context.device" />
   <NotifyView v-else />
 </template>
 
 <style scoped>
-.automation-tabs {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-  padding: 2px;
-  overflow-x: auto;
-  scroll-snap-type: x proximity;
-  scrollbar-width: none;
-}
-
-.automation-tabs::-webkit-scrollbar {
-  display: none;
-}
-
 .automation-tabs button {
   flex: 0 0 auto;
   min-height: 44px;
@@ -485,13 +480,11 @@ onMounted(async () => {
   gap: 2px;
   padding: 6px 14px;
   border: 1px solid var(--app-border);
-  border-radius: var(--radius-md);
   background: var(--app-surface);
   color: var(--app-muted);
   font-size: var(--font-xs);
   text-align: left;
   cursor: pointer;
-  scroll-snap-align: center;
   transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
 }
 
@@ -520,6 +513,7 @@ onMounted(async () => {
 }
 
 .scene-toolbar {
+  padding-block-start: 12px;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;

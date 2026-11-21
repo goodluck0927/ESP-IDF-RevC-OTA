@@ -77,19 +77,18 @@ ROLE_PERMISSIONS = {
     }),
 }
 
-# 子用户可由管理员逐项开关的能力，其余权限一律不可授予。
-SUB_USER_GRANTS = (
-    'device:create',
-    'device:update',
-    'device:delete',
-    'device:control',
-    'alert:acknowledge',
-    'rule:write',
-    'ota:read',
-    'ota:execute',
-    'report:export',
-    'field:manage',
-)
+# 基础读取权限随角色提供。其余非 OTA 权限可由管理员下发。
+OTA_PERMISSIONS = frozenset({'ota:read', 'ota:execute'})
+SUB_USER_GRANTS = tuple(permission for permission in PERMISSIONS
+                        if permission not in OTA_PERMISSIONS | ROLE_PERMISSIONS['sub_user'])
+
+
+def can_manage_user(actor, target):
+    """委派的用户管理不能接管自己、管理员或同级/更高权限的账户。"""
+    if is_admin(target):
+        return False
+    return is_admin(actor) or (actor.get('id') != target.get('id')
+                               and permissions_of(target) < permissions_of(actor))
 
 
 def normalize_grants(values):

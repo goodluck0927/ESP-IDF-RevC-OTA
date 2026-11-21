@@ -1,0 +1,288 @@
+:root {
+  --color-paper: #f3f2ed;
+  --color-ink: #202929;
+  --color-glass-scene: #25414a;
+  --color-glass-mist: #e4efeb;
+  --color-glass-glint: #fff;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+:root:is([data-theme="light"], [data-theme="compact"]) {
+  --color-bg-page: var(--color-paper);
+  --color-bg-surface: #fcfcfa;
+  --color-text-primary: var(--color-ink);
+  --color-focus: #557b79;
+}
+
+:root:is([data-theme="light"], [data-theme="dark"]) .app-shell .panel {
+  border-radius: 24px;
+  border-color: var(--color-border);
+}
+
+/* The lines behind the controls are part of the scene sampled by the filter. */
+:is(.workspace-bar.workspace-scene, .glass-local-scene) {
+  --glass-line: rgb(65 102 101 / 24%);
+  --glass-scene: var(--color-glass-mist);
+  --glass-base: rgb(252 252 250 / 48%);
+  --glass-border: rgb(49 82 82 / 24%);
+  background:
+    repeating-linear-gradient(115deg, transparent 0 11px, var(--glass-line) 12px, transparent 13px 22px),
+    linear-gradient(95deg, var(--color-bg-surface), var(--glass-scene) 66%, var(--color-bg-surface));
+}
+
+.workspace-bar.workspace-scene {
+  padding-inline: max(var(--space-4), env(safe-area-inset-left)) max(var(--space-4), env(safe-area-inset-right));
+}
+
+:is([data-theme="dark"], [data-theme="vision"]) :is(.workspace-bar.workspace-scene, .glass-local-scene) {
+  --glass-line: rgb(204 236 231 / 22%);
+  --glass-scene: var(--color-glass-scene);
+  --glass-base: rgb(255 255 255 / 12%);
+  --glass-border: rgb(231 249 248 / 28%);
+  --glass-highlight: rgb(255 255 255 / 48%);
+}
+
+.glass-surface {
+  position: relative;
+  z-index: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border, var(--color-border));
+  background: transparent;
+}
+
+.glass-surface::before,
+.glass-material {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  content: '';
+  pointer-events: none;
+  background: var(--glass-base, var(--color-bg-surface));
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: var(--glass-filter, blur(6px));
+  box-shadow: inset 0 1px 0 var(--glass-highlight, rgb(255 255 255 / 72%));
+}
+
+/* Interior controls share the header material. Dense data stays on the solid panel. */
+.glass-local-scene:has(> .glass-material) { position: relative; z-index: 0; }
+.glass-workspace .datebox.glass-local-scene,
+.glass-workspace .panel-actions.glass-local-scene,
+.glass-content-tabs {
+  padding: 4px 8px;
+  border: 1px solid var(--glass-border);
+  border-radius: 24px;
+}
+.glass-content-tabs { min-width: 0; margin: 0 18px 16px; padding: 0; }
+.glass-content-tabs:has(.automation-tabs) { margin-inline: 0; }
+.glass-content-tabs > .glass-material { clip-path: inset(0 round 23px); }
+.glass-content-tabs .glass-tab-scroll {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scroll-padding-inline: 8px;
+  scrollbar-width: none;
+  padding: 6px 8px;
+  margin: 0;
+}
+.glass-tab-scroll > button { flex: 0 0 auto; white-space: nowrap; }
+.glass-workspace .rail.glass-local-scene {
+  padding-inline: 12px;
+  background-color: var(--color-bg-surface-2);
+  background-size: 100% 285px;
+  background-repeat: no-repeat;
+}
+.grant-toolbar button { border-radius: var(--radius-pill); min-height: 44px; }
+@media (max-width: 670px) {
+  .glass-workspace .datebox.glass-local-scene { flex-wrap: wrap; }
+  .glass-workspace .rail .glass-local-nav { mask-image: none; }
+}
+.glass-workspace .rail .glass-local-nav { padding: 4px; border-radius: 20px; }
+.glass-workspace .rail .glass-local-nav button,
+.glass-content-tabs button { border-radius: var(--radius-pill); min-height: 44px; }
+.glass-workspace .rail .glass-local-nav button:not(.selected),
+.glass-content-tabs button:not(.is-active) { background: transparent; }
+.glass-workspace .rail .glass-local-nav button:hover,
+.glass-content-tabs button:hover { background: var(--color-accent-soft); }
+.glass-workspace .metric { border-radius: 24px; }
+.glass-scene-panel > .panelhead { border-bottom: 1px solid var(--color-border); }
+.glass-local-scene button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+
+.glass-defs { position: absolute; width: 0; height: 0; pointer-events: none; }
+
+.workspace-nav-frame {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 56px;
+  padding: 3px 5px;
+  box-shadow: 0 8px 24px rgb(19 37 41 / 12%);
+}
+
+.workspace-nav-frame .workspace-nav { padding: 2px; }
+.workspace-brand { flex-shrink: 0; }
+.workspace-brand small { font-size: 12px; }
+.workspace-nav [aria-current="page"] { touch-action: pan-y; }
+.workspace-nav, .account-menu { user-select: none; }
+.workspace-nav button { min-width: 44px; }
+.workspace-nav button, .account-menu.glass-surface {
+  transition: transform 420ms cubic-bezier(.24, 1.35, .45, 1), background-color 160ms ease;
+}
+.workspace-nav button:active, .account-menu.glass-surface:active {
+  transform: scale(.96);
+  transition-duration: 110ms;
+}
+/* Slide the selected surface underneath the stationary destination labels. */
+.workspace-nav button.selected { position: relative; z-index: 0; }
+.workspace-nav button.selected::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -1px;
+  border: 1px solid var(--color-accent);
+  border-radius: inherit;
+  background: var(--color-accent-soft);
+  pointer-events: none;
+  transform: translateX(0);
+  transition: transform 420ms cubic-bezier(.24, 1.35, .45, 1);
+}
+.workspace-nav:has(.glass-preview) button.selected {
+  background: transparent;
+  border-color: transparent;
+  transform: none;
+  z-index: auto;
+}
+.workspace-nav:has(.glass-preview) button.selected::before {
+  transform: translateX(var(--glass-shift, 0px)) scaleX(1.04);
+  opacity: .78;
+  transition: none;
+}
+.workspace-nav button span { position: relative; }
+.workspace-nav button.glass-preview { color: var(--color-text-primary); }
+.workspace-nav button:focus-visible, .account-menu:focus-visible, .account-panel button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -3px;
+}
+.account-menu.glass-surface { background: transparent; }
+.account-menu.glass-surface:hover { --glass-highlight: var(--color-glass-glint); }
+
+.glass-surface.glass-tinted {
+  --glass-base: rgb(239 245 242 / 86%);
+  color: var(--color-ink);
+  background: transparent;
+}
+
+.global-search.glass-tinted { flex-shrink: 0; }
+.global-search.glass-tinted input {
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--color-ink);
+}
+.global-search input:focus { outline: 2px solid #557b79; outline-offset: -2px; }
+.global-search.glass-tinted input::placeholder, .global-search.glass-tinted kbd { color: #495b56; }
+.global-search kbd { pointer-events: none; }
+.global-search:has(input:not(:placeholder-shown)) kbd { display: none; }
+
+.account-panel.glass-tinted, .palette.glass-tinted {
+  --color-text-primary: var(--color-ink);
+  --color-text-secondary: #495b56;
+  --color-bg-surface-2: #fcfcfa;
+  --color-accent-soft: var(--color-glass-mist);
+  --color-border: #b5c6c1;
+  --color-focus: #557b79;
+  --app-accent: var(--color-focus);
+  border-radius: 28px;
+  box-shadow: 0 16px 40px rgb(19 37 41 / 18%);
+}
+.account-panel.glass-tinted {
+  --glass-base: rgb(239 245 242 / 94%);
+  position: absolute;
+  z-index: 1;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+.palette.glass-tinted { overflow: hidden; }
+
+@media (max-width: 860px) {
+  .workspace-brand { overflow: hidden; }
+}
+
+:is([data-theme="outdoor"], [data-theme="contrast"]) :is(.workspace-bar.workspace-scene, .glass-local-scene) {
+  background: var(--color-bg-surface);
+}
+:is([data-theme="outdoor"], [data-theme="contrast"]) .glass-surface::before,
+:is([data-theme="outdoor"], [data-theme="contrast"]) .glass-material {
+  background: var(--color-bg-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :is(.workspace-bar.workspace-scene, .glass-local-scene) { background: var(--color-bg-surface); }
+  .glass-surface::before, .glass-material {
+    background: var(--color-bg-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+  .glass-surface.glass-tinted::before { background: #fcfcfa; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-nav button, .workspace-nav button.selected::before, .account-menu.glass-surface { transform: none !important; }
+  .workspace-nav button.glass-preview { background: var(--color-accent-soft); }
+}
+
+.user-management {
+  display: grid;
+  gap: 12px;
+}
+
+.user-table-wrap { margin-inline: 18px; overflow: auto; }
+.user-table-wrap .system-table { min-width: 640px; }
+.grant-panel { grid-column: 1 / -1; min-width: 0; padding: 12px; border: 1px solid var(--color-border); border-radius: 16px; }
+.grant-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 24px; }
+.grant-toolbar > span:not(.glass-material) { margin-inline-end: auto; padding-inline: 8px; }
+.user-management .system-perm:has(input:checked) { background: var(--color-accent-soft); border-color: var(--color-accent); }
+.user-management .system-perm:focus-within { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+
+/* 表单按列排布，宽屏下不再把输入框拉成整行，窄屏自动回落为单列。 */
+.user-management .user-form {
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  max-width: 880px;
+  margin: 0 18px;
+}
+
+.user-form > h4,
+.user-form > .system-perms,
+.user-form > .system-form-actions,
+.user-form > .system-hint {
+  grid-column: 1 / -1;
+}
+
+.user-management .system-reset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.user-management .system-reset input {
+  flex: 1 1 180px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  background: var(--app-surface);
+  color: var(--app-text);
+  font: inherit;
+  font-size: var(--font-xs);
+}
+
+.user-management .user-handling {
+  margin: 0 18px 18px;
+}

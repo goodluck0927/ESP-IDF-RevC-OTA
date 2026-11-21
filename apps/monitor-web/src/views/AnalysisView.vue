@@ -17,10 +17,13 @@ import {
 } from '../analysis/summary.js'
 
 const props = defineProps({
+  canOpenAutomation: Boolean,
   dashboard: { type: Object, default: () => ({}) },
   devices: { type: Array, default: () => [] },
   now: { type: Number, default: () => Date.now() },
 })
+
+const emit = defineEmits(['open-rules'])
 
 // 报表中心属于非首屏模块，按需动态载入。
 const source = useDashboardSource(props)
@@ -103,8 +106,9 @@ const localAnomalies = computed(() => {
         window: 5,
         stdFactor: 2,
         flatMs: 60_000,
-      }))
-      groups.push(detectGaps(series, 15_000, { label: info[0], source: endpoint(item) }))
+      }).map(record => ({ ...record, field: key, device: item.id })))
+      groups.push(detectGaps(series, 15_000, { label: info[0], source: endpoint(item) })
+        .map(record => ({ ...record, field: key, device: item.id })))
     }
   }
   return mergeAnomalies(groups)
@@ -375,8 +379,12 @@ onMounted(async () => {
               </td>
               <td class="tnum">{{ stamp(item.startedAt) }}</td>
               <td class="tnum">{{ formatDuration(item.durationMs) }}</td>
-              <td class="tnum">{{ number(item.lastValue) }}</td>
-              <td class="anomaly-advice">{{ item.advice }}</td>
+              <td class="tnum">{{ number(item.lastValue) }}{{ Number.isFinite(item.lastValue) ? ' ' + (fields[item.field]?.[1] || '') : '' }}</td>
+              <td class="anomaly-advice">
+                {{ item.advice }}
+                <button v-if="canOpenAutomation && fields[item.field]" type="button" class="m-button small"
+                  @click="emit('open-rules', { metric: item.field, device: item.device || item.source })">按指标查看规则</button>
+              </td>
             </tr>
           </tbody>
         </table>

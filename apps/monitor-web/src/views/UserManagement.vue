@@ -1,4 +1,5 @@
 <script setup>
+import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import '../styles/system.css'
 import { computed, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
@@ -23,7 +24,13 @@ const resetDraft = ref({ id: '', name: '', password: '' })
 const deviceHandling = ref('unassign')
 const transferTarget = ref('')
 
-const visibleUsers = computed(() => users.value)
+const canAssign = computed(() => session.role === 'admin')
+const defaultGrants = computed(() => roles.value.find(role => role.id === 'sub_user')?.permissions || [])
+const canSave = computed(() => can(session, draft.value.id ? 'user:update' : 'user:create'))
+
+function selectGrants(all) {
+  draft.value.permissions = all ? grants.value.map(item => item.id) : []
+}
 
 async function load() {
   loading.value = true
@@ -48,7 +55,7 @@ function reset() {
 function edit(user) {
   draft.value = {
     id: user.id, name: user.name, displayName: user.displayName || user.name,
-    role: user.role, password: '', permissions: [...(user.permissions || [])],
+    role: user.role, password: '', permissions: grants.value.map(item => item.id).filter(id => user.permissions?.includes(id)),
   }
 }
 
@@ -61,9 +68,9 @@ async function save() {
     const payload = {
       name: draft.value.name,
       displayName: draft.value.displayName || draft.value.name,
-      role: draft.value.role,
     }
-    if (draft.value.role === 'sub_user') payload.permissions = draft.value.permissions || []
+    if (canAssign.value || !draft.value.id) payload.role = draft.value.role
+    if (canAssign.value) payload.permissions = draft.value.role === 'sub_user' ? draft.value.permissions : []
     if (draft.value.password) payload.password = draft.value.password
     if (draft.value.id) await api(`users/${draft.value.id}`, payload, 'PATCH')
     else await api('users', payload)
@@ -149,7 +156,8 @@ onMounted(load)
     <p v-else-if="!users.length" class="blank">尚未创建子用户。点击下方「创建用户」开始分配设备。</p>
     <p v-else-if="notice" class="blank good">{{ notice }}</p>
 
-    <table v-if="users.length" class="system-table">
+    <div v-if="users.length" class="user-table-wrap">
+    <table class="system-table">
       <thead>
         <tr>
           <th>用户名</th>
@@ -163,7 +171,7 @@ onMounted(load)
         </tr>
       </thead>
       <tbody>
-        <tr v-for="user in visibleUsers" :key="user.id">
+        <tr v-for="user in users" :key="user.id">
           <td>{{ user.name }}</td>
           <td>{{ user.displayName || user.name }}</td>
           <td>{{ ROLE_LABELS[user.role] || user.role }}</td>
@@ -173,10 +181,10 @@ onMounted(load)
           <td>{{ (user.permissions || []).map(p => PERMISSION_LABELS[p] || p).join('、') || '—' }}</td>
           <td>
             <div class="system-row-actions">
-              <button type="button" class="system-link" @click="edit(user)">编辑</button>
-              <button type="button" class="system-link" @click="toggleActive(user)">{{ user.active === false ? '启用' : '停用' }}</button>
-              <button type="button" class="system-link" @click="resetPassword(user)">重置密码</button>
-              <button type="button" class="system-danger" @click="remove(user)">删除</button>
+              <button v-if="user.manageable && can(session, 'user:update')" type="button" class="system-link" @click="edit(user)">编辑</button>
+              <button v-if="user.manageable && can(session, 'user:update')" type="button" class="system-link" @click="toggleActive(user)">{{ user.active === false ? '启用' : '停用' }}</button>
+              <button v-if="user.manageable && can(session, 'user:update')" type="button" class="system-link" @click="resetPassword(user)">重置密码</button>
+              <button v-if="user.manageable && can(session, 'user:delete')" type="button" class="system-danger" @click="remove(user)">删除</button>
             </div>
             <div v-if="resetDraft.id === user.id" class="system-reset">
               <input v-model="resetDraft.password" type="password" autocomplete="new-password" placeholder="新密码，至少 8 位" />
@@ -187,8 +195,9 @@ onMounted(load)
         </tr>
       </tbody>
     </table>
+    </div>
 
-    <form class="system-form user-form" @submit.prevent="save">
+    <form v-if="draft.id || can(session, 'user:create')" class="system-form user-form" @submit.prevent="save">
       <h4>{{ draft.id ? '编辑用户' : '创建用户' }}</h4>
       <label class="system-field">
         <span>用户名</span>
@@ -198,7 +207,7 @@ onMounted(load)
         <span>显示名称</span>
         <input v-model.trim="draft.displayName" autocomplete="off" placeholder="例如：温室一号值班员" />
       </label>
-      <label class="system-field">
+      <label v-if="canAssign" class="system-field">
         <span>角色</span>
         <select v-model="draft.role">
           <option v-for="role in roles.filter(r => r.id !== 'admin')" :key="role.id" :value="role.id">{{ role.label || role.id }}</option>
@@ -208,7 +217,16 @@ onMounted(load)
         <span>{{ draft.id ? '重置密码（留空表示不修改）' : '初始密码' }}</span>
         <input v-model="draft.password" type="password" autocomplete="new-password" placeholder="至少 8 位" :required="!draft.id" />
       </label>
-      <div v-if="draft.role === 'sub_user'" class="system-perms">
+      <fieldset v-if="canAssign && draft.role === 'sub_user'" class="grant-panel">
+        <legend>下发权限</legend>
+        <div v-liquid-glass class="grant-toolbar glass-local-scene">
+          <span class="glass-material" aria-hidden="true"></span>
+          <span>已选 {{ draft.permissions.length }} / {{ grants.length }} 项</span>
+          <button type="button" class="m-button small" :disabled="!grants.length || draft.permissions.length === grants.length" @click="selectGrants(true)">全选</button>
+          <button type="button" class="m-button small" :disabled="!draft.permissions.length" @click="selectGrants(false)">清空</button>
+        </div>
+        <p class="system-hint">默认权限：{{ defaultGrants.map(id => PERMISSION_LABELS[id]).join('、') }}。OTA 升级仅管理员可用。</p>
+        <div class="system-perms">
         <label v-for="grant in grants" :key="grant.id" class="system-perm">
           <span class="perm-check">
             <input type="checkbox" :value="grant.id" v-model="draft.permissions" />
@@ -216,17 +234,17 @@ onMounted(load)
           </span>
           <span>{{ grant.label || grant.id }}</span>
         </label>
-      </div>
+        </div>
+      </fieldset>
       <div class="system-form-actions">
-        <button type="submit" class="m-button primary" :disabled="saving || !can(session, 'user:create') && !can(session, 'user:update')">
+        <button type="submit" class="m-button primary" :disabled="saving || !canSave">
           {{ saving ? '保存中…' : draft.id ? '保存修改' : '创建用户' }}
         </button>
         <button type="button" class="m-button" @click="reset">重置</button>
       </div>
-      <p v-if="!can(session, 'user:create') && !can(session, 'user:update')" class="system-hint">当前账户没有用户管理权限。</p>
     </form>
 
-    <div class="system-form user-form user-handling">
+    <div v-if="can(session, 'user:delete') && can(session, 'system:manage')" class="system-form user-form user-handling">
       <h4>删除用户时的设备处理方式</h4>
       <label class="system-field">
         <span>默认策略</span>
@@ -240,65 +258,10 @@ onMounted(load)
         <span>接收用户</span>
         <select v-model="transferTarget">
           <option value="">请选择</option>
-          <option v-for="user in visibleUsers" :key="user.id" :value="user.id">{{ user.displayName || user.name }}</option>
+          <option v-for="user in users" :key="user.id" :value="user.id">{{ user.displayName || user.name }}</option>
         </select>
       </label>
       <p class="system-hint">删除用户会保留审计记录，其创建的规则与场景将自动停用。</p>
     </div>
   </section>
 </template>
-
-<style scoped>
-.user-management {
-  display: grid;
-  gap: 12px;
-}
-
-.user-management .system-table {
-  margin: 0 18px;
-  width: calc(100% - 36px);
-}
-
-/* 表单按列排布，宽屏下不再把输入框拉成整行，窄屏自动回落为单列。 */
-.user-form {
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  max-width: 880px;
-  margin: 0 18px;
-}
-
-.user-form > h4,
-.user-form > .system-perms,
-.user-form > .system-form-actions,
-.user-form > .system-hint {
-  grid-column: 1 / -1;
-}
-
-.system-reset {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.system-reset input {
-  flex: 1 1 180px;
-  min-height: 44px;
-  padding: 0 10px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-sm);
-  background: var(--app-surface);
-  color: var(--app-text);
-  font: inherit;
-  font-size: var(--font-xs);
-}
-
-.user-handling {
-  margin: 0 18px 18px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .user-management {
-    transition: none;
-  }
-}
-</style>

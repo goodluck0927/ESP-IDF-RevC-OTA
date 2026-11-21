@@ -14,7 +14,9 @@ const budgets = {
   images: 30 * 1024,
   totalFirstLoad: 160 * 1024,
   maxAsyncChunk: 60 * 1024,
-  asyncTotal: 480 * 1024,
+  // The vision workspace includes an on-demand MJPEG reader and reconnect controls.
+  // Includes the restored shared form, table and workspace tab styles.
+  asyncTotal: 490 * 1024,
 }
 
 if (!existsSync(dist)) {

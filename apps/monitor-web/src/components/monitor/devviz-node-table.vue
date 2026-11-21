@@ -15,7 +15,11 @@
       </thead>
       <TransitionGroup name="table-row" tag="tbody">
         <tr v-for="n in sortedNodes" :key="n.id" class="device-row" :class="{ manageable: n.kind === '继电器' }">
-          <td><strong class="devviz-name">{{ n.name }}</strong><small>{{ n.kind }}</small></td>
+          <td>
+            <button v-if="onInspect" type="button" class="devviz-name devviz-name-button" @click="onInspect(n.id, $event.currentTarget)">{{ n.name }}</button>
+            <strong v-else class="devviz-name">{{ n.name }}</strong>
+            <small>{{ n.kind }} · {{ n.id }}</small>
+          </td>
           <td>
             <span class="pill status-pill" :class="statusTone(n)"><i class="dot" :class="statusTone(n)" />{{ n.status }}</span>
             <span
@@ -77,6 +81,7 @@ const props = defineProps({
   canTransfer: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
   manageable: { type: Boolean, default: false },
+  onInspect: Function,
 })
 defineEmits(['remove', 'transfer'])
 
@@ -112,8 +117,8 @@ watch(() => props.nodes.length, (len) => {
 
 function statusTone(node) {
   if (node.fresh && props.connected) return 'good'
-  if (node.status.includes('延迟') || node.status.includes('待遥测')) return 'amber'
-  if (node.status.includes('超时') || node.status.includes('失败')) return 'bad'
+  if (node.status.includes('过期') || node.status.includes('待确认') || node.status.includes('延迟') || node.status.includes('待遥测')) return 'amber'
+  if (node.status === '离线' || node.status.includes('超时') || node.status.includes('失败')) return 'bad'
   return 'neutral'
 }
 
@@ -145,6 +150,7 @@ function qualityHint(node) {
 .device-row:focus-within { outline: 2px solid var(--app-accent, #29674f); outline-offset: -2px; }
 .table-row-enter-active, .table-row-leave-active { transition: opacity 180ms ease; }
 .devviz-name { overflow-wrap: anywhere; }
+.devviz-name-button { min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--app-accent); text-align: start; font-weight: 650; cursor: pointer; }
 .devviz-owner { color: var(--app-muted); }
 .devviz-owner-select {
   display: block;

@@ -37,8 +37,7 @@ const activationId = ref(createActivationId())
 const activationFrozen = ref(false)
 const firstActivation = ref(false)
 const activeResolved = ref(false)
-const manifestGeneration = ref(0)
-const manifestParseGeneration = ref(0)
+let manifestParseGeneration = 0
 const shell = ref('powershell')
 const baseUrl = ref('https://ota.example.com')
 const tokenFile = ref('/etc/revc-ota/service.token')
@@ -159,8 +158,8 @@ watch([imageFile, manifestObject], async ([image, manifest]) => {
   const generation = ++preflightGeneration
   preflightError.value = ''
   preflight.value = null
+  analyzing.value = Boolean(image && manifest)
   if (!image || !manifest) return
-  analyzing.value = true
   try {
     const result = await preflightRelease({
       imageBuffer: await image.arrayBuffer(),

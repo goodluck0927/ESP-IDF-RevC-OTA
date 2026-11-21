@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const NO_SPACE_BEFORE = new Set(['{', '}', ':', ';', ',', '>', '~', ')'])
+const NO_SPACE_BEFORE = new Set(['{', '}', ';', ',', '>', '~', ')'])
 const NO_SPACE_AFTER = new Set(['{', '}', ':', ';', ',', '>', '~', '('])
 
 export function minifyCss(source) {

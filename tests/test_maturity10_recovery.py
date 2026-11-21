@@ -260,7 +260,7 @@ class MaturityRecoveryTest(unittest.TestCase):
         }).status_code, 401)
         self.app.extensions['revc_current_account'] = lambda: {
             'id': 'ordinary', 'name': 'ordinary', 'role': 'operator',
-            'permissions': ['system:manage'],
+            'permissions': [],
         }
         self.assertEqual(self.client.get('/api/r10/recovery/overview').status_code, 403)
         self.assertEqual(self.verify(file_name).status_code, 403)
@@ -268,6 +268,12 @@ class MaturityRecoveryTest(unittest.TestCase):
         self.assertEqual(self.request('post', '/api/r10/recovery/actions', {
             'kind': 'camera', 'cameraId': 'camera-1', 'confirmed': True, 'reason': 'manual'
         }).status_code, 403)
+        self.app.extensions['revc_current_account'] = lambda: {
+            'id': 'delegate', 'name': 'delegate', 'role': 'sub_user',
+            'permissions': ['system:manage'],
+        }
+        self.assertEqual(self.client.get('/api/r10/recovery/overview').status_code, 200)
+        self.assertEqual(self.verify(file_name).status_code, 200)
         self.app.extensions['revc_current_account'] = lambda: {
             'id': 'limited', 'name': 'limited', 'role': 'admin', 'permissions': [],
         }

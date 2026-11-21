@@ -372,7 +372,7 @@ class PlatformHierarchyStore:
             'areas': areas,
         }
 
-    def save_site(self, scope, payload, site_id=None):
+    def save_site(self, scope, payload, site_id=None, *, allow_create=False):
         name = text(payload.get('name'), 80, True)
         site_type = payload.get('type', 'greenhouse')
         if site_type not in SITE_TYPES:
@@ -383,8 +383,8 @@ class PlatformHierarchyStore:
                 if not self.can_access_site(scope, site_id):
                     raise PermissionError('无权查看该站点')
             else:
-                if not scope.get('admin'):
-                    raise PermissionError('仅组织管理员可创建站点')
+                if not allow_create and not scope.get('admin'):
+                    raise PermissionError('缺少创建站点权限')
                 organization = self._organization(payload.get('organizationId'))
                 row = {
                     'id': uuid4().hex[:12], 'organizationId': organization['id'],

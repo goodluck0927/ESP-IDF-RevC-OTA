@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 import RuleExecutionTimeline from '../components/ruleota/RuleExecutionTimeline.vue'
 import { api } from '../stores/session'
-import { fields, number } from '../format'
+import { fields, number, stamp } from '../format'
 import { applyOrder, readOrder, writeOrder } from '../order'
 import { detectRuleConflicts } from '../scenes'
 import { CONFLICT_ADVICE } from '../collaboration'
@@ -17,6 +17,12 @@ import {
   simulateRule,
   summarizeRuleChanges,
 } from '../rules'
+
+const props = defineProps({ metric: String, sourceDevice: String })
+const activeMetric = ref('')
+watch(() => [props.metric, props.sourceDevice], ([metric]) => {
+  activeMetric.value = fields[metric] ? metric : ''
+}, { immediate: true })
 
 const sensorOptions = Object.entries(fields).map(([value, [label, unit]]) => ({ value, label, unit }))
 const actionOptions = [
@@ -39,7 +45,7 @@ const notice = ref('')
 const simulation = ref(null)
 const draft = reactive({ sensor: 'temperature', operator: '>', value: '25', target: '', action: 'off' })
 
-const sensorLabel = computed(() => sensorOptions.find(item => item.value === draft.sensor)?.label || draft.sensor)
+const draftSensor = computed(() => fields[draft.sensor])
 const targetLabel = computed(() => deviceName.value.get(draft.target) || draft.target || '未选择设备')
 const deviceName = computed(() => new Map(devices.value.map(device => [device.role, device.name || device.role])))
 
@@ -67,6 +73,10 @@ const displayRules = computed(() => [
     })),
   ...createdRules.value,
 ])
+
+const matchesMetric = rule => !activeMetric.value || rule.sensor === activeMetric.value
+const visibleRules = computed(() => displayRules.value.filter(matchesMetric))
+const visibleEvents = computed(() => events.value.filter(matchesMetric))
 
 const conflicts = computed(() => detectRuleConflicts(displayRules.value))
 const conflictIds = computed(() => new Set(conflicts.value.flatMap(item => [item.idA, item.idB])))
@@ -244,17 +254,24 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="panel">
-    <div class="panelhead">
+  <section class="panel rulechain">
+    <header class="ruleheading">
+      <UiIcon name="nodes" :size="24" />
       <div>
         <h2>自动化规则链</h2>
-        <p>{{ displayRules.length }} 条规则 · 保存于本机控制台</p>
+        <p>规则保存在本机控制台</p>
       </div>
-      <UiIcon name="grid" :size="18" />
+    </header>
+
+    <div v-if="activeMetric" class="rulepreview">
+      <p>指标筛选：{{ fields[activeMetric][0] }}<template v-if="sourceDevice"> · 异常来源 {{ sourceDevice }}</template></p>
+      <p>下方显示该指标的规则与历史回执。请核对触发时间和目标设备。</p>
+      <button type="button" class="m-button small" @click="activeMetric = ''">显示全部规则</button>
     </div>
 
     <form class="ruleform" @submit.prevent="stageCreate">
-      <label>
+      <h3>新建规则</h3>
+      <label class="m-field rule-wide">
         条件字段
         <select v-model="draft.sensor">
           <option v-for="option in sensorOptions" :key="option.value" :value="option.value">
@@ -262,34 +279,35 @@ onMounted(async () => {
           </option>
         </select>
       </label>
-      <label>
-        判定
+      <label class="m-field">
+        比较方式
         <select v-model="draft.operator">
           <option v-for="operator in RULE_OPERATORS" :key="operator" :value="operator">{{ operator }}</option>
         </select>
       </label>
-      <label>
-        阈值
-        <input v-model.trim="draft.value" inputmode="decimal" autocomplete="off" />
+      <label class="m-field">
+        阈值（{{ draftSensor[1] }}）
+        <input class="m-input" v-model.trim="draft.value" inputmode="decimal" autocomplete="off" />
       </label>
-      <label>
+      <label class="m-field rule-wide">
         目标设备
-        <select v-model="draft.target">
+        <select v-model="draft.target" :title="targetLabel">
           <option v-for="device in devices" :key="device.role" :value="device.role">
             {{ device.name || device.role }}
           </option>
         </select>
       </label>
-      <label>
+      <label class="m-field rule-wide">
         执行动作
         <select v-model="draft.action">
           <option v-for="option in actionOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
       </label>
-      <button class="m-button primary" type="submit" :disabled="applying">加入待应用更改</button>
+      <div class="ruleform-foot">
+        <p>当 <strong>{{ draftSensor[0] }} {{ draft.operator }} {{ draft.value || '…' }} {{ draftSensor[1] }}</strong>，则{{ draft.action === 'on' ? '开启' : '关闭' }} <strong>{{ targetLabel }}</strong></p>
+        <button class="m-button primary" type="submit" :disabled="applying">加入待应用更改</button>
+      </div>
     </form>
-
-    <p class="rulepreview">{{ sensorLabel }} {{ draft.operator }} {{ draft.value }} → {{ targetLabel }} {{ draft.action === 'on' ? '开启' : '关闭' }}</p>
     <p v-if="backendError" class="rulefeedback bad">规则服务：{{ backendError }}</p>
     <p v-if="error" class="rulefeedback bad" role="alert">{{ error }}</p>
     <p v-else-if="notice" class="rulefeedback good" role="status">{{ notice }}</p>
@@ -298,7 +316,7 @@ onMounted(async () => {
       检测到 {{ conflicts.length }} 处规则冲突：{{ conflicts.map(item => item.message).join('；') }}
     </p>
 
-    <div v-if="hasPending" class="rulechanges">
+    <div v-if="hasPending" class="rulechanges rulebox">
       <div class="rulechanges-head">
         <strong>保存前变更摘要</strong>
         <div class="rulechanges-actions">
@@ -311,278 +329,149 @@ onMounted(async () => {
       <ul v-if="changeLines.length" class="rulechanges-list">
         <li v-for="line in changeLines" :key="line">{{ line }}</li>
       </ul>
-      <p v-else class="rulechanges-empty">暂无待应用的更改。</p>
+      <p v-else class="rulechanges-list">暂无待应用的更改。</p>
     </div>
 
-    <div v-if="displayRules.length" class="rulelist">
+    <h3 class="rulelist-heading">规则列表 <small>{{ visibleRules.length }} 条</small></h3>
+    <div v-if="visibleRules.length" class="rulelist">
       <div
-        v-for="(rule, index) in displayRules"
+        v-for="(rule, index) in visibleRules"
         :key="rule.id"
         class="ruleitem"
         :class="{ 'is-conflict': conflictIds.has(rule.id), 'is-staged': rule.staged || rule.isNew }"
       >
         <div class="ruleitem-main">
           <strong>{{ describe(rule) }}</strong>
-          <span class="rule-action">{{ actionText(rule) }}</span>
-          <small v-if="rule.isNew" class="rule-tag is-new">待新增</small>
-          <small v-else-if="rule.staged" class="rule-tag">待应用</small>
-          <small v-if="conflictIds.has(rule.id)" class="rule-tag is-conflict">规则冲突</small>
-          <small v-if="ruleMissingThreshold(rule)" class="rule-tag is-missing">阈值未设置</small>
+          <span class="rule-action">→ {{ actionText(rule) }}</span>
+          <small v-if="rule.isNew" class="pill good">待新增</small>
+          <small v-else-if="rule.staged" class="pill warn">待应用</small>
+          <small v-if="conflictIds.has(rule.id)" class="pill bad">规则冲突</small>
+          <small v-if="ruleMissingThreshold(rule)" class="pill warn">阈值未设置</small>
         </div>
         <div class="ruleitem-tools">
-          <button type="button" class="ruleorder" :disabled="index === 0 || rule.isNew" aria-label="将规则上移" @click="reorder(index, -1)">上移</button>
-          <button type="button" class="ruleorder" :disabled="index === displayRules.length - 1 || rule.isNew" aria-label="将规则下移" @click="reorder(index, 1)">下移</button>
-          <button type="button" class="ruleorder" @click="runSimulation(rule)">模拟测试</button>
+          <button type="button" class="m-button ghost ruleswitch" role="switch" :aria-checked="rule.enabled"
+            :aria-label="'启用规则 ' + describe(rule)" @click="stageToggle(rule)">
+            <span class="ruleswitch-track" aria-hidden="true"></span>
+            <span aria-hidden="true">{{ rule.enabled ? '启用' : '停用' }}</span>
+          </button>
+          <button type="button" class="m-button" @click="runSimulation(rule)"><UiIcon name="play" :size="14" />模拟测试</button>
+          <button type="button" class="iconbutton" :disabled="activeMetric || index === 0 || rule.isNew" aria-label="将规则上移" title="上移" @click="reorder(index, -1)">↑</button>
+          <button type="button" class="iconbutton" :disabled="activeMetric || index === visibleRules.length - 1 || rule.isNew" aria-label="将规则下移" title="下移" @click="reorder(index, 1)">↓</button>
+          <button class="iconbutton ruledelete" type="button" aria-label="删除规则" title="删除" @click="stageRemove(rule)"><UiIcon name="trash" :size="16" /></button>
         </div>
-        <label class="ruleswitch">
-          <input type="checkbox" :checked="rule.enabled" @change="stageToggle(rule)" />
-          <small>{{ rule.enabled ? '启用' : '停用' }}</small>
-        </label>
-        <button class="ruledelete" type="button" @click="stageRemove(rule)">删除</button>
       </div>
     </div>
-    <p v-else-if="!loading" class="blank">还没有规则。添加条件后，条件满足时会自动执行。</p>
+    <p v-else-if="!loading" class="rulepreview">{{ activeMetric ? '该指标暂无规则。' : '还没有规则。添加条件后，条件满足时会自动执行。' }}</p>
 
-    <div v-if="simulation" class="rulesimulation">
+    <div v-if="simulation" class="rulebox">
       <h3>模拟执行时间线</h3>
       <RuleExecutionTimeline :steps="simulation.steps" />
     </div>
 
-    <div class="panelhead rulehistoryhead">
+    <div class="rulelist-heading">
       <div>
         <h3>自动触发记录</h3>
-        <p>最近 {{ events.length }} 次条件满足后的执行结果</p>
+        <p>最近 {{ visibleEvents.length }} 次条件满足后的执行结果</p>
       </div>
     </div>
-    <div v-if="events.length" class="rulelist">
-      <div v-for="event in events" :key="event.at + '-' + event.seq" class="ruleitem">
+    <div v-if="visibleEvents.length" class="rulelist">
+      <div v-for="event in visibleEvents" :key="`${event.id}-${event.at}-${event.seq}`" class="ruleitem ruleevent">
         <div class="ruleitem-main">
           <strong>{{ describe(event) }}</strong>
           <span class="rule-action">{{ actionText(event) }}</span>
         </div>
-        <span class="rulestatus">{{ event.ok ? '已确认' : '未确认' }}</span>
-        <small>{{ number(event.threshold) }}</small>
+        <span class="pill" :class="event.ok ? 'good' : 'bad'">{{ event.ok ? '设备已确认' : '执行未确认' }}</span>
+        <small>{{ stamp(event.at) }}<template v-if="Number.isFinite(event.value)"> · 触发读数 {{ number(event.value) }} {{ fields[event.sensor]?.[1] }}</template></small>
       </div>
     </div>
-    <p v-else class="blank">暂无自动触发记录</p>
+    <p v-else class="rulepreview">暂无自动触发记录</p>
   </section>
 </template>
 
 <style>
-@media (prefers-reduced-motion: reduce) {
-  .ruleitem { transition: none; }
+.rulechain {
+  max-width: 1120px;
+  margin-inline: auto;
+  padding: clamp(16px, 3vw, 32px);
 }
-
+.rulechain h3 { font-size: var(--font-sm); }
+.ruleheading, .ruleform-foot, .rulelist-heading, .ruleitem-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ruleheading { gap: 12px; margin-bottom: 24px; }
+.ruleheading svg { color: var(--app-accent); flex: none; }
+.ruleheading h2 { font-size: 20px; }
+.ruleheading p, .rulelist-heading small, .rulelist-heading p { color: var(--app-muted); font-size: var(--font-xs); }
 .ruleform {
   display: grid;
-  grid-template-columns: minmax(130px, 1.1fr) minmax(90px, .7fr) minmax(100px, .9fr) minmax(130px, 1.1fr) minmax(100px, .9fr) auto;
-  gap: 10px;
-  align-items: end;
-  padding: 0 18px 12px;
+  grid-template-columns: 1.25fr .95fr 1fr 1.8fr 1fr;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--app-border);
+  border-radius: 16px;
+  background: var(--app-surface-2);
 }
-
-.ruleform label {
-  display: grid;
-  gap: 5px;
-  font-size: 12px;
-}
-
-.ruleform select,
-.ruleform input {
-  min-height: 44px;
+.ruleform h3, .ruleform-foot { grid-column: 1 / -1; }
+.ruleform h3, .rulelist-heading h3, .rulebox h3 { margin: 0; }
+.ruleform label { min-width: 0; }
+.ruleform :is(select, input) {
   width: 100%;
-}
-
-.rulepreview,
-.rulefeedback {
-  margin: 0 18px 8px;
-  color: var(--app-meta);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.rulefeedback.good {
-  color: var(--app-accent);
-}
-
-.rulefeedback.bad {
-  color: var(--danger);
-}
-
-.rulechanges {
-  display: grid;
-  gap: 8px;
-  margin: 0 18px 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--app-border);
-  border-left: 3px solid var(--app-accent);
-  border-radius: var(--radius-md);
-  background: var(--app-surface-2);
-}
-
-.rulechanges-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.rulechanges-head strong {
-  font-size: var(--font-sm);
-}
-
-.rulechanges-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.rulechanges-list {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  color: var(--app-muted);
-  font-size: var(--font-xs);
-}
-
-.rulechanges-empty {
-  margin: 0;
-  color: var(--app-muted);
-  font-size: var(--font-xs);
-}
-
-.rulelist {
-  padding: 4px 18px 12px;
-}
-
-.ruleitem {
-  display: grid;
-  grid-template-columns: minmax(200px, 1.4fr) minmax(150px, auto) minmax(82px, auto) minmax(66px, auto);
-  gap: 14px;
-  align-items: center;
-  padding: 10px 0;
-  border-top: 1px solid var(--app-border);
-  transition: background-color 200ms ease, opacity 200ms ease;
-}
-
-.ruleitem.is-conflict {
-  background: var(--danger-soft);
-}
-
-.ruleitem.is-staged .ruleitem-main strong {
-  color: var(--app-accent);
-}
-
-.ruleitem-main {
-  display: grid;
-  gap: 4px;
   min-width: 0;
+  text-overflow: ellipsis;
 }
-
-.ruleitem-main strong {
-  font-size: var(--font-sm);
+.ruleform-foot {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid var(--app-border);
 }
-
-.rule-action {
-  color: var(--app-muted);
-  font-size: var(--font-xs);
+.ruleform-foot p { flex: 1 1 200px; color: var(--app-muted); font-size: var(--font-xs); overflow-wrap: anywhere; }
+.ruleform-foot strong { color: var(--app-text); }
+.rulepreview, .rulefeedback { margin-block: 8px 12px; color: var(--app-muted); font-size: var(--font-xs); overflow-wrap: anywhere; }
+.rulefeedback.good { color: var(--app-accent); }
+.rulefeedback.bad { color: var(--danger); }
+.rulebox {
+  padding: 12px;
+  margin-block: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface-2);
   overflow-wrap: anywhere;
 }
-
-.rule-tag {
-  justify-self: start;
-  padding: 1px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-  font-size: 11px;
-}
-
-.rule-tag.is-conflict {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.rule-tag.is-missing {
-  background: var(--warning-soft, var(--app-accent-soft));
-  color: var(--warning, var(--app-accent));
-}
-
-.ruleitem-tools {
+.rulechanges-head, .rulechanges-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rulechanges-head { justify-content: space-between; }
+.rulechanges-list { margin: 8px 0 0; padding: 0; list-style: none; color: var(--app-muted); font-size: var(--font-xs); }
+.rulelist-heading { margin-block: 24px 8px; }
+.rulelist { display: grid; gap: 8px; }
+.ruleitem {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.ruleswitch {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.ruleswitch input {
-  min-width: 44px;
-  min-height: 44px;
-}
-
-.ruleorder,
-.ruledelete {
-  min-height: 44px;
-  padding: 0 12px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 12px;
   border: 1px solid var(--app-border);
-  border-radius: var(--radius-sm);
-  background: var(--app-surface);
-  color: var(--app-text);
-  cursor: pointer;
-  font-size: var(--font-xs);
+  border-radius: 12px;
 }
-
-.ruleorder:disabled,
-.ruledelete:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.ruledelete {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.rulesimulation {
-  display: grid;
-  gap: 10px;
-  margin: 0 18px 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-md);
-  background: var(--app-surface-2);
-}
-
-.rulesimulation h3 {
-  margin: 0;
-  font-size: var(--font-sm);
-}
-
-.rulestatus {
-  font-size: 12px;
-  color: var(--app-muted);
-}
-
-@media (max-width: 900px) {
+.ruleitem.is-conflict { border-color: var(--danger-border); }
+.ruleitem-main { display: flex; flex-wrap: wrap; gap: 4px 8px; flex: 1 1 210px; min-width: 0; }
+.ruleitem-main strong { flex-basis: 100%; font-size: var(--font-sm); font-variant-numeric: tabular-nums; }
+.rule-action { color: var(--app-muted); font-size: var(--font-xs); overflow-wrap: anywhere; }
+.ruleitem-tools { flex-wrap: wrap; gap: 4px; }
+.rulechain .ruledelete:not(:disabled):hover { color: var(--danger); background: var(--danger-soft); }
+.ruleswitch-track { display: flex; align-items: center; width: 36px; height: 20px; padding: 3px; border: 1px solid currentColor; border-radius: var(--radius-pill); }
+.ruleswitch-track::after { content: ''; width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
+.ruleswitch[aria-checked='true'] { color: var(--app-accent); }
+.ruleswitch[aria-checked='true'] .ruleswitch-track { justify-content: flex-end; background: var(--app-accent-soft); }
+.ruleevent small { color: var(--app-muted); }
+@media (max-width: 740px) {
   .ruleform { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ruleform .m-button { grid-column: 1 / -1; }
-  .ruleitem {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px 12px;
-  }
-  .ruleitem-main { grid-column: 1 / -1; }
+  .rule-wide { grid-column: 1 / -1; }
 }
-@media (max-width: 520px) {
-  .ruleform { grid-template-columns: 1fr; }
+@media (max-width: 460px) {
+  .ruleform-foot .m-button { width: 100%; }
+  .ruleitem-tools { width: 100%; }
+  .ruleitem-tools .m-button { padding-inline: 4px; }
 }
 </style>

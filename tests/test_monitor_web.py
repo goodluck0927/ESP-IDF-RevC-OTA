@@ -818,14 +818,14 @@ class RuntimeTimingContractTest(unittest.TestCase):
 
 
 class RuleChainViewTest(unittest.TestCase):
-    def test_rule_chain_source_is_wired_into_dashboard(self):
+    def test_rule_chain_source_is_wired_into_automation(self):
         component = (PROJECT / 'apps/monitor-web/src/views/RuleChain.vue').read_text(encoding='utf-8')
-        dashboard = (PROJECT / 'apps/monitor-web/src/views/Dashboard.vue').read_text(encoding='utf-8')
+        automation = (PROJECT / 'apps/monitor-web/src/views/SceneView.vue').read_text(encoding='utf-8')
         self.assertIn("await api('rules'", component)
         # 规则编辑改为“待提交暂存 + PATCH”模式，调用带变更 ID 与启用状态。
         self.assertIn("await api(`rules/${change.id}`", component)
-        self.assertIn("id: 'rules', name: '规则链'", dashboard)
-        self.assertIn('<RuleChain v-if="current === \'rules\'"', dashboard)
+        self.assertIn("id: 'rules'", automation)
+        self.assertIn('<RuleChain v-else-if="section === \'rules\'"', automation)
 
 
 class RuleApiTest(unittest.TestCase):

@@ -9,8 +9,14 @@ const postcss = require('postcss')
 export function pruneUnusedCss(source, markup) {
   const root = postcss.parse(source)
   root.walkRules(rule => {
-    const classNames = [...rule.selector.matchAll(/\.([a-zA-Z][\w-]*)/g)].map(match => match[1])
-    if (classNames.length && classNames.some(name => !markup.includes(name))) rule.remove()
+    const selectors = rule.selectors.filter(selector => {
+      // Functional pseudo-classes can express alternatives or negation. Keep them intact.
+      if (selector.includes('(')) return true
+      const classes = [...selector.matchAll(/\.([a-zA-Z][\w-]*)/g)]
+      return classes.every(([, name]) => markup.includes(name))
+    })
+    if (!selectors.length) rule.remove()
+    else if (selectors.length !== rule.selectors.length) rule.selectors = selectors
   })
   root.walkAtRules(atRule => {
     if (atRule.nodes && !atRule.nodes.length) atRule.remove()

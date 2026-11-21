@@ -380,13 +380,11 @@ class PlatformStore:
             raise ValueError('用户名不能为空')
         if not re.fullmatch(r'[a-zA-Z0-9_.-]{3,32}', name.strip()):
             raise ValueError('用户名需为 3-32 位字母、数字、下划线、点或连字符')
-        if role not in SCENE_ROLES:
+        if role not in SCENE_ROLES or role == 'admin':
             raise ValueError('角色无效')
         if not isinstance(password, str) or len(password) < 8:
             raise ValueError('密码至少 8 位')
         grants = accounts.normalize_grants(item.get('permissions'))
-        if role == 'sub_user' and not grants:
-            raise ValueError('子用户至少需要一项能力，例如查看设备')
         with self.lock:
             if any(u['name'] == name.strip() for u in self.users):
                 raise RuntimeError('用户名已存在')
@@ -404,14 +402,13 @@ class PlatformStore:
             return accounts.public_account(user)
 
     def update_user(self, user_id, patch):
+        grants = accounts.normalize_grants(patch['permissions']) if 'permissions' in patch else None
         with self.lock:
             for user in self.users:
                 if user['id'] != user_id:
                     continue
-                if 'role' in patch:
-                    if patch['role'] not in SCENE_ROLES:
-                        raise ValueError('角色无效')
-                    user['role'] = patch['role']
+                if 'role' in patch and (patch['role'] not in SCENE_ROLES or patch['role'] == 'admin'):
+                    raise ValueError('角色无效')
                 if 'name' in patch and isinstance(patch['name'], str) and patch['name'].strip():
                     candidate = patch['name'].strip()[:32]
                     if not re.fullmatch(r'[a-zA-Z0-9_.-]{3,32}', candidate):
@@ -423,8 +420,10 @@ class PlatformStore:
                     user['displayName'] = patch['displayName'].strip()[:48]
                 if patch.get('active') is not None:
                     user['active'] = bool(patch['active'])
-                if 'permissions' in patch:
-                    user['permissions'] = accounts.normalize_grants(patch['permissions'])
+                if 'role' in patch:
+                    user['role'] = patch['role']
+                if grants is not None:
+                    user['permissions'] = grants
                 if isinstance(patch.get('password'), str) and len(patch['password']) >= 8:
                     user['passwordHash'] = generate_password_hash(patch['password'])
                     # 重置密码后强制下次登录修改，避免管理员长期持有子用户口令。

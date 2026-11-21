@@ -18,9 +18,10 @@
 模型资产用 system:manage，事件复核用 alert:acknowledge。
 越权访问统一返回 403（不是 404），并写入平台审计。
 """
-from flask import jsonify, request
+from flask import jsonify, request, url_for
 
 import accounts
+from camera_preview import CameraPreview
 from vision import VisionStore
 
 
@@ -30,6 +31,7 @@ def register_vision_api(app, runtime, platform, directory):
     if existing is not None:
         return existing
     store = VisionStore(directory)
+    preview = CameraPreview(directory)
     store.attach(platform, runtime)
     store.load()
     app.extensions['revc_vision'] = store
@@ -200,6 +202,9 @@ def register_vision_api(app, runtime, platform, directory):
             camera = store.find('cameras', camera_id, scope)
             if not camera.get('enabled', True):
                 return {'available': False, 'reason': '摄像头已停用，请先在设备配置中启用。'}
+            if preview.source(camera_id):
+                return {'available': True, 'format': 'mjpeg',
+                        'url': url_for('r7_vision_camera_live', camera_id=camera_id)}
             if camera.get('status') != 'online':
                 return {'available': False,
                         'reason': '摄像头当前状态为 ' + str(camera.get('status')) + '，请先确认取流链路是否正常。'}
@@ -207,6 +212,27 @@ def register_vision_api(app, runtime, platform, directory):
                 return {'available': False, 'reason': '摄像头未登记视频地址，无法提供实时画面。'}
             return {'available': True, 'url': camera['url'],
                     'protocol': camera.get('protocol'), 'channel': camera.get('channel')}
+        return call('field:manage', task)
+
+    @app.get('/api/r7/vision/cameras/<camera_id>/preview-health')
+    def r7_vision_camera_preview_health(camera_id):
+        def task(scope, account):
+            camera = store.find('cameras', camera_id, scope)
+            source = preview.source(camera_id) if camera.get('enabled', True) else None
+            sample = preview.health(camera_id, source) if source else None
+            response = jsonify(sample=sample)
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+        return call('field:manage', task)
+
+    @app.get('/api/r7/vision/cameras/<camera_id>/live.mjpeg')
+    def r7_vision_camera_live(camera_id):
+        def task(scope, account):
+            camera = store.find('cameras', camera_id, scope)
+            source = preview.source(camera_id)
+            if not camera.get('enabled', True) or not source:
+                return jsonify(error='该摄像头尚未配置实时预览。'), 404
+            return preview.stream(source)
         return call('field:manage', task)
 
     return store
