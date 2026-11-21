@@ -33,6 +33,14 @@ export function endpoint({ readings, connector, address }) {
 export function number(value) {
   return Number.isFinite(value) ? readingFormat.format(value) : '—'
 }
+export function telemetryStatus(device, { stale = false, link = true } = {}) {
+  if (!device.seen) return '从未上报'
+  if (stale) return '快照 · 状态待确认'
+  if (device.connected === false) return '离线'
+  if (!link || !device.fresh) return '数据已过期'
+  return '在线'
+}
+
 export function deviceStatus(device) {
   if (device.fresh) return '在线'
   if (device.seen) return '上报延迟'

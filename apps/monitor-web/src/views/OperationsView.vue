@@ -1,4 +1,5 @@
 <script setup>
+import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import '../styles/patterns.css'
 import { computed, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
@@ -237,11 +238,14 @@ onMounted(loadAll)
       <UiIcon name="gauge" :size="18" />
     </div>
 
-    <nav class="ops-tabs" role="tablist" aria-label="运营视图切换">
-      <button v-for="tab in TABS" :key="tab.id" type="button" role="tab" :aria-selected="activeTab === tab.id" :class="{ 'is-active': activeTab === tab.id }" @click="activeTab = tab.id">
-        {{ tab.name }}
-      </button>
-    </nav>
+    <div v-liquid-glass class="glass-local-scene glass-content-tabs">
+      <span class="glass-material" aria-hidden="true"></span>
+      <nav class="ops-tabs glass-tab-scroll" role="tablist" aria-label="运营视图切换">
+        <button v-for="tab in TABS" :key="tab.id" type="button" role="tab" :aria-selected="activeTab === tab.id" :class="{ 'is-active': activeTab === tab.id }" @click="activeTab = tab.id">
+          {{ tab.name }}
+        </button>
+      </nav>
+    </div>
 
     <p v-if="error" class="m-notice warning" role="alert">{{ error }}</p>
     <p v-else-if="notice" class="m-notice" role="status" aria-live="polite">{{ notice }}</p>

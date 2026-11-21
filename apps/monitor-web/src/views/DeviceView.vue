@@ -12,9 +12,8 @@ const props = defineProps({
   nodes: { type: Array, required: true },
   connected: { type: Boolean, default: false },
   stale: { type: Boolean, default: false },
-  search: { type: String, default: '' },
 })
-const emit = defineEmits(['updated', 'notice'])
+const emit = defineEmits(['updated', 'notice', 'inspect'])
 
 const draft = reactive({
   role: '',
@@ -84,11 +83,6 @@ async function transferOwner({ role, ownerUserId }) {
   }
 }
 
-const visibleNodes = computed(() => {
-  const term = props.search.trim().toLowerCase()
-  if (!term) return props.nodes
-  return props.nodes.filter(node => `${node.name} ${node.kind} ${node.id}`.toLowerCase().includes(term))
-})
 
 async function addDevice() {
   if (busy.value) return
@@ -217,8 +211,8 @@ onMounted(loadUsers)
     </p>
 
     <DevvizNodeTable
-      v-if="visibleNodes.length"
-      :nodes="visibleNodes"
+      v-if="nodes.length"
+      :nodes="nodes"
       :data="data"
       :now="data.now"
       :connected="connected"
@@ -230,12 +224,13 @@ onMounted(loadUsers)
       manageable
       @remove="removeDevice"
       @transfer="transferOwner"
+      @inspect="(id, trigger) => emit('inspect', id, trigger)"
     />
 
-    <div v-if="!visibleNodes.length" class="empty-state">
+    <div v-if="!nodes.length" class="empty-state">
       <UiIcon name="search" :size="25"/>
-      <strong>{{ nodes.length ? '没有匹配的设备' : '尚未登记任何设备' }}</strong>
-      <span>{{ nodes.length ? '清空搜索条件后即可查看全部设备。' : '展开上方「登记新设备」填写 MQTT 参数，登记后即可控制继电器。' }}</span>
+      <strong>尚未登记任何设备</strong>
+      <span>展开上方「登记新设备」填写 MQTT 参数，登记后即可控制继电器。</span>
     </div>
   </section>
 </template>

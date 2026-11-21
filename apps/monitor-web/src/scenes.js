@@ -5,6 +5,8 @@
 //   strategy  = { mode, delaySeconds, sustainSeconds, cooldownSeconds }
 // 不含任何凭据字段，导出结果可直接用于界面与单元测试。
 
+import { evaluateRule } from './rules.js'
+
 export const CONDITION_KINDS = ['metric', 'device', 'schedule']
 
 export const ACTION_KINDS = ['device', 'notify', 'record', 'wait', 'retry']
@@ -435,8 +437,36 @@ export function buildSceneFromTemplate(template, devices = []) {
   }
 }
 
+function ruleRange({ operator, threshold }) {
+  if (!Number.isFinite(threshold)) return null
+  switch (operator) {
+    case '>':
+    case '>=':
+      return [threshold, Infinity]
+    case '<':
+    case '<=':
+      return [-Infinity, threshold]
+    case '=':
+      return [threshold, threshold]
+    default:
+      return null
+  }
+}
+
+function ruleRangesOverlap(left, right) {
+  const a = ruleRange(left)
+  const b = ruleRange(right)
+  if (!a || !b) return false
+  const start = Math.max(a[0], b[0])
+  const end = Math.min(a[1], b[1])
+  if (start !== end) return start < end
+  // 交集可能只剩一个临界值，由现有判定处理开闭边界。
+  const readings = { [left.sensor]: start }
+  return evaluateRule(left, readings) && evaluateRule(right, readings)
+}
+
 /**
- * 规则冲突检测：同一继电器、相反动作、同一判定字段。
+ * 仅当同一设备、同一指标上的相反动作可以同时触发时提示冲突。
  * 返回 [{ idA, idB, target, message }]，无冲突返回空数组。
  */
 export function detectRuleConflicts(rules = []) {
@@ -450,11 +480,12 @@ export function detectRuleConflicts(rules = []) {
       if (left.target !== right.target) continue
       if (left.action === right.action) continue
       if (left.sensor !== right.sensor) continue
+      if (!ruleRangesOverlap(left, right)) continue
       conflicts.push({
         idA: left.id,
         idB: right.id,
         target: left.target,
-        message: `两条规则对「${left.target || '同一设备'}」给出相反动作`,
+        message: `两条规则的条件有交集，可能同时对「${left.target || '同一设备'}」触发相反动作`,
       })
     }
   }

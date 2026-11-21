@@ -244,6 +244,12 @@ Actual paths and ports follow the configuration contract of `apps/monitor-server
 5. Restart services and retest the home page, static assets, API status codes, and read-only OTA queries.
 6. Keep the rollback result and a sanitized audit summary.
 
+### 8.1 Roll Back a Frontend-Only Release
+
+1. Acquire the frontend deployment lock and run `nginx -t`.
+2. Move the current static directory to a separate retained location and restore `dist.rollback-<release-id>` as `dist`. Keep the previous release's hashed assets available to existing browser tabs.
+3. Reload Nginx. Check the HTTPS home page, entry JS/CSS, and `/api/session`, then switch between Platform Overview and Real-time Monitoring. Keep the backend, configuration, and database in place.
+
 ## 9. Security Configuration
 
 - Use HTTPS in production and limit the control port to the frontend VM only.
@@ -278,6 +284,15 @@ Actual paths and ports follow the configuration contract of `apps/monitor-server
 - [ ] Tokens, passwords, and private keys have not entered the frontend, documents, or logs.
 - [ ] SQLite, configuration, and the artifact directory are backed up.
 - [ ] One code upgrade and one rollback drill have been completed.
+
+### 11.1 Monitoring Web Regression Checklist
+
+- [ ] Switch quickly among Platform Overview, Real-time Monitoring, Data Analysis, and System Management. Check direct links, Back and Forward, delayed responses, recovery from a one-off asset failure, and feedback on persistent failure.
+- [ ] Confirm that the top of Real-time Monitoring has no device name or ID search. With sample data, check the empty device list, expired readings, the last snapshot during an outage, and automatic recovery. Use simulated command receipts to check waiting, success, failure, timeout, and mismatch.
+- [ ] Check widths of 360, 390, 768, and 1440 pixels. At 390 pixels, switch pages, open and close device details, and verify that focus returns to the trigger.
+- [ ] Open the rule chain from a light-level anomaly. Check the source, rules for the metric, trigger time, and device receipt. Test disjoint and overlapping threshold ranges.
+- [ ] Verify that administrators can open OTA in System Management and that auditors and sub-users cannot see the workbench. Use simulated tasks to exercise preflight, storage, activation, and device application.
+- [ ] Compare initial and lazy asset budgets, sample the first workspace switch, check the deployed static files, and verify that existing tabs continue working or recover automatically.
 
 ## 12. Related Documents
 

@@ -54,7 +54,7 @@ Before clicking "Activate new version" on the page, confirm each item:
 
 ## 4. Full Web Page Procedure
 
-Open the monitoring web page and go to the **OTA upgrade** page. The whole operation has five steps:
+Sign in as an administrator and open **System Management → OTA Upgrade** from the top navigation. The operation has five steps:
 
 ### 4.1 Upload firmware and publish
 

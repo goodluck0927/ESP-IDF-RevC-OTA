@@ -5,6 +5,7 @@ import './themes/variants.css'
 import './themes/components.css'
 import './styles/controls.css'
 import './console.css'
+import './themes/liquid-glass.css'
 import './observability'
 import { initializeTheme } from './theme-manager.js'
 initializeTheme()

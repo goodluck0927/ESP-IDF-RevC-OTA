@@ -67,7 +67,7 @@ test('启动脚本不使用本地存储伪造用户偏好', () => {
 
 test('账户退出、卸载和编辑保护在应用入口实际接线', () => {
   const app = readFileSync(join(here, 'App.vue'), 'utf8')
-  assert.match(app, /if \(!user && previous\) resetThemePreference\(\)/)
+  assert.match(app, /if \(!user && previous\)\s*\{\s*resetThemePreference\(\)/)
   assert.match(app, /destroyThemeManager\(\)/)
   assert.match(app, /canToggleTheme\(event\.target, event\)/)
   assert.match(app, /canToggleTheme\(document\.activeElement\)/)

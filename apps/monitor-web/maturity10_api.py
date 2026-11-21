@@ -24,12 +24,10 @@ def register_maturity10_recovery_api(app, runtime, platform, state_dir):
         getter = app.extensions.get('revc_current_account')
         return getter() if callable(getter) else None
 
-    def call(permission, operation, manage=False):
+    def call(permission, operation):
         account = current_account()
         if not account:
             return jsonify(error='请重新登录', code='UNAUTHORIZED'), 401
-        if manage and not accounts.is_admin(account):
-            return jsonify(error='仅管理员可执行恢复操作', code='FORBIDDEN'), 403
         if not accounts.can(account, permission):
             return jsonify(error='缺少 system:manage 权限', code='FORBIDDEN'), 403
         scope = accounts.scope_of(account)
@@ -61,7 +59,7 @@ def register_maturity10_recovery_api(app, runtime, platform, state_dir):
     @app.post('/api/r10/recovery/backups/verify')
     def verify_recovery_backup():
         return call('system:manage', lambda scope, account: store.verify_backup(
-            scope, body().get('file'), body().get('password')), manage=True)
+            scope, body().get('file'), body().get('password')))
 
     @app.post('/api/r10/recovery/drills')
     def run_recovery_drill():
@@ -69,7 +67,7 @@ def register_maturity10_recovery_api(app, runtime, platform, state_dir):
             data = body()
             return store.run_drill(scope, data.get('file'), data.get('password'),
                                    data.get('confirmed'), data.get('scope', 'full'))
-        return call('system:manage', operation, manage=True)
+        return call('system:manage', operation)
 
     @app.post('/api/r10/recovery/actions')
     def run_recovery_action():
@@ -77,6 +75,6 @@ def register_maturity10_recovery_api(app, runtime, platform, state_dir):
             data = body()
             return store.recover_action(scope, data.get('kind'), data.get('cameraId'),
                                         data.get('confirmed'), data.get('reason'))
-        return call('system:manage', operation, manage=True)
+        return call('system:manage', operation)
 
     return store

@@ -25,7 +25,7 @@ const blankSite = () => ({ name: '', type: 'greenhouse', location: '', ownerName
 const initialized = computed(() => Boolean(hierarchy.value?.initialized))
 const sites = computed(() => overview.value?.sites || [])
 const metrics = computed(() => comparison.value?.metrics || [])
-const isAdmin = computed(() => (session.isAdmin || session.role === 'admin') && can(session, 'system:manage'))
+const canManage = computed(() => can(session, 'system:manage'))
 const canCompare = computed(() => can(session, 'report:export'))
 const comparisonError = ref('')
 
@@ -55,7 +55,7 @@ async function load() {
 }
 
 async function initialize() {
-  if (!isAdmin.value) return
+  if (!canManage.value) return
   error.value = ''
   try {
     await api('r9/platform/initialize', { ...form.value })
@@ -66,7 +66,7 @@ async function initialize() {
 }
 
 async function createSite() {
-  if (!isAdmin.value) return
+  if (!canManage.value) return
   error.value = ''
   try {
     const payload = { ...siteForm.value }
@@ -95,9 +95,9 @@ onMounted(load)
     <p v-if="error" class="notice bad" role="alert">{{ error }}</p>
     <p v-if="comparisonError" class="notice bad" role="alert">{{ comparisonError }}</p>
     <div v-if="!initialized" class="panel">
-      <h3>{{ isAdmin ? '初始化平台层级' : '站点层级尚未初始化' }}</h3>
-      <p>{{ isAdmin ? '将创建默认组织、默认站点和默认区域。现有设备归属保持不变，迁移后可逐步挂接到层级。' : '请联系管理员完成站点配置；当前账户不能自行初始化组织层级。' }}</p>
-      <form v-if="isAdmin" class="site-form" @submit.prevent="initialize">
+      <h3>{{ canManage ? '初始化平台层级' : '站点层级尚未初始化' }}</h3>
+      <p>{{ canManage ? '将创建默认组织、默认站点和默认区域。现有设备归属保持不变，迁移后可逐步挂接到层级。' : '请联系管理员完成站点配置；当前账户不能自行初始化组织层级。' }}</p>
+      <form v-if="canManage" class="site-form" @submit.prevent="initialize">
         <label><span>组织名称</span><input v-model.trim="form.organizationName" required /></label>
         <label><span>站点名称</span><input v-model.trim="form.siteName" required /></label>
         <label>
@@ -146,7 +146,7 @@ onMounted(load)
           </tbody>
         </table>
       </div>
-      <div v-if="isAdmin" class="panel">
+      <div v-if="canManage" class="panel">
         <h3>新增站点</h3>
         <form class="site-form" @submit.prevent="createSite">
           <label><span>站点名称</span><input v-model.trim="siteForm.name" required /></label>

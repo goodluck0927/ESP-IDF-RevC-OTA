@@ -1,9 +1,12 @@
 """第七轮视觉智能：权限、归属隔离、降级与复核的回归测试。"""
 from pathlib import Path
 import io
+import subprocess
 import sys
 import tempfile
+import json
 import unittest
+from unittest.mock import patch
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / 'tools'))
@@ -290,6 +293,57 @@ class VisionApiTest(unittest.TestCase):
         ready = self.client.get('/api/r7/vision/cameras/' + camera['id'] + '/stream').get_json()
         self.assertTrue(ready['available'])
         self.assertEqual(ready['url'], 'rtsp://192.168.1.20/stream')
+
+    def test_managed_camera_preview_keeps_rtsp_credentials_server_side(self):
+        camera = self.create_camera(status='unknown')
+        camera_url = '/api/r7/vision/cameras/' + camera['id']
+        source = 'rtsp://test-user:test-password@192.0.2.10/stream'
+        (self.store.directory / 'preview-sources.json').write_text(
+            json.dumps({camera['id']: source}), encoding='utf-8')
+        response = self.client.get(camera_url + '/stream')
+        self.assertEqual(response.get_json(), {
+            'available': True, 'format': 'mjpeg', 'url': camera_url + '/live.mjpeg',
+        })
+        denied = self.client.application.test_client().get(camera_url + '/live.mjpeg')
+        self.assertEqual(denied.status_code, 401)
+        with patch('camera_preview.CameraPreview.stream', return_value=('test frame', 200)) as stream:
+            self.assertEqual(self.client.get(camera_url + '/live.mjpeg').status_code, 200)
+            stream.assert_called_once_with(source)
+
+    def test_preview_health_reports_only_real_frames_and_can_recover(self):
+        camera = self.create_camera(status='unknown')
+        endpoint = '/api/r7/vision/cameras/' + camera['id'] + '/preview-health'
+        self.assertEqual(self.client.get(endpoint).get_json(), {'sample': None})
+        (self.store.directory / 'preview-sources.json').write_text(
+            json.dumps({camera['id']: 'rtsp://synthetic:synthetic@192.0.2.10/stream'}),
+            encoding='utf-8',
+        )
+        good = subprocess.CompletedProcess([], 0, b'\xff\xd8frame\xff\xd9')
+        empty = subprocess.CompletedProcess([], 0, b'')
+        anonymous = self.app.test_client()
+        with patch('camera_preview.shutil.which', return_value='ffmpeg'), patch(
+            'camera_preview.subprocess.run', side_effect=[good, empty, good]
+        ) as decode, patch('camera_preview.monotonic') as clock, patch('camera_preview.time') as now:
+            denied = anonymous.get(endpoint)
+            self.assertEqual(denied.status_code, 401)
+            decode.assert_not_called()
+
+            clock.return_value, now.return_value = 100, 1234
+            first = self.client.get(endpoint)
+            self.assertEqual(first.headers['Cache-Control'], 'no-store')
+            self.assertEqual(first.get_json(), {'sample': {'status': 'online', 'lastFrameAt': 1234000}})
+            self.assertEqual(self.client.get(endpoint).get_json(), first.get_json())
+            self.assertEqual(decode.call_count, 1)
+
+            clock.return_value, now.return_value = 131, 1265
+            self.assertEqual(self.client.get(endpoint).get_json(), {
+                'sample': {'status': 'offline', 'lastFrameAt': 1234000},
+            })
+            clock.return_value, now.return_value = 162, 1296
+            self.assertEqual(self.client.get(endpoint).get_json(), {
+                'sample': {'status': 'online', 'lastFrameAt': 1296000},
+            })
+            self.assertEqual(self.store.get_camera(ADMIN_SCOPE, camera['id'])['status'], 'unknown')
 
     def test_write_requires_csrf_token(self):
         response = self.client.post('/api/r7/vision/cameras',

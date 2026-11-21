@@ -66,8 +66,6 @@ const REQUIRED = [
   { selector: '.m-button', source: 'console.css' },
   { selector: '.iconbutton', source: 'console.css' },
   { selector: '.m-button.small', source: 'console.css' },
-  { selector: '.signout', source: 'Dashboard.vue' },
-  { selector: '.search input', source: 'Dashboard.vue' },
   { selector: '.link', source: 'Dashboard.vue' },
   { selector: '.chartfilters select', source: 'Dashboard.vue' },
   { selector: '.zoomgroup .m-button', source: 'EnvironmentTrend.vue' },

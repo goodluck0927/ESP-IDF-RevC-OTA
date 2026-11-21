@@ -13,7 +13,7 @@ export const WORKSPACES = [
   { id: 'operations', name: '运营与维护', icon: 'gauge', description: '能耗用水、温室策略、运维工单与设备健康度', permission: 'device:read', plugin: 'operations' },
   { id: 'field', name: '现场作业', icon: 'scan', description: '二维码定位、现场拍照、巡检计划与任务', permission: 'field:manage', plugin: 'fieldOps' },
   { id: 'vision', name: '视觉智能', icon: 'camera', description: '摄像头登记、YOLO11 模型资产与视觉事件', permission: 'field:manage', plugin: 'vision' },
-  { id: 'users', name: '用户管理', icon: 'users', description: '子用户、权限、设备归属与会话', permission: 'user:read', plugin: 'users' },
+  { id: 'users', name: '用户管理', icon: 'users', description: '子用户、权限、设备归属与会话', permissions: ['user:read', 'user:create', 'user:update', 'user:delete'], plugin: 'users' },
   { id: 'account', name: '我的账户', icon: 'user', description: '账户信息、密码与登录会话', always: true },
   { id: 'system', name: '系统管理', icon: 'settings', description: '角色、日志、Webhook 与系统设置', permissions: ['system:manage', 'audit:read'] },
 ]

@@ -5,13 +5,13 @@ import { fileURLToPath } from 'node:url'
 
 const source = file => readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8')
 
-test('平台页按管理员角色限制写表单，授权用户仍可查看站点对比', () => {
+test('平台页按系统设置权限限制写表单，授权用户仍可查看站点对比', () => {
   const view = source('./views/PlatformView.vue')
-  assert.match(view, /session\.role === 'admin'/)
-  assert.match(view, /<form v-if="isAdmin" class="site-form" @submit\.prevent="initialize">/)
-  assert.match(view, /<div v-if="isAdmin" class="panel">/)
+  assert.match(view, /can\(session, 'system:manage'\)/)
+  assert.match(view, /<form v-if="canManage" class="site-form" @submit\.prevent="initialize">/)
+  assert.match(view, /<div v-if="canManage" class="panel">/)
   assert.match(view, /<div v-if="canCompare" class="panel">/)
-  assert.match(view, /if \(!isAdmin\.value\) return/)
+  assert.match(view, /if \(!canManage\.value\) return/)
 })
 
 test('层级错误独立显示，空健康数据不伪造数值', () => {
@@ -26,6 +26,6 @@ test('两步验证开通限制同样适用于手动修改地址栏', () => {
   const app = source('./App.vue')
   const handler = app.match(/function onHashChange\(\) \{[\s\S]*?\n\}/)?.[0]
   assert.ok(handler)
-  assert.match(handler, /setWorkspace\(next\)/)
-  assert.match(app, /if \(session\.twoFactorSetupRequired && session\.role === 'admin'\) id = 'account'/)
+  assert.match(handler, /route\.value = readWorkspace\(\)/)
+  assert.match(app, /if \(session\.mustChangePassword \|\| \(session\.twoFactorSetupRequired && session\.role === 'admin'\)\) return 'account'/)
 })

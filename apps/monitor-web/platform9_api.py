@@ -40,11 +40,11 @@ def register_platform9_api(app, runtime, platform, state_dir):
 
     @app.post('/api/r9/platform/initialize')
     def initialize():
-        return call('system:manage', lambda scope, account: store.initialize(scope, body()), manage=True)
+        return call('system:manage', lambda scope, account: store.initialize(scope, body()))
 
     @app.post('/api/r9/platform/sites')
     def create_site():
-        return call('system:manage', lambda scope, account: store.save_site(scope, body()), manage=True)
+        return call('system:manage', lambda scope, account: store.save_site(scope, body(), allow_create=True))
 
     @app.patch('/api/r9/platform/sites/<site_id>')
     def update_site(site_id):

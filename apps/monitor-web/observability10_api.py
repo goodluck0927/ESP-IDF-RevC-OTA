@@ -25,8 +25,6 @@ def register_observability10_api(app, runtime, platform, state_dir, version=''):
         account = app.extensions.get('revc_current_account')()
         if not account:
             return jsonify(error='请重新登录', code='UNAUTHORIZED'), 401
-        if not accounts.is_admin(account):
-            return jsonify(error='仅组织管理员可查看全局运营指标', code='FORBIDDEN'), 403
         if not accounts.can(account, 'system:manage'):
             return jsonify(error='无权查看运营指标', code='FORBIDDEN'), 403
         try:

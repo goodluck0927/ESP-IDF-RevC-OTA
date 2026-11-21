@@ -49,7 +49,7 @@ CORE_PLUGIN_IDS = tuple(item['id'] for item in PLUGIN_MANIFESTS if item['core'])
 
 # 恢复时永远跳过的文件：账户文件含口令哈希，备份里已剔除凭据，
 # 覆盖它会让现有子用户无法登录。
-PROTECTED_FILES = ('platform/users.json',)
+PROTECTED_FILES = frozenset({'platform/users.json', 'platform/admin-two-factor.json'})
 
 # 备份时永远剔除的字段：这些属于凭据，不能进入导出文件。
 SECRET_FIELDS = ('passwordHash', 'twoFactorSecret', 'recoveryCodeHashes',
@@ -288,14 +288,14 @@ class GovernanceStore:
         restored = []
         skipped = []
         for relative, content in files.items():
-            if relative in PROTECTED_FILES:
-                # 账户文件含口令哈希，备份里已剔除凭据，恢复时保留现有账户。
-                skipped.append(relative)
-                continue
             target = (root / relative).resolve()
             try:
-                target.relative_to(root.resolve())
+                normalized = target.relative_to(root.resolve()).as_posix().casefold()
             except ValueError:
+                skipped.append(relative)
+                continue
+            if normalized in PROTECTED_FILES:
+                # Backups must never overwrite account credentials or the administrator's 2FA state.
                 skipped.append(relative)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)

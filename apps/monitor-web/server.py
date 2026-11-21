@@ -1,5 +1,6 @@
 """Serve the built monitor and its authenticated API on local loopback."""
 from collections import deque
+from functools import wraps
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
 from threading import Lock
@@ -226,7 +227,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         account = current_account()
         if account is None:
             return jsonify(error='请重新登录'), 401
-        if not accounts.can(account, permission):
+        if (permission in accounts.OTA_PERMISSIONS and not accounts.is_admin(account)
+                or not accounts.can(account, permission)):
             label = accounts.PERMISSION_LABELS.get(permission, permission)
             platform.record_audit(account['name'], 'permission_denied', permission, 'denied',
                                   source=request.path)
@@ -871,13 +873,39 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         return jsonify(items=platform.scene_conflicts())
 
     # ---------- 第四轮：用户、角色与审计 ----------
+    def user_transaction(operation):
+        @wraps(operation)
+        def locked(*args, **kwargs):
+            # Keep the target's permission level stable until a delegated write finishes.
+            with platform.lock:
+                return operation(*args, **kwargs)
+        return locked
+
+    def managed_user(account, user_id):
+        target = next((user for user in platform.users if user['id'] == user_id), None)
+        if target is None:
+            return None, (jsonify(error='用户不存在'), 404)
+        if not accounts.can_manage_user(account, target):
+            return None, (jsonify(error='无权管理此账户', code='FORBIDDEN'), 403)
+        return target, None
+
+    def revoke_user_sessions(user_id):
+        with guard:
+            for key in [key for key, item in sessions.items() if item.get('userId') == user_id]:
+                sessions.pop(key, None)
+            for key in [key for key, item in two_factor_pending.items() if item.get('userId') == user_id]:
+                two_factor_pending.pop(key, None)
+
     @app.get('/api/users')
     def users():
-        denied = require_perm('user:read')
-        if denied is not None:
-            return denied
+        account = current_account()
+        if not any(accounts.can(account, permission) for permission in ('user:create', 'user:update', 'user:delete')):
+            denied = require_perm('user:read')
+            if denied is not None:
+                return denied
         payload = platform.users_payload()
-        payload['users'] = [accounts.public_account(user) for user in payload['users']]
+        payload['users'] = [dict(accounts.public_account(user), manageable=accounts.can_manage_user(account, user))
+                            for user in payload['users']]
         payload['roles'] = [
             dict(id=role, label=label, permissions=sorted(accounts.role_base_permissions(role)),
                  grants=sorted(accounts.SUB_USER_GRANTS) if role == 'sub_user' else [])
@@ -889,13 +917,19 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         return jsonify(payload)
 
     @app.post('/api/users')
+    @user_transaction
     def create_user():
         denied = require_perm('user:create')
         if denied is not None:
             return denied
         account = current_account()
+        data = request.get_json(silent=True)
+        if isinstance(data, dict) and not accounts.is_admin(account):
+            if data.get('role') != 'sub_user' or data.get('permissions'):
+                return jsonify(error='仅管理员可分配角色与权限', code='FORBIDDEN'), 403
+            data = {**data, 'mustChangePassword': True}
         try:
-            user = platform.add_user(request.get_json(silent=True))
+            user = platform.add_user(data)
         except ValueError as error:
             return jsonify(error=str(error)), 400
         except RuntimeError as error:
@@ -904,6 +938,7 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         return jsonify(user)
 
     @app.patch('/api/users/<user_id>')
+    @user_transaction
     def set_user(user_id):
         denied = require_perm('user:update')
         if denied is not None:
@@ -912,6 +947,13 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return jsonify(error='用户参数无效'), 400
+        _, denied = managed_user(account, user_id)
+        if denied is not None:
+            return denied
+        if not accounts.is_admin(account) and ('role' in data or 'permissions' in data):
+            return jsonify(error='仅管理员可分配角色与权限', code='FORBIDDEN'), 403
+        editable = {'name', 'displayName', 'active', 'role', 'permissions', 'password', 'mustChangePassword'}
+        data = {key: value for key, value in data.items() if key in editable}
         try:
             user = platform.update_user(user_id, data)
         except RuntimeError as error:
@@ -920,10 +962,13 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             return jsonify(error=str(error)), 400
         if user is None:
             return jsonify(error='用户不存在'), 404
+        if data.keys() & {'role', 'permissions', 'password', 'mustChangePassword', 'active', 'name'}:
+            revoke_user_sessions(user_id)
         platform.record_audit(account['name'], 'user_update', user['name'], 'success')
         return jsonify(user)
 
     @app.delete('/api/users/<user_id>')
+    @user_transaction
     def delete_user(user_id):
         denied = require_perm('user:delete')
         if denied is not None:
@@ -932,13 +977,15 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         options = request.get_json(silent=True) or {}
         if not isinstance(options, dict):
             return jsonify(error='用户参数无效'), 400
-        target = next((u for u in platform.users if u['id'] == user_id), None)
-        if target is None:
-            return jsonify(error='用户不存在'), 404
+        target, denied = managed_user(account, user_id)
+        if denied is not None:
+            return denied
         owned = runtime.devices_for_owner(user_id) if hasattr(runtime, 'devices_for_owner') else []
         handling = options.get('deviceHandling', 'unassign')
         if owned and handling not in ('transfer', 'unassign', 'delete'):
             return jsonify(error='请选择该用户设备的处理方式：转移、置为未归属或一并删除。'), 400
+        if owned and handling != 'unassign' and not accounts.can(account, 'system:manage'):
+            return jsonify(error='转移或删除归属设备需要系统设置权限', code='FORBIDDEN'), 403
         if handling == 'transfer':
             target_owner = options.get('transferTo')
             if not target_owner or not any(u['id'] == target_owner for u in platform.users):
@@ -965,6 +1012,7 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         platform.save_scenes()
         if not platform.delete_user(user_id):
             return jsonify(error='用户不存在'), 404
+        revoke_user_sessions(user_id)
         platform.record_audit(account['name'], 'user_delete', target['name'],
                               f'success:{handling}')
         return jsonify(ok=True, deviceHandling=handling, devices=len(owned))
@@ -990,6 +1038,7 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         return counts
 
     @app.post('/api/users/<user_id>/password')
+    @user_transaction
     def reset_user_password(user_id):
         """管理员重置子用户口令：只保存哈希，且强制下次登录修改。"""
         denied = require_perm('user:update')
@@ -1000,42 +1049,42 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         password = data.get('password') if isinstance(data, dict) else None
         if not isinstance(password, str) or len(password) < 8:
             return jsonify(error='新密码至少 8 位'), 400
-        target = next((u for u in platform.users if u['id'] == user_id), None)
-        if target is None:
-            return jsonify(error='用户不存在'), 404
+        target, denied = managed_user(account, user_id)
+        if denied is not None:
+            return denied
         platform.update_user(user_id, {'password': password, 'mustChangePassword': True})
         # 口令变更后强制该账户重新登录，旧会话立即失效。
-        with guard:
-            for key in [k for k, s in sessions.items() if s.get('userId') == user_id]:
-                sessions.pop(key, None)
+        revoke_user_sessions(user_id)
         platform.record_audit(account['name'], 'user_password_reset', target['name'], 'success')
         return jsonify(ok=True)
 
     @app.post('/api/users/<user_id>/two-factor')
+    @user_transaction
     def enable_user_two_factor(user_id):
         """管理员为子用户开通二因素；密钥与恢复码只回给管理员一次。"""
         denied = require_perm('user:update')
         if denied is not None:
             return denied
         account = current_account()
-        target = next((u for u in platform.users if u['id'] == user_id), None)
-        if target is None:
-            return jsonify(error='用户不存在'), 404
+        target, denied = managed_user(account, user_id)
+        if denied is not None:
+            return denied
         result = platform.enable_two_factor(target)
         platform.record_audit(account['name'], 'user_two_factor_enable', target['name'], 'success')
         return jsonify(secret=result['secret'], recoveryCodes=result['recoveryCodes'],
                        uri=security.provisioning_uri(target['name'], result['secret']))
 
     @app.delete('/api/users/<user_id>/two-factor')
+    @user_transaction
     def disable_user_two_factor(user_id):
         """管理员关闭子用户二因素，用于用户丢失验证器的恢复场景。"""
         denied = require_perm('user:update')
         if denied is not None:
             return denied
         account = current_account()
-        target = next((u for u in platform.users if u['id'] == user_id), None)
-        if target is None:
-            return jsonify(error='用户不存在'), 404
+        target, denied = managed_user(account, user_id)
+        if denied is not None:
+            return denied
         platform.disable_two_factor(target)
         platform.record_audit(account['name'], 'user_two_factor_disable', target['name'], 'success')
         return jsonify(ok=True)

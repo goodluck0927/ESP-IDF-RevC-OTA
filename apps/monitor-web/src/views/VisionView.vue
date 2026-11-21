@@ -1,9 +1,10 @@
 <script setup>
 import '../styles/theme-visual.css'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 import { api } from '../stores/session'
 import { stamp } from '../format'
+import { readMjpeg } from '../vision-mjpeg'
 
 const TABS = [
   { id: 'camera', name: '摄像头链路' },
@@ -65,12 +66,18 @@ const CONSISTENCY = {
 const CATEGORY_LABEL = { led: 'LED 灯具', flame: '火焰', person: '人员', smoke: '烟雾', device: '设备状态', zone: '危险区域' }
 
 const activeTab = ref('camera')
+const previewId = ref('')
+const liveFrame = ref('')
+const liveStatus = ref('')
 const loading = ref(true)
 const error = ref('')
 const notice = ref('')
 const busy = ref('')
 
 const cameras = ref([])
+const previewHealth = ref(new Map())
+let healthTimer
+let healthRequestRunning = false
 const models = ref([])
 const events = ref([])
 const inference = ref({ ready: false, reason: '' })
@@ -122,7 +129,24 @@ async function safeFetch(path, fallback) {
   }
 }
 
-const onlineCount = computed(() => cameras.value.filter(item => item.status === 'online').length)
+function withPreviewHealth(row) {
+  const sample = previewHealth.value.get(row.cameraId || row.id)
+  if (!sample) return row
+  return {
+    ...row,
+    ...sample,
+    healthState: sample.status,
+    previewHealth: true,
+    latencyMs: null,
+    fps: null,
+    dropRate: null,
+    disconnectCount: null,
+  }
+}
+
+const cameraRows = computed(() => cameras.value.map(withPreviewHealth))
+const diagnosticRows = computed(() => diagnostics.value.map(withPreviewHealth))
+const onlineCount = computed(() => cameraRows.value.filter(item => item.status === 'online').length)
 const flameEvents = computed(() => events.value.filter(item => item.category === 'flame').length)
 const pausedJobs = computed(() => jobs.value.filter(item => item.state === 'paused'))
 const runningJobs = computed(() => jobs.value.filter(item => item.state === 'running'))
@@ -133,10 +157,12 @@ const runtimeState = computed(() => {
   if (inference.value.ready) return { tone: 'ready', title: '推理服务已就绪', detail: `推理设备 ${inference.value.device || 'cpu'}，置信度阈值 ${inference.value.confidenceThreshold ?? '—'}` }
   return { tone: 'offline', title: '推理未就绪', detail: inference.value.reason || '未部署推理运行时，画面事件不会被自动识别。' }
 })
-const offlineCount = computed(() => diagnostics.value.filter(item => {
-  const state = item.healthState || item.status || ''
-  return state && state !== 'online' && state !== 'healthy' && state !== 'ready'
-}).length)
+const offlineCount = computed(() => diagnosticRows.value.filter(item =>
+  ['offline', 'degraded'].includes(item.healthState || item.status),
+).length)
+const unknownCount = computed(() => diagnosticRows.value.filter(item =>
+  (item.healthState || item.status) === 'unknown',
+).length)
 const statisticsRows = computed(() => {
   const rows = []
   const push = (dimension, key, item) => {
@@ -177,6 +203,14 @@ function statusPill(status) {
 
 function cameraState(row) {
   const state = row.healthState || row.status || 'unknown'
+  if (row.previewHealth) {
+    const details = {
+      online: '已从 RTSP 取到画面。',
+      offline: '本次 RTSP 检查未取到画面。',
+      unknown: '暂未取得 RTSP 检查结果。',
+    }
+    return { kind: state, label: HEALTH_STATUS[state], detail: details[state] }
+  }
   return {
     kind: state,
     label: HEALTH_STATUS[state] || CAMERA_STATUS[state] || state,
@@ -273,22 +307,78 @@ async function removeCamera(item) {
   }
 }
 
-async function checkStream(item) {
-  if (busy.value) return
-  busy.value = item.id
-  error.value = ''
-  notice.value = ''
-  try {
-    const reply = await api(`r7/vision/cameras/${item.id}/stream`)
-    notice.value = reply.available
-      ? `预览地址：${reply.url}`
-      : `无法预览：${reply.reason || '取流通道不可用（摄像头未连通或未部署取流组件）。'}`
-  } catch (e) {
-    error.value = e.message
-  } finally {
-    busy.value = ''
-  }
+const liveCamera = computed(() => cameras.value.find(camera => camera.id === previewId.value && camera.enabled !== false))
+
+function checkStream(item) {
+  previewId.value = item.id
+  document.getElementById('vision-live')?.scrollIntoView({ block: 'nearest' })
 }
+
+watch(() => activeTab.value === 'camera' ? liveCamera.value?.id : '', (id, previous, onCleanup) => {
+  if (!id) return
+  let connection
+  let retry
+  let watchdog
+  let stopped = false
+
+  async function connect() {
+    const current = new AbortController()
+    connection = current
+    liveStatus.value = '正在连接…'
+    const armWatchdog = () => {
+      clearTimeout(watchdog)
+      watchdog = setTimeout(() => current.abort(), 15000)
+    }
+    armWatchdog()
+    try {
+      const response = await fetch(`/api/r7/vision/cameras/${encodeURIComponent(id)}/live.mjpeg`, {
+        signal: current.signal,
+        cache: 'no-store',
+      })
+      if (response.status === 401 || response.status === 403 || response.status === 404) {
+        await response.body?.cancel()
+        if (!stopped) liveStatus.value = response.status === 404 ? '该通道未配置实时画面。' : '请登录有权限的账号后再打开画面。'
+        return
+      }
+      if (!response.ok || !response.headers.get('Content-Type')?.startsWith('multipart/x-mixed-replace')) {
+        await response.body?.cancel()
+        throw new Error('Preview unavailable')
+      }
+      for await (const frame of readMjpeg(response.body)) {
+        if (stopped) return
+        armWatchdog()
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(reader.result)
+          reader.onerror = () => reject(reader.error)
+          reader.readAsDataURL(frame)
+        })
+        if (stopped) return
+        liveFrame.value = dataUrl
+        liveStatus.value = '直播中'
+      }
+    } catch {
+      // An interrupted stream is retried below unless the operator closed it.
+    } finally {
+      clearTimeout(watchdog)
+      current.abort()
+    }
+    if (stopped) return
+    liveFrame.value = ''
+    liveStatus.value = '画面连接中断，正在重连…'
+    retry = setTimeout(connect, 2500)
+  }
+
+  onCleanup(() => {
+    stopped = true
+    connection?.abort()
+    clearTimeout(watchdog)
+    clearTimeout(retry)
+    liveFrame.value = ''
+    liveStatus.value = ''
+  })
+  void connect()
+})
 
 async function createModel() {
   if (busy.value) return
@@ -578,7 +668,34 @@ async function removeRule(rule) {
   }
 }
 
-onMounted(loadAll)
+async function refreshPreviewHealth() {
+  if (document.hidden || healthRequestRunning) return
+  healthRequestRunning = true
+  try {
+    const rows = await Promise.all(cameras.value.filter(camera => camera.enabled !== false).map(async camera => {
+      try {
+        const response = await fetch(`/api/r7/vision/cameras/${encodeURIComponent(camera.id)}/preview-health`, {
+          signal: AbortSignal.timeout(12000), cache: 'no-store',
+        })
+        if (response.ok) return [camera.id, (await response.json()).sample]
+      } catch { /* Drop old readings when a fresh check is unavailable. */ }
+      return [camera.id, null]
+    }))
+    previewHealth.value = new Map(rows.filter(([, sample]) => sample))
+  } finally {
+    healthRequestRunning = false
+  }
+}
+
+onMounted(() => {
+  healthTimer = window.setInterval(refreshPreviewHealth, 30000)
+  document.addEventListener('visibilitychange', refreshPreviewHealth)
+  void loadAll().then(refreshPreviewHealth)
+})
+onUnmounted(() => {
+  window.clearInterval(healthTimer)
+  document.removeEventListener('visibilitychange', refreshPreviewHealth)
+})
 </script>
 
 <template>
@@ -604,7 +721,7 @@ onMounted(loadAll)
 
     <div class="vision-metrics">
       <article class="vision-metric"><span>摄像头</span><strong>{{ cameras.length }} <em>路 · 在线 {{ onlineCount }}</em></strong></article>
-      <article class="vision-metric"><span>链路诊断</span><strong>{{ offlineCount }} <em>路异常</em></strong></article>
+      <article class="vision-metric"><span>链路诊断</span><strong>{{ offlineCount }} <em>路异常<span v-if="unknownCount"> · {{ unknownCount }} 路未知</span></em></strong></article>
       <article class="vision-metric"><span>火焰事件</span><strong>{{ flameEvents }} <em>条</em></strong></article>
       <article class="vision-metric"><span>状态不一致</span><strong>{{ (truth.summary || {}).mismatch || 0 }} <em>台设备</em></strong></article>
     </div>
@@ -616,6 +733,18 @@ onMounted(loadAll)
     </div>
 
     <template v-if="activeTab === 'camera'">
+      <section id="vision-live" class="vision-block">
+        <h3>实时监控画面</h3>
+        <div class="vision-row-actions" aria-label="选择实时码流">
+          <button v-for="camera in cameras.filter(item => item.enabled !== false)" :key="camera.id"
+            type="button" class="vision-link" :aria-pressed="previewId === camera.id" @click="previewId = camera.id">
+            {{ camera.name }}
+          </button>
+          <button v-if="liveCamera" type="button" class="vision-link" @click="previewId = ''">关闭画面</button>
+        </div>
+        <p class="vision-hint" role="status">{{ liveStatus || '选择一个码流打开实时画面。' }}</p>
+        <img v-if="liveFrame" :src="liveFrame" :alt="liveCamera?.name || '实时监控画面'" />
+      </section>
       <form class="vision-form" @submit.prevent="createCamera">
         <label class="vision-field"><span>名称</span><input v-model.trim="cameraForm.name" required placeholder="例如 一号温室东侧" /></label>
         <label class="vision-field vision-field--short"><span>协议</span>
@@ -636,7 +765,7 @@ onMounted(loadAll)
           <thead><tr><th>名称</th><th>协议</th><th>状态</th><th>最近帧</th><th>录制</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-if="!cameras.length"><td colspan="6" class="vision-empty">尚未登记摄像头。可登记 RTSP、ONVIF、USB 或局域网 IPC 通道。</td></tr>
-            <tr v-for="item in cameras" :key="item.id">
+            <tr v-for="item in cameraRows" :key="item.id">
               <td><strong>{{ item.name }}</strong><small>{{ item.regionId || '未指定区域' }}</small></td>
               <td>{{ item.protocol }}</td>
               <td><span class="pill" :class="statusPill(item.status)">{{ CAMERA_STATUS[item.status] || item.status }}</span></td>
@@ -659,12 +788,12 @@ onMounted(loadAll)
             <thead><tr><th>摄像头</th><th>链路状态</th><th>延迟 / 帧率</th><th>丢帧率</th><th>断线次数</th><th>最近帧</th><th>录像策略</th></tr></thead>
             <tbody>
               <tr v-if="!diagnostics.length"><td colspan="7" class="vision-empty">暂无链路诊断数据。摄像头尚未开始上报健康度。</td></tr>
-              <tr v-for="row in diagnostics" :key="row.id || row.cameraId">
+              <tr v-for="row in diagnosticRows" :key="row.id || row.cameraId">
                 <td><strong>{{ row.name || row.cameraName || row.id }}</strong><small>{{ row.protocol || '—' }}</small></td>
                 <td><span class="pill" :class="statusPill(row.healthState || row.status)">{{ HEALTH_STATUS[row.healthState || row.status] || row.healthState || row.status }}</span><small class="vision-link-detail">{{ cameraState(row).detail }}</small></td>
                 <td>{{ row.latencyMs != null ? row.latencyMs + ' ms' : '—' }} / {{ row.fps != null ? row.fps + ' fps' : '—' }}</td>
                 <td>{{ row.dropRate != null ? (Number(row.dropRate) * 100).toFixed(1) + '%' : '—' }}</td>
-                <td>{{ row.disconnectCount ?? 0 }}</td>
+                <td>{{ row.disconnectCount ?? '—' }}</td>
                 <td>{{ row.lastFrameAt ? stamp(row.lastFrameAt) : '尚无画面' }}</td>
                 <td class="vision-row-actions">
                   <button type="button" class="vision-link" :disabled="busy === (row.id || row.cameraId)" @click="setRecording({ id: row.id || row.cameraId, name: row.name }, 'event')">事件录制</button>
@@ -1061,9 +1190,12 @@ onMounted(loadAll)
 .vision-empty { text-align: center; color: var(--app-muted); padding: 24px 12px !important; white-space: normal !important; line-height: 1.8; }
 .vision-link { min-height: 44px; padding: 0 10px; border: 0; background: transparent; color: var(--app-accent); font-size: var(--font-xs); }
 .vision-row-actions { display: flex; gap: 4px; }
+#vision-live .vision-row-actions { flex-wrap: wrap; }
+#vision-live button[aria-pressed='true'] { background: var(--app-accent-soft); border-radius: 8px; font-weight: 600; }
 .vision-classes { white-space: normal !important; max-width: 240px; }
 @media (prefers-reduced-motion: reduce) { .vision-tabs { scroll-behavior: auto; } }
 .vision-block { padding: 4px 18px 18px; }
+.vision-block img { display: block; width: 100%; max-width: 960px; height: auto; }
 .vision-block h3 { margin: 8px 0 4px; font-size: 13px; font-weight: 600; color: var(--app-text); }
 .vision-hint { margin: 0 0 10px; font-size: 12px; line-height: 1.8; color: var(--app-muted); }
 /* 第八轮：状态标签使用轻量过渡，颜色变化不作为唯一信息来源。 */

@@ -17,6 +17,15 @@ export const session = reactive({
   twoFactorSetupRequired: false,
 })
 
+let sessionEpoch = 0
+function clearIdentity() {
+  sessionEpoch += 1
+  Object.assign(session, {
+    user: null, csrf: '', role: '', permissions: [], displayName: '',
+    mustChangePassword: false, twoFactorRequired: false, twoFactorMessage: '', twoFactorSetupRequired: false,
+  })
+}
+
 export class ApiError extends Error {
   constructor(message, { status = 0, code = '', data = null, category = 'api', replayed = false } = {}) {
     super(message)
@@ -57,6 +66,7 @@ function isReplayed(response) {
 }
 
 export async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
+  const requestEpoch = sessionEpoch
   const command = path.startsWith('devices/')
   const dangerous = isDangerousPath(path, method)
   const upload = body instanceof FormData
@@ -88,8 +98,8 @@ export async function api(path, body, method = body === undefined ? 'GET' : 'POS
 
   try {
     const response = await fetch('/api/' + path, options)
-    if (response.status === 401 && path !== 'login') {
-      Object.assign(session, { user: null, csrf: '' })
+    if (response.status === 401 && !path.startsWith('login') && requestEpoch === sessionEpoch) {
+      clearIdentity()
     }
     const result = await response.json()
     recordRequest(path, Date.now() - started, response.ok, categorizeError({ status: response.status }))
@@ -137,7 +147,10 @@ export async function api(path, body, method = body === undefined ? 'GET' : 'POS
 }
 
 export async function restore() {
-  Object.assign(session, await api('session'), { ready: true })
+  const identity = await api('session')
+  if (!identity.user) clearIdentity()
+  else sessionEpoch += 1
+  Object.assign(session, identity, { ready: true })
 }
 
 export async function signIn(username, password) {
@@ -148,6 +161,7 @@ export async function signIn(username, password) {
     session.twoFactorMessage = result.message || '请输入动态验证码完成登录。'
     return { twoFactorRequired: true, message: session.twoFactorMessage }
   }
+  sessionEpoch += 1
   Object.assign(session, result, { twoFactorRequired: false, twoFactorMessage: '' })
   return result
 }
@@ -155,11 +169,12 @@ export async function signIn(username, password) {
 /** 提交动态验证码或一次性恢复码，补齐完整会话。 */
 export async function verifyTwoFactor(code) {
   const result = await api('login/two-factor', { code })
+  sessionEpoch += 1
   Object.assign(session, result, { twoFactorRequired: false, twoFactorMessage: '' })
   return result
 }
 
 export async function signOut() {
   await api('logout', {})
-  Object.assign(session, { user: null, csrf: '' })
+  clearIdentity()
 }
