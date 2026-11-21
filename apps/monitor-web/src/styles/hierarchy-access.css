@@ -1,0 +1,41 @@
+.hierarchy-access{position:relative;display:grid;gap:16px;min-width:0;max-width:100%;padding:16px;background:var(--app-surface);color:var(--app-text)}
+.access-head,.access-records-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.access-head h3,.access-form h4,.access-records h4,.access-confirm h4{margin:0;overflow-wrap:anywhere}
+.access-head p,.access-empty p,.access-confirm p{margin:5px 0 0;color:var(--app-muted);font-size:var(--font-xs);line-height:1.6;overflow-wrap:anywhere}
+.access-head>div,.access-form,.access-records,.access-fields,.access-grant,.access-confirm form,.access-confirm label{min-width:0}
+.access-head>div{flex:1 1 200px}
+.access-admin-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;min-width:0}
+.access-form{align-content:start;padding:14px;border-radius:10px}
+.access-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.access-fields label,.access-confirm label{display:grid;gap:6px}
+.access-fields label>span,.access-confirm label>span,.access-records-head>span,.access-hint{color:var(--app-muted);font-size:var(--font-xs)}
+.access-fields input,.access-fields select,.access-confirm input{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--app-border);border-radius:8px;background:var(--app-surface);color:var(--app-text);font:inherit}
+.access-fields input:focus-visible,.access-fields select:focus-visible,.access-confirm input:focus-visible,.hierarchy-access .m-button:focus-visible{outline:2px solid var(--app-accent);outline-offset:2px}
+.access-fields input:disabled,.access-fields select:disabled,.access-confirm input:disabled{cursor:not-allowed;opacity:.65}
+.hierarchy-access .m-button{min-width:44px;min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.hierarchy-access .m-button:disabled{opacity:.6}
+.access-wide-field{grid-column:1/-1}
+.access-notice{margin:0;padding:10px 12px;border:1px solid;border-radius:8px;animation:access-enter 180ms ease-out}
+.access-notice.is-error,.access-inline-error{border-color:var(--danger-border);background:var(--danger-soft);color:var(--danger)}
+.access-notice.is-success{background:var(--success-soft);color:var(--success)}
+.access-inline-error{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0;padding:10px;border:1px solid;border-radius:8px;font-size:var(--font-xs)}
+.access-hint{margin:0;overflow-wrap:anywhere}
+.access-empty{padding:16px;border:1px dashed var(--app-border);border-radius:8px;background:var(--app-surface-2);overflow-wrap:anywhere}
+.access-empty strong{font-size:var(--font-sm)}
+.access-records{display:grid;gap:10px}
+.access-grant-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.access-grant{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--app-border);border-radius:8px;background:var(--app-surface-2)}
+.access-grant-main{display:grid;flex:1 1 220px;gap:5px;max-width:100%}
+.access-user,.access-resource{min-width:0;overflow-wrap:anywhere}
+.access-user{font-size:var(--font-sm)}
+.access-resource{color:var(--app-text);font-size:var(--font-xs)}
+.access-grant-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;color:var(--app-muted);font-size:var(--font-xs)}
+.access-scope{color:var(--app-accent);font-weight:600}
+.access-status{padding:2px 8px;border-radius:999px;background:var(--neutral-100)}
+.access-status.is-active{background:var(--success-soft)}
+.access-confirm{display:grid;gap:12px;padding:14px;border:2px solid var(--danger-border);border-radius:10px;background:var(--danger-soft);animation:access-enter 180ms ease-out}
+.hierarchy-access.is-compact{padding:12px;gap:12px}
+@keyframes access-enter{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:768px){.access-admin-grid{grid-template-columns: minmax(0, 1fr)}}
+@media (max-width: 480px){.hierarchy-access{padding:12px}.access-fields{grid-template-columns:minmax(0,1fr)}.access-wide-field{grid-column:auto}.access-form{padding:12px}.access-grant{align-items:stretch}.access-grant .m-button{width:100%}}
+@media(prefers-reduced-motion: reduce){.hierarchy-access *,.hierarchy-access *::before,.hierarchy-access *::after{animation:none!important;transition:none!important}}

@@ -118,6 +118,25 @@ const rolloutReady = computed(() =>
   activeVersionMatches.value &&
   scheduleReady.value
 )
+const currentStage = computed(() => {
+  if (!manifestReady.value) return { label: '本地预检', hint: '请选择并校验镜像与 manifest' }
+  if (!publishResult.value) return { label: '发布存储', hint: '预检通过后先执行发布，不激活设备' }
+  if (!activationResult.value) return { label: '激活指针', hint: '完成 CAS 基线确认与灰度检查后激活' }
+  if (stages.device !== 'applied') return { label: '设备应用', hint: '等待设备上报 applied，不能以激活代替' }
+  return { label: '升级完成', hint: '设备报告已确认新固件运行' }
+})
+const activationBlockers = computed(() => {
+  const blockers = []
+  if (!manifestReady.value) blockers.push('预检未通过')
+  if (!publishResult.value) blockers.push('版本尚未发布')
+  if (!activeResolved.value) blockers.push('active 基线未确认')
+  if (!firstActivation.value && !expectedActiveVersion.value.trim()) blockers.push('缺少当前 active 版本')
+  if (!activeVersionMatches.value) blockers.push('CAS 基线与查询结果不一致')
+  if (!scheduleReady.value) blockers.push('灰度计划未完成')
+  const unchecked = Object.entries(checklist).filter(([, checked]) => !checked).length
+  if (unchecked) blockers.push(`${unchecked} 项检查未完成`)
+  return blockers
+})
 
 function resetReleaseResults() {
   publishResult.value = null
@@ -367,7 +386,11 @@ function downloadAudit() {
           <h2>OTA 升级工作台</h2>
           <p>浏览器执行本地预检，并仅通过同源受控 API 发起显式操作；service token 始终留在服务端。</p>
         </div>
-        <UiIcon name="download" :size="19"/>
+        <div class="stage-summary" :data-stage="currentStage.label">
+          <small>当前阶段</small>
+          <strong>{{ currentStage.label }}</strong>
+          <span>{{ currentStage.hint }}</span>
+        </div>
       </div>
       <div class="flow">
         <div><strong>1</strong><span>本地预检</span><small>镜像、manifest、兼容性</small></div>
@@ -431,7 +454,16 @@ function downloadAudit() {
             <UiIcon name="download" :size="14"/>
             {{ backendBusy === 'publish' ? '正在发布…' : '发布到 OTA 后端' }}
           </button>
-          <span>{{ publishResult ? `已存储 ${publishResult.release_id} · 尚未激活` : '发布成功后仍需单独激活' }}</span>
+          <span class="publish-state" :class="{ done: Boolean(publishResult) }">
+            <i class="mark" aria-hidden="true"/>
+            {{ publishResult ? `已存储 ${publishResult.release_id} · 尚未激活` : '发布成功后仍需单独激活' }}
+          </span>
+        </div>
+        <div v-if="manifestReady" class="preflight-summary">
+          <span :class="{ good: !failedChecks.length, warn: Boolean(failedChecks.length) }">
+            {{ failedChecks.length }} 项失败 · {{ warningChecks.length }} 项提醒
+          </span>
+          <span>镜像 {{ formatBytes(preflight.image.size) }} · 剩余 {{ formatBytes(remainingCapacity) }}</span>
         </div>
       </section>
 
@@ -458,7 +490,7 @@ function downloadAudit() {
           <strong>等待 manifest</strong>
           <p>将显示槽位余量、配置版本和兼容布局。</p>
         </div>
-        <div class="notice">
+        <div class="notice target-notice">
           <UiIcon name="info" :size="15"/>
           <span><strong>布局不可互换。</strong> legacy-c3-4m-v1 与 revc-4m-v1 是不同兼容目标，跨布局必须走串行迁移，不能通过 App OTA 直接切换。</span>
         </div>
@@ -489,7 +521,10 @@ function downloadAudit() {
           <label>
             当前 active 版本
             <input v-model.trim="expectedActiveVersion" type="text" placeholder="1.2.2" :disabled="firstActivation || !activeResolved">
-            <small>先查询 active，再确认 CAS 基线；查询失败时禁止激活。</small>
+            <small v-if="!firstActivation && !expectedActiveVersion.trim()" class="badtext">
+              激活前需填写当前 active 版本；确属首次激活时勾选“首次激活”。
+            </small>
+            <small v-else>先查询 active，再确认 CAS 基线；查询失败时禁止激活。</small>
           </label>
           <label class="checkline">
             <input v-model="firstActivation" type="checkbox" :disabled="!activeResolved || Boolean(activeResult)">
@@ -504,6 +539,10 @@ function downloadAudit() {
             </div>
             <small>激活开始后 ID 冻结；超时、断线和 409 只能使用同一 ID 查询。</small>
           </label>
+          <div class="command-form-note">
+            <strong>生成前确认</strong>
+            <span>origin、CAS 基线与 activation_id 分开填写；首次激活只作为一种明确例外。</span>
+          </div>
         </div>
 
         <div v-if="commands.length" class="commands">
@@ -523,9 +562,13 @@ function downloadAudit() {
           </article>
         </div>
         <p v-else class="blank">预检通过且 origin 合法后生成五步命令。</p>
-        <p v-if="!firstActivation && !expectedActiveVersion.trim()" class="notice amber">
-          激活命令前请填写当前 active 版本；确属首次激活时勾选“首次激活”。
-        </p>
+        <div class="action-barrier" :class="{ ready: !activationBlockers.length }">
+          <UiIcon :name="activationBlockers.length ? 'shield' : 'check'" :size="15"/>
+          <div>
+            <strong>{{ activationBlockers.length ? '激活前仍需完成' : '激活前检查已完成' }}</strong>
+            <p>{{ activationBlockers.length ? activationBlockers.join(' · ') : '可以显式执行激活；设备完成仍以 applied 报告为准。' }}</p>
+          </div>
+        </div>
         <div class="realtime-actions">
           <button class="m-button" :disabled="!manifestReady || Boolean(backendBusy)" @click="queryActive">
             {{ backendBusy === 'active' ? '查询中…' : '查询当前 active' }}
@@ -675,78 +718,202 @@ function downloadAudit() {
   </div>
 </template>
 
-<style scoped>
-.ota-upgrade { display: grid; gap: 18px; }
+<style>
+.ota-upgrade {
+  --line: var(--app-border);
+  --surface-2: var(--app-surface-2);
+  --accent: var(--app-accent);
+  --accent-soft: var(--app-accent-soft);
+  --muted: var(--app-muted);
+  --text: var(--app-text);
+  display: grid;
+  gap: 18px;
+}
 .ota-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(320px, .85fr); gap: 18px; align-items: start; }
 .ota-hero, .command-panel, .timeline-panel, .ota-guide { grid-column: 1 / -1; }
-.flow { display: grid; grid-template-columns: 1fr 28px 1fr 28px 1fr 28px 1fr; align-items: center; gap: 8px; }
-.flow > div { display: grid; grid-template-columns: 32px 1fr; align-items: center; gap: 2px 10px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); }
+.ota-upgrade > .notice { margin: 0; }
+.flow { display: grid; grid-template-columns: 1fr 28px 1fr 28px 1fr 28px 1fr; align-items: center; gap: 8px; padding: 0 18px 18px; }
+.flow > div { display: grid; grid-template-columns: 32px 1fr; align-items: center; gap: 2px 10px; min-height: 76px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); }
 .flow strong { grid-row: 1 / 3; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); }
 .flow span { font-weight: 750; }
 .flow small { color: var(--muted); }
-.flow > i { height: 1px; background: var(--line); position: relative; }
+.flow > i { height: 2px; border-radius: 2px; background: var(--line); position: relative; }
 .flow > i::after { content: ''; position: absolute; right: 0; top: -3px; border: 4px solid transparent; border-left-color: var(--line); }
-.file-grid, .command-form, .rollout-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.filebox { display: grid; gap: 7px; padding: 16px; border: 1px dashed var(--line); border-radius: 14px; cursor: pointer; }
+.stage-summary {
+  display: grid;
+  gap: 3px;
+  min-width: 190px;
+  max-width: 280px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  text-align: left;
+}
+.stage-summary small { color: var(--muted); }
+.stage-summary strong { color: var(--text); }
+.stage-summary span { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.file-grid, .command-form, .rollout-form { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.file-grid { padding: 0 18px; }
+.filebox { display: grid; align-content: start; gap: 9px; min-height: 142px; padding: 18px; border: 1px dashed var(--line); border-radius: 14px; cursor: pointer; transition: border-color 160ms ease, background-color 160ms ease; }
 .filebox:hover { border-color: var(--accent); background: var(--accent-soft); }
+.filebox:focus-within { border-color: var(--accent); background: var(--accent-soft); }
 .filebox > span { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; font-weight: 750; }
 .filebox input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.filebox strong { overflow: hidden; text-overflow: ellipsis; }
+.filebox strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filebox small, .command-form small, .target small { color: var(--muted); }
-.checks { display: grid; gap: 7px; margin-top: 14px; }
-.check { display: grid; grid-template-columns: 8px minmax(110px, .4fr) 1fr 16px; gap: 9px; align-items: center; padding: 9px 11px; border-radius: 10px; background: var(--surface-2); font-size: 12px; }
+.checks { display: grid; gap: 7px; margin: 0 18px; }
+.check { display: grid; grid-template-columns: 8px minmax(110px, .4fr) minmax(0, 1fr) 16px; gap: 9px; align-items: center; padding: 9px 11px; border-radius: 10px; background: var(--surface-2); font-size: 12px; }
 .check span { color: var(--muted); }
-.target { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.target > div { display: grid; gap: 3px; padding: 11px; border: 1px solid var(--line); border-radius: 11px; }
+.target { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 18px; }
+.target > div { display: grid; gap: 3px; min-width: 0; padding: 11px; border: 1px solid var(--line); border-radius: 11px; }
+.target > div strong { overflow-wrap: anywhere; }
 .emptytarget { display: grid; place-items: center; gap: 7px; padding: 38px 18px; color: var(--muted); text-align: center; }
-.notice { display: flex; align-items: flex-start; gap: 9px; margin-top: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; color: var(--muted); font-size: 12px; }
+.notice { display: flex; align-items: flex-start; gap: 9px; margin: 12px 18px 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.target-notice { margin-bottom: 18px; }
 .notice.bad { border-color: var(--danger); color: var(--danger); }
 .notice.amber { border-color: var(--warning); color: var(--warning); }
 .shell-switch { display: grid; gap: 5px; color: var(--muted); font-size: 11px; }
-.shell-switch select { min-width: 132px; }
-.command-form > label, .rollout-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 700; }
+.shell-switch select { min-width: 156px; min-height: 44px; }
+.command-form > label, .rollout-form label {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+.command-form input, .rollout-form input, .command-form select {
+  min-height: 44px;
+  font: inherit;
+}
 .checkline { grid-template-columns: 18px 1fr; align-items: start; }
-.checkline input { margin-top: 3px; }
+.checkline input { width: 18px; min-height: 18px; margin-top: 3px; }
 .checkline span { display: grid; gap: 3px; }
 .checkline small { font-weight: 500; }
-.inputaction { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
-.commands { display: grid; gap: 10px; margin-top: 16px; }
-.publish-actions, .realtime-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-.publish-actions > span { color: var(--muted); font-size: 12px; }
-.api-results { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 13px; }
-.api-results > div { display: grid; gap: 4px; padding: 11px; border: 1px solid var(--line); border-radius: 10px; }
+.inputaction { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; }
+.inputaction input { min-width: 0; }
+.inputaction .m-button { min-height: 44px; min-width: 76px; padding-inline: 14px; }
+.commands { display: grid; gap: 10px; margin: 16px 18px 0; }
+.publish-actions, .realtime-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 16px 18px 0; }
+.publish-actions > button { min-height: 44px; margin: 0; padding-inline: 16px; }
+.publish-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 12px 0 14px;
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.publish-state .mark {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.publish-state.done { color: var(--success); }
+.publish-state.done .mark { background: var(--success); }
+.publish-actions { padding-bottom: 18px; }
+.preflight-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 18px 18px; font-size: 12px; }
+.preflight-summary span { display: inline-flex; align-items: center; padding: 5px 9px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.preflight-summary .good { color: var(--success); }
+.preflight-summary .warn { color: var(--danger); }
+.api-results { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 13px 18px 0; }
+.api-results > div { display: grid; gap: 4px; min-width: 0; padding: 11px; border: 1px solid var(--line); border-radius: 10px; }
 .api-results small { color: var(--muted); }
-.commands article { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; padding: 13px; border: 1px solid var(--line); border-radius: 12px; }
+.commands article { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 13px; border: 1px solid var(--line); border-radius: 12px; }
 .commands article p { margin-top: 3px; color: var(--muted); font-size: 11px; }
 .commands pre { grid-column: 1 / -1; margin: 0; padding: 11px; overflow: auto; border-radius: 9px; background: var(--code-bg, #101713); color: var(--code-text, #d8f5df); font-size: 11px; line-height: 1.65; }
-.checklist { display: grid; gap: 9px; margin-top: 15px; }
-.checklist label { display: flex; align-items: center; gap: 9px; font-size: 12px; }
-.readiness { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 11px; border-radius: 10px; background: var(--surface-2); color: var(--muted); font-weight: 750; }
+.action-barrier { display: flex; align-items: flex-start; gap: 10px; margin: 18px 18px 0; padding: 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.action-barrier.ready { border-color: var(--success); background: var(--success-soft); }
+.action-barrier svg { flex: none; color: var(--muted); }
+.action-barrier.ready svg { color: var(--success); }
+.action-barrier strong { font-size: 12px; }
+.action-barrier p { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.command-form, .rollout-form, .checklist { margin-inline: 18px; }
+.command-form { column-gap: 18px; row-gap: 16px; }
+.command-form-note {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 4px;
+  align-self: end;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+.command-form-note span { color: var(--muted); line-height: 1.5; }
+.checklist { display: grid; gap: 8px; margin-top: 16px; }
+.checklist label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+}
+.checklist input { width: 18px; min-height: 18px; flex: none; }
+.readiness { display: flex; align-items: center; gap: 8px; margin: 14px 18px 18px; padding: 11px; border-radius: 10px; background: var(--surface-2); color: var(--muted); font-weight: 750; }
 .readiness.good { background: var(--success-soft, var(--accent-soft)); color: var(--success, var(--accent)); }
-.timeline { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.timeline { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 0 18px; }
 .timeline > div { position: relative; display: grid; gap: 8px; padding: 15px; border: 1px solid var(--line); border-radius: 13px; }
 .step { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-weight: 800; }
 .timeline p { min-height: 46px; color: var(--muted); font-size: 12px; }
-.diagnostics { display: grid; gap: 6px; margin-top: 13px; padding: 13px; border-radius: 11px; background: var(--surface-2); font-size: 12px; }
+.diagnostics { display: grid; gap: 6px; margin: 13px 18px 18px; padding: 13px; border-radius: 11px; background: var(--surface-2); font-size: 12px; }
 .diagnostics p { color: var(--muted); }
-.ota-guide ol { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: guide; }
+.ota-guide ol { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 0 18px 18px; padding: 0; list-style: none; counter-reset: guide; }
 .ota-guide li { counter-increment: guide; display: grid; gap: 7px; padding: 13px; border-top: 2px solid var(--accent); background: var(--surface-2); }
 .ota-guide li::before { content: counter(guide); color: var(--accent); font-weight: 850; }
 .ota-guide li { font-size: 12px; color: var(--muted); }
 .ota-guide li strong { color: var(--text); }
 .badtext { color: var(--danger) !important; }
+.command-panel > .blank {
+  margin: 16px 18px 0;
+  padding: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 11px;
+  background: var(--surface-2);
+}
+.realtime-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding-bottom: 18px; }
+.realtime-actions .m-button { min-height: 44px; }
+@media (prefers-reduced-motion: reduce) {
+  .filebox { transition: none; }
+}
 @media (max-width: 980px) {
   .ota-grid { grid-template-columns: 1fr; }
   .ota-hero, .command-panel, .timeline-panel, .ota-guide { grid-column: auto; }
   .flow { grid-template-columns: 1fr 1fr; }
   .flow > i { display: none; }
+  .ota-hero .panelhead { align-items: flex-start; }
+  .stage-summary { max-width: none; }
   .timeline, .ota-guide ol { grid-template-columns: 1fr; }
   .api-results { grid-template-columns: 1fr; }
+  .realtime-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   .file-grid, .command-form, .rollout-form, .target { grid-template-columns: 1fr; }
   .flow { grid-template-columns: 1fr; }
   .check { grid-template-columns: 8px 1fr 16px; }
   .check span { grid-column: 2 / 3; }
+  .publish-actions, .realtime-actions { align-items: stretch; }
+  .publish-actions > .m-button, .realtime-actions > .m-button { width: 100%; }
+  .publish-actions { display: grid; grid-template-columns: 1fr; }
+  .publish-state { padding: 10px 12px 0; border-left: 0; border-top: 1px solid var(--line); }
+  .realtime-actions { grid-template-columns: 1fr; }
+  .stage-summary { padding: 10px 12px; }
+  .commands article { grid-template-columns: 1fr; }
+  .commands article > .m-button { justify-self: stretch; }
+  .inputaction { grid-template-columns: 1fr 1fr; }
+  .inputaction input { grid-column: 1 / -1; }
 }
 </style>

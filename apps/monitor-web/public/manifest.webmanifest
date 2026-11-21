@@ -1,0 +1,34 @@
+{
+  "name": "智云物联空间 · 智能传感器监控",
+  "short_name": "智云物联",
+  "description": "局域网环境下的传感器监控与设备控制台",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f5f4",
+  "theme_color": "#29674f",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "设备总览",
+      "short_name": "总览",
+      "url": "/#monitor"
+    },
+    {
+      "name": "自动化中心",
+      "short_name": "自动化",
+      "url": "/#automation"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ from collections import deque
 from math import ceil, isfinite
 from pathlib import Path
 from queue import Empty
+import re
 import json
 import logging
 import sys
@@ -16,7 +17,8 @@ PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / 'tools'))
 import relay
 
-ROLES = ('lamp1', 'lamp2', 'fan')
+ROLE_RE = re.compile(r'[a-z][a-z0-9_]{0,31}')
+MAX_DEVICES = 64
 FIELDS = ('temperature', 'humidity', 'illuminance', 'co2', 'soil_temperature', 'soil_moisture')
 OPERATORS = ('>', '<', '>=', '<=', '=')
 FRESH_MS = 15000
@@ -25,6 +27,29 @@ HISTORY_MS = 10 * 60 * 1000
 # This measures when reports reach this console, not when the board generated them.
 PACE_WINDOW = 60
 log = logging.getLogger('revc.console')
+
+
+MQTT_LINK_MARKERS = ('subscription timed out', 'broker declined subscription', 'broker confirmation timed out')
+
+
+class CommandTimeout(TimeoutError):
+    """设备控制失败且带有明确的超时阶段码，供接口层区分“未送达”与“未回报”。"""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def classify_command_failure(error):
+    """把底层链路异常映射为阶段码、文案和事件标记。"""
+    text = str(error)
+    if any(marker in text for marker in MQTT_LINK_MARKERS):
+        return ('MQTT_DELIVERY_TIMEOUT', 'MQTT 未送达设备，请检查网关与设备连接后再操作', 'mqtt_delivery_failed')
+    if isinstance(error, TimeoutError):
+        return ('DEVICE_ACK_TIMEOUT', '设备已接收但未回报执行结果，请查看操作记录，不要重复提交', 'device_ack_timeout')
+    if isinstance(error, OSError):
+        return ('MQTT_DELIVERY_TIMEOUT', 'MQTT 未送达设备，请检查网关与设备连接后再操作', 'mqtt_delivery_failed')
+    return ('DEVICE_PROFILE_UNAVAILABLE', '设备档案不可用，请检查本机配置', 'device_profile_unavailable')
 
 
 def now_ms():
@@ -42,7 +67,11 @@ def timing_of(gaps):
 
 def read_profiles():
     profiles = {}
-    for role in ROLES:
+    try:
+        roles = sorted(path.name[:-5] for path in relay.PROFILE_DIR.glob('*.json'))
+    except OSError as error:
+        raise ValueError('设备档案目录不可用') from error
+    for role in roles:
         try:
             profile, password = relay.load_profile(role)
         except FileNotFoundError:
@@ -62,16 +91,21 @@ class ConsoleRuntime:
         self.profiles = profiles
         self.sensor_config = sensor_config
         self.lock = threading.RLock()
-        self.command_locks = {role: threading.Lock() for role in ROLES}
+        self.command_locks = {role: threading.Lock() for role in profiles}
         self.stopping = threading.Event()
-        self.devices = {role: dict(role=role, configured=role in profiles, connected=False,
-                                   state=None, seen=None, count=0) for role in ROLES}
+        # 归属表：role/endpoint -> owner_user_id。空串表示归管理员所有，
+        # 未显式指派的资源默认只有管理员可见，避免历史设备意外泄露给子用户。
+        self.owners = {'devices': {}, 'sensors': {}}
+        self.deleted_devices = {}
+        self.owners_file = None
+        self.devices = {role: self._device_from_profile(role, profile)
+                        for role, (profile, _) in profiles.items()}
         # Per-role cadence facts, kept out of snapshot() payloads: only the derived
         # timing object below is exposed. Session changes and uptime backsteps are
         # stated as counts, never interpreted as power loss or reboots.
         self.relay_pace = {role: dict(gaps=deque(maxlen=PACE_WINDOW), session_changes=0,
                                       uptime_backsteps=0, last_session=None, last_uptime=None)
-                           for role in ROLES}
+                           for role in profiles}
         self.sensor_gaps = {}
         self.sensors = {}
         self.sensor_link = False
@@ -80,6 +114,293 @@ class ConsoleRuntime:
         self.rule_events = deque(maxlen=48)
         self.rule_file = None
         self.rule_error = None
+        self.registry = None
+
+    def load_devices(self, path):
+        self.registry = Path(path)
+        self.owners_file = self.registry.with_name('owners.json')
+        self.load_owners()
+        self.load_deleted_devices()
+
+    def load_deleted_devices(self):
+        """恢复窗口内的软删除设备在启动时重新载入，避免重启后丢失恢复入口。"""
+        try:
+            raw = json.loads(self.registry.read_text(encoding='utf-8-sig')) if self.registry else []
+        except (OSError, ValueError, UnicodeError):
+            return
+        if not isinstance(raw, list):
+            return
+        with self.lock:
+            for item in raw:
+                if isinstance(item, dict) and isinstance(item.get('role'), str) and item.get('deletedAt'):
+                    self.deleted_devices[item['role']] = dict(item)
+
+    def load_owners(self):
+        """读取归属表；文件缺失或损坏时退回「全部归管理员」的安全默认值。"""
+        if not self.owners_file:
+            return
+        try:
+            raw = json.loads(self.owners_file.read_text(encoding='utf-8-sig'))
+        except (FileNotFoundError, OSError, ValueError, UnicodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        devices = raw.get('devices')
+        sensors = raw.get('sensors')
+        if isinstance(devices, dict):
+            self.owners['devices'] = {k: str(v) for k, v in devices.items() if isinstance(v, str)}
+        if isinstance(sensors, dict):
+            self.owners['sensors'] = {k: str(v) for k, v in sensors.items() if isinstance(v, str)}
+
+    def save_owners(self):
+        if not self.owners_file:
+            return
+        try:
+            self.owners_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.owners_file.with_suffix('.json.tmp')
+            temporary.write_text(json.dumps(self.owners, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            temporary.replace(self.owners_file)
+        except OSError as error:
+            raise RuntimeError(f'归属表保存失败：{error}') from error
+
+    def owner_of(self, role):
+        """返回设备归属账户 ID；空串代表归管理员所有。"""
+        with self.lock:
+            return self.owners['devices'].get(role, '')
+
+    def owner_of_sensor(self, endpoint):
+        with self.lock:
+            return self.owners['sensors'].get(endpoint, '')
+
+    def assign_owner(self, kind, key, user_id):
+        """把设备或采集端点指派给某个账户；传空串表示置为未归属。"""
+        if kind not in ('devices', 'sensors'):
+            raise ValueError('归属对象类型无效')
+        with self.lock:
+            table = self.owners[kind]
+            if user_id:
+                table[key] = user_id
+            else:
+                table.pop(key, None)
+            self.save_owners()
+        return user_id
+
+    def visible_roles(self, scope):
+        """按请求范围返回可见设备 ID 集合。"""
+        if scope is None or scope.get('admin'):
+            return None
+        with self.lock:
+            owner = scope.get('userId') or ''
+            return {role for role in self.devices if self.owners['devices'].get(role, '') == owner}
+
+    def devices_for_owner(self, user_id):
+        """列出归属于某个账户的设备 ID。"""
+        with self.lock:
+            return [role for role in self.devices if self.owners['devices'].get(role, '') == (user_id or '')]
+
+    def visible_sensors(self, scope):
+        if scope is None or scope.get('admin'):
+            return None
+        with self.lock:
+            owner = scope.get('userId') or ''
+            return {endpoint for endpoint in self.sensors if self.owners['sensors'].get(endpoint, '') == owner}
+
+    def read_registry(self):
+        try:
+            raw = json.loads(self.registry.read_text(encoding='utf-8-sig'))
+            if not isinstance(raw, list):
+                raise ValueError('设备索引必须是数组')
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, UnicodeError) as error:
+            raise RuntimeError(f'设备索引读取失败：{error}') from error
+        registry = {}
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict) or not isinstance(item.get('role'), str):
+                raise ValueError(f'第 {index + 1} 台设备格式无效')
+            registry[item['role']] = dict(item)
+        return registry
+
+    def write_registry(self, registry):
+        if not self.registry:
+            return
+        try:
+            self.registry.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.registry.with_suffix('.json.tmp')
+            temporary.write_text(json.dumps([registry[role] for role in sorted(registry)],
+                                            ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            temporary.replace(self.registry)
+        except OSError as error:
+            raise RuntimeError(f'设备索引保存失败：{error}') from error
+
+    def devices_payload(self, scope=None):
+        with self.lock:
+            devices = [dict(device, timing=dict(device.get('timing', {}))) for device in self.devices.values()]
+            for device in devices:
+                device['ownerUserId'] = self.owners['devices'].get(device['role'], '')
+            if scope is not None and not scope.get('admin'):
+                owner = scope.get('userId') or ''
+                devices = [d for d in devices if d['ownerUserId'] == owner]
+        return dict(devices=devices, error=None)
+
+    def _device_from_profile(self, role, profile):
+        return dict(role=role, name=profile.get('name') or role,
+                    configured=True, connected=False, state=None, seen=None, count=0,
+                    location=self._device_location(profile.get('location')),
+                    region=profile.get('region') or '',
+                    ownerUserId=self.owners['devices'].get(role, ''))
+
+    @staticmethod
+    def _device_location(raw):
+        """位置是可选信息：缺失或非法时返回 None，设备仍可通过列表查看。"""
+        if not isinstance(raw, dict):
+            return None
+        try:
+            x = float(raw['x'])
+            y = float(raw['y'])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not (0 <= x <= 1 and 0 <= y <= 1):
+            return None
+        return {'x': x, 'y': y}
+
+    def add_device(self, item, owner_user_id=''):
+        if not isinstance(item, dict):
+            raise ValueError('设备登记必须是对象')
+        role = item.get('role')
+        name = item.get('name', role)
+        if not isinstance(role, str) or not ROLE_RE.fullmatch(role):
+            raise ValueError('设备 ID 需为 1-32 位小写字母、数字或下划线，并以字母开头')
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 48:
+            raise ValueError('设备名称需为 1-48 个字符')
+        location = self._device_location(item.get('location'))
+        if item.get('location') is not None and location is None:
+            raise ValueError('位置坐标无效，需为 0-1 之间的归一化 x 与 y')
+        region = item.get('region')
+        if region is not None and (not isinstance(region, str) or len(region.strip()) > 32):
+            raise ValueError('区域名称无效')
+        tags = item.get('tags')
+        if tags is not None and (not isinstance(tags, list) or len(tags) > 8
+                                 or any(not isinstance(tag, str) or len(tag.strip()) > 16 for tag in tags)):
+            raise ValueError('设备标签无效：最多 8 个，每个不超过 16 个字符')
+        raw = {**item, 'role': role, 'name': name.strip()}
+        # 登记表单可能省略可选项：补齐协议、通道与电平默认值，
+        # 避免字段缺失在校验阶段变成 500，而不是可读的业务提示。
+        raw.setdefault('protocol', relay.SINGLE)
+        raw.setdefault('active_low', False)
+        if raw.get('protocol') == relay.SINGLE:
+            raw.setdefault('status_topic', raw.get('channel'))
+            raw.setdefault('control_topic', raw.get('channel'))
+        raw.setdefault('shared_control_route', False)
+        if 'gpio' in raw:
+            try:
+                raw['gpio'] = int(raw['gpio'])
+            except (TypeError, ValueError):
+                raise ValueError('GPIO 必须是 0-40 的整数')
+        if location is not None:
+            raw['location'] = location
+        if isinstance(region, str) and region.strip():
+            raw['region'] = region.strip()
+        profile = relay.normalize_profile(role, raw)
+
+        with self.lock:
+            registry = self.read_registry()
+            if role in registry or role in self.profiles:
+                raise RuntimeError('设备 ID 已存在')
+            if len(registry) >= MAX_DEVICES:
+                raise RuntimeError('设备数量已达上限')
+            overlapping = [other for other, (existing, _) in self.profiles.items()
+                           if any(existing.get(key) == profile.get(key) for key in
+                                  ('channel', 'device_id', 'client_id', 'board_mac'))]
+            if overlapping:
+                raise RuntimeError('新设备与既有设备路由或身份重叠')
+            password = item.get('password')
+            if not isinstance(password, str) or not password or len(password) > 256:
+                raise ValueError('请输入设备 MQTT 密码')
+            relay.PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+            (relay.PROFILE_DIR / f'{role}.json').write_text(
+                json.dumps(profile, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            (relay.PROFILE_DIR / f'{role}.password').write_text(password + '\n', encoding='utf-8')
+            registry[role] = dict(role=role, name=profile['name'],
+                                  location=profile.get('location'), region=profile.get('region') or '',
+                                  tags=[tag.strip() for tag in (tags or []) if tag.strip()],
+                                  group=item.get('group') if isinstance(item.get('group'), str) else '')
+            self.write_registry(registry)
+            self.profiles[role] = (profile, password)
+            self.devices[role] = self._device_from_profile(role, profile)
+            self.owners['devices'][role] = owner_user_id or ''
+            self.save_owners()
+            self.command_locks.setdefault(role, threading.Lock())
+            self.relay_pace.setdefault(role, dict(gaps=deque(maxlen=PACE_WINDOW), session_changes=0,
+                                                   uptime_backsteps=0, last_session=None, last_uptime=None))
+            threading.Thread(target=self.watch_relay, args=(role,), daemon=True).start()
+        return self.devices_payload()
+
+    def delete_device(self, role, soft=True):
+        """默认软删除：停用连接但保留档案，管理员可在恢复期内还原。"""
+        if not isinstance(role, str) or not ROLE_RE.fullmatch(role):
+            raise ValueError('设备 ID 无效')
+        with self.lock:
+            if role not in self.profiles:
+                raise ValueError('设备不存在')
+            registry = self.read_registry()
+            self.profiles.pop(role, None)
+            self.devices.pop(role, None)
+            self.command_locks.pop(role, None)
+            self.relay_pace.pop(role, None)
+            if soft:
+                # 软删除保留档案文件与密码，恢复时无需重新登记即可重新接入。
+                entry = dict(registry.get(role) or dict(role=role, name=role))
+                entry['deletedAt'] = now_ms()
+                registry[role] = entry
+                self.write_registry(registry)
+                self.deleted_devices[role] = entry
+            else:
+                (relay.PROFILE_DIR / f'{role}.json').unlink(missing_ok=True)
+                (relay.PROFILE_DIR / f'{role}.password').unlink(missing_ok=True)
+                registry.pop(role, None)
+                self.write_registry(registry)
+                self.deleted_devices.pop(role, None)
+            self.rules = [rule for rule in self.rules if rule['target'] != role]
+            self.save_rules()
+        return self.devices_payload()
+
+    def restore_device(self, role):
+        """管理员在恢复期内还原被软删除的设备。"""
+        if not isinstance(role, str) or not ROLE_RE.fullmatch(role):
+            raise ValueError('设备 ID 无效')
+        with self.lock:
+            registry = self.read_registry()
+            entry = registry.get(role)
+            if not entry or not entry.get('deletedAt'):
+                raise ValueError('设备不在恢复期内')
+            try:
+                profile, password = relay.load_profile(role)
+            except FileNotFoundError as error:
+                raise RuntimeError('设备档案已不可用，无法恢复') from error
+            entry = dict(entry)
+            entry.pop('deletedAt', None)
+            registry[role] = entry
+            self.write_registry(registry)
+            self.profiles[role] = (profile, password)
+            self.devices[role] = self._device_from_profile(role, profile)
+            self.command_locks.setdefault(role, threading.Lock())
+            self.relay_pace.setdefault(role, dict(gaps=deque(maxlen=PACE_WINDOW), session_changes=0,
+                                                   uptime_backsteps=0, last_session=None, last_uptime=None))
+            self.deleted_devices.pop(role, None)
+            threading.Thread(target=self.watch_relay, args=(role,), daemon=True).start()
+        return self.devices_payload()
+
+    def deleted_devices_payload(self, scope=None):
+        """恢复窗口内的软删除设备，仅管理员可见。"""
+        with self.lock:
+            items = []
+            for role, entry in self.deleted_devices.items():
+                owner = self.owners['devices'].get(role, '')
+                if scope is not None and not scope.get('admin') and owner != (scope.get('userId') or ''):
+                    continue
+                items.append(dict(entry, role=role, ownerUserId=owner))
+            return dict(items=items, error=None)
 
     def start(self):
         for role in self.profiles:
@@ -112,6 +433,11 @@ class ConsoleRuntime:
                 parsed.append(self.clean_rule(item))
         self.rule_error = '; '.join(errors) if errors else None
         self.rules = parsed
+        self._drop_missing_rule_targets()
+
+    def _drop_missing_rule_targets(self):
+        with self.lock:
+            self.rules = [rule for rule in self.rules if rule['target'] in self.profiles]
 
     def save_rules(self):
         if not self.rule_file:
@@ -124,8 +450,7 @@ class ConsoleRuntime:
         except OSError as error:
             self.rule_error = f'规则文件保存失败：{error}'
 
-    @staticmethod
-    def rule_validation_error(item, *, require_id=False):
+    def rule_validation_error(self, item, *, require_id=False):
         if not isinstance(item, dict):
             return '必须是对象'
         if require_id and (not isinstance(item.get('id'), str) or not item['id']):
@@ -136,27 +461,37 @@ class ConsoleRuntime:
             return '比较符无效'
         if type(item.get('threshold')) not in (int, float) or not isfinite(item['threshold']):
             return '阈值无效'
-        if item.get('target') not in ROLES:
+        if not isinstance(item.get('target'), str) or item['target'] not in self.profiles:
             return '目标设备无效'
         if item.get('action') not in ('on', 'off'):
             return '执行动作无效'
         if type(item.get('enabled')) is not bool:
             return '启用状态无效'
+        if item.get('ownerUserId') is not None and not isinstance(item.get('ownerUserId'), str):
+            return '规则归属无效'
         return None
 
     @staticmethod
     def clean_rule(item):
         return dict(id=item['id'], sensor=item['sensor'], operator=item['operator'],
                     threshold=item['threshold'], target=item['target'], action=item['action'],
-                    enabled=item['enabled'])
+                    enabled=item['enabled'], ownerUserId=item.get('ownerUserId', ''))
 
     def watch_relay(self, role):
-        profile, password = self.profiles[role]
         while not self.stopping.is_set():
+            # 设备可能在监听期间被删除，先确认档案仍在再建立连接。
+            with self.lock:
+                entry = self.profiles.get(role)
+            if entry is None:
+                return
+            profile, password = entry
             try:
                 with relay.connection(profile, password) as (client, reports):
                     with self.lock:
-                        self.devices[role]['connected'] = True
+                        device = self.devices.get(role)
+                        if device is None:
+                            return
+                        device['connected'] = True
                     while client.is_connected() and not self.stopping.is_set():
                         try:
                             _, report = reports.get(timeout=1)
@@ -167,14 +502,19 @@ class ConsoleRuntime:
                 log.debug('Relay subscription retry: %s', type(error).__name__)
             finally:
                 with self.lock:
-                    self.devices[role]['connected'] = False
+                    device = self.devices.get(role)
+                    if device is not None:
+                        device['connected'] = False
             self.stopping.wait(2)
 
     def note_relay(self, role, report, arrival):
         """Fold one accepted relay report into state, arrival cadence and session facts."""
         with self.lock:
-            device = self.devices[role]
-            pace = self.relay_pace[role]
+            device = self.devices.get(role)
+            pace = self.relay_pace.get(role)
+            if device is None or pace is None:
+                # 设备已删除，迟到的上报直接丢弃，避免后台线程抛 KeyError。
+                return
             if device['seen'] and arrival > device['seen']:
                 pace['gaps'].append(arrival - device['seen'])
             session = report.get('session')
@@ -297,11 +637,15 @@ class ConsoleRuntime:
             with self.lock:
                 self.rule_events.appendleft(record)
 
-    def snapshot(self):
+    def snapshot(self, scope=None):
         now = now_ms()
         with self.lock:
             devices = []
             for d in self.devices.values():
+                if scope is not None and not scope.get('admin'):
+                    owner = self.owners['devices'].get(d['role'], '')
+                    if owner != (scope.get('userId') or ''):
+                        continue
                 pace = self.relay_pace[d['role']]
                 devices.append(dict(d, fresh=bool(d['connected'] and d['seen'] and now-d['seen'] <= FRESH_MS),
                                     timing={**timing_of(pace['gaps']), 'sessionChanges': pace['session_changes'],
@@ -310,26 +654,49 @@ class ConsoleRuntime:
                             series={k:[p for p in points if p[0] >= now-HISTORY_MS] for k,points in s['series'].items()},
                             timing=timing_of(self.sensor_gaps.get(s['id'], ())))
                        for s in self.sensors.values()]
+            if scope is not None and not scope.get('admin'):
+                owner = scope.get('userId') or ''
+                sensors = [s for s in sensors if self.owners['sensors'].get(s['id'], '') == owner]
+            rules = list(self.rules)
+            events = list(self.events)
+            rule_events = list(self.rule_events)
+            if scope is not None and not scope.get('admin'):
+                owner = scope.get('userId') or ''
+                rules = [r for r in rules if r.get('ownerUserId', '') == owner]
+                visible_roles = {d['role'] for d in devices}
+                events = [e for e in events if e.get('role') in visible_roles]
+                rule_events = [e for e in rule_events if e.get('id') in {r['id'] for r in rules}]
             return dict(now=now, devices=devices, sensors=sensors, sensorLink=self.sensor_link,
-                        sensorsConfigured=self.sensor_config is not None, events=list(self.events),
-                        rules=list(self.rules), ruleError=self.rule_error,
-                        ruleEvents=list(self.rule_events))
+                        sensorsConfigured=self.sensor_config is not None, events=events,
+                        rules=rules, ruleError=self.rule_error,
+                        ruleEvents=rule_events)
 
-    def rules_payload(self):
+    def rules_payload(self, scope=None):
         with self.lock:
-            return dict(rules=list(self.rules), error=self.rule_error, events=list(self.rule_events))
+            rules = list(self.rules)
+            events = list(self.rule_events)
+            if scope is not None and not scope.get('admin'):
+                owner = scope.get('userId') or ''
+                rules = [r for r in rules if r.get('ownerUserId', '') == owner]
+                allowed = {r['id'] for r in rules}
+                events = [e for e in events if e.get('id') in allowed]
+            return dict(rules=rules, error=self.rule_error, events=events)
 
-    def add_rule(self, item):
+    def add_rule(self, item, owner_user_id=''):
         error = self.rule_validation_error(item)
         if error:
             raise ValueError(error)
-        rule = self.clean_rule({**item, 'id': uuid4().hex})
+        rule = self.clean_rule({**item, 'id': uuid4().hex, 'ownerUserId': owner_user_id or ''})
         with self.lock:
             if len(self.rules) >= 64:
                 raise RuntimeError('规则数量已达上限')
             self.rules = [*self.rules, rule]
         self.save_rules()
         return rule
+
+    def find_rule(self, rule_id):
+        with self.lock:
+            return next((rule for rule in self.rules if rule['id'] == rule_id), None)
 
     def update_rule(self, rule_id, enabled):
         if type(enabled) is not bool:
@@ -371,10 +738,19 @@ class ConsoleRuntime:
             start = time.monotonic()
             try:
                 report = relay.operate(profile, password, action)
-            except (RuntimeError, OSError, ValueError) as exc:
+            except ValueError:
                 with self.lock:
-                    self.events.appendleft(dict(role=role, action=action, at=now_ms(), ok=False))
-                raise TimeoutError('未收到匹配的设备回执，请查看实时状态') from exc
+                    self.events.appendleft(dict(role=role, action=action, at=now_ms(), ok=False,
+                                               error='device_profile_unavailable'))
+                raise
+            except (RuntimeError, OSError) as exc:
+                code, message, event_error = classify_command_failure(exc)
+                with self.lock:
+                    self.events.appendleft(dict(role=role, action=action, at=now_ms(), ok=False,
+                                               error=event_error))
+                if code == 'DEVICE_PROFILE_UNAVAILABLE':
+                    raise ValueError(message) from exc
+                raise CommandTimeout(message, code) from exc
             event = dict(role=role, action=report['state'], at=now_ms(), ok=True,
                          elapsed=round(1000*(time.monotonic()-start)), seq=report['seq'])
             with self.lock:

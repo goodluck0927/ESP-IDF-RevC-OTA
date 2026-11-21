@@ -1,0 +1,316 @@
+.system-body {
+  display: grid;
+  gap: 12px;
+  padding: 0 18px 16px;
+}
+
+.system-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(260px, 1fr);
+  gap: 16px;
+}
+
+.system-column {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.system-column h3 {
+  margin: 0;
+  font-size: var(--font-md);
+}
+
+.system-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  background: var(--app-surface);
+}
+
+.system-row--stack {
+  display: grid;
+  justify-content: stretch;
+}
+
+.system-row strong {
+  display: block;
+  font-size: var(--font-sm);
+}
+
+.system-row small {
+  display: block;
+  color: var(--app-muted);
+  font-size: var(--font-xs);
+  overflow-wrap: anywhere;
+}
+
+.system-error-text {
+  color: var(--danger);
+}
+
+.system-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.system-link,
+.system-danger {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  background: var(--app-surface);
+  color: var(--app-text);
+  cursor: pointer;
+  font-size: var(--font-xs);
+}
+
+.system-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.system-form {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-md);
+  background: var(--app-surface-2);
+}
+
+.system-form h4 {
+  margin: 0;
+  font-size: var(--font-sm);
+}
+
+.system-field {
+  display: grid;
+  gap: 4px;
+}
+
+.system-field--check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+}
+
+.system-field span {
+  color: var(--app-muted);
+  font-size: var(--font-xs);
+}
+
+.system-field input,
+.system-field select {
+  min-height: 44px;
+  width: 100%;
+  padding: 0 10px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  background: var(--app-surface);
+  color: var(--app-text);
+  font: inherit;
+  font-size: var(--font-sm);
+}
+
+.system-field--check input[type="checkbox"] {
+  min-width: 44px;
+  min-height: 44px;
+  width: auto;
+}
+
+.system-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.system-hint {
+  margin: 0;
+  color: var(--app-muted);
+  font-size: var(--font-xs);
+}
+
+.system-role {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  background: var(--app-surface);
+}
+
+.system-perms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.system-perm {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--neutral-100);
+  color: var(--app-muted);
+  font-size: var(--font-xs);
+}
+
+.system-perm::before {
+  content: '—';
+  margin-right: 4px;
+  opacity: 0.75;
+}
+
+.system-perm.is-on {
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+  font-weight: 600;
+}
+
+.system-perm.is-on::before {
+  content: '✓';
+  opacity: 1;
+}
+
+label.system-perm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 10px;
+  cursor: pointer;
+}
+
+/* 可勾选的权限项前面不再显示只读标记用的破折号。 */
+label.system-perm::before {
+  content: none;
+}
+
+/* 权限勾选框用 44×44 的透明输入框承接点击，视觉小方块由相邻标记绘制。 */
+.perm-check {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+}
+
+.perm-check input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.perm-check i {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--app-border);
+  border-radius: 4px;
+  background: var(--app-surface);
+  pointer-events: none;
+}
+
+.perm-check input:checked + i {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+
+.perm-check input:checked + i::after {
+  content: '✓';
+  display: block;
+  color: var(--app-accent);
+  font-size: 13px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.perm-check input:focus-visible + i {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+
+.system-table-wrap {
+  overflow-x: auto;
+}
+
+.system-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-xs);
+}
+
+.system-table th,
+.system-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--app-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.system-table th {
+  color: var(--app-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.system-wrap-cell {
+  overflow-wrap: anywhere;
+}
+
+.system-result {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: var(--font-xs);
+}
+
+.system-result.is-ok {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.system-result.is-failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.system-deliveries {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.system-deliveries li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--app-muted);
+  font-size: var(--font-xs);
+}
+
+.system-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 900px) {
+  .system-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

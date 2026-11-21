@@ -43,5 +43,9 @@ const paths: Record<string, string[]> = {
   terminal: ['M4 5l6 6-6 6 M13 18h8'],
   refresh: ['M20 7V2 M20 7h-5 M4 17v5 M4 17h5 M20 7a9 9 0 0 0-16 1 M4 17a9 9 0 0 0 16-1'],
   leaf: ['M20 3C8 1 2 8 5 15s15 4 15-12z M4 21L16 8'],
+  gauge: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 12l4-4 M12 12h.01'],
+  camera: ['M4 8h3l2-2h6l2 2h3v11H4z M12 16a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z'],
+  scan: ['M4 8V4h4 M20 8V4h-4 M4 16v4h4 M20 16v4h-4 M4 12h16'],
+  globe: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20 M2 12h20 M12 2c3 3 3 17 0 20 M12 2c-3 3-3 17 0 20'],
 }
 </script>

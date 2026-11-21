@@ -1,12 +1,30 @@
 <script setup>
-import { computed, ref } from 'vue'
+import '../styles/theme-visual.css'
+import { computed, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
-import { endpoint, fields, number, stamp } from '../format'
+import { endpoint, fields, number, stamp, formatTrendDelta } from '../format'
+import { downsample } from '../analysis/summary.js'
+import { createTimeline, timelineSeries } from '../data-quality.js'
+import { describeQuality, summarizeField } from '../quality-marks.js'
 
-const props = defineProps({ sensors: { type: Array, required: true }, now: { type: Number, required: true } })
+const props = defineProps({
+  sensors: { type: Array, required: true },
+  now: { type: Number, required: true },
+  compareIds: { type: Array, default: () => [] },
+  overlayFields: { type: Array, default: () => [] },
+  compact: { type: Boolean, default: false },
+})
 const source = ref('')
 const field = ref('temperature')
 const minutes = ref(5)
+const plot = ref(null)
+const hoverPoint = ref(null)
+const zoom = ref(1)
+const offset = ref(0)
+const dragging = ref(false)
+const dragStart = ref(0)
+const dragOrigin = ref(0)
+const showTable = ref(false)
 const sensors = computed(() => [...props.sensors].sort((a, b) => a.id.localeCompare(b.id)))
 const sensor = computed(() => sensors.value.find(s => s.id === source.value)
   ?? sensors.value.find(s => 'temperature' in s.readings) ?? sensors.value[0])
@@ -14,24 +32,111 @@ const selected = computed(() => {
   const readings = sensor.value?.readings ?? {}
   return field.value in readings ? field.value : Object.keys(readings)[0]
 })
-const start = computed(() => props.now - minutes.value * 60_000)
-const points = computed(() => (sensor.value?.series[selected.value] ?? []).filter(([t]) => t >= start.value))
+// 视口：zoom 缩放比例，offset 为向右平移的毫秒数；拖动与滚轮只改变视口，不改动原始数据。
+const viewport = computed(() => {
+  const full = minutes.value * 60_000
+  const span = full / zoom.value
+  const shift = Math.min(Math.max(offset.value, 0), Math.max(0, full - span))
+  return { from: props.now - full + shift, to: props.now - full + shift + span, span, full }
+})
 const good = computed(() => points.value.filter(([, v]) => Number.isFinite(v)))
 const lastPoint = computed(() => good.value.at(-1))
+const prevPoint = computed(() => good.value.at(-2))
+const trend = computed(() => {
+  if (!lastPoint.value || !prevPoint.value || lastPoint.value[0] <= prevPoint.value[0]) return null
+  return formatTrendDelta(prevPoint.value[1], lastPoint.value[1], fields[selected.value]?.[1] || '')
+})
+
+// 阈值：低饱和背景带、虚线阈值线、异常点标记
+const THRESHOLDS = { temperature: [15, 30], humidity: [40, 80], illuminance: [30000, 60000], co2: [800, 1500], soil_temperature: [12, 30], soil_moisture: [30, 70] }
+const threshold = computed(() => THRESHOLDS[selected.value] || null)
+const bandRect = computed(() => {
+  if (!threshold.value) return null
+  const [lo, hi] = threshold.value
+  const yLo = y(hi)
+  const yHi = y(lo)
+  return { y: Math.min(yLo, yHi), height: Math.abs(yLo - yHi) }
+})
+const anomalyPoints = computed(() => {
+  if (!threshold.value) return []
+  const [lo, hi] = threshold.value
+  return good.value.filter(([, v]) => v < lo || v > hi).slice(-12)
+})
+
+// 降采样：数据量大时按桶聚合，保持交互流畅
+const MAX_POINTS = 120
+// 时间线只按服务端接收时间排序并去掉重复/乱序点，保证曲线不会回跳。
+const timeline = computed(() => createTimeline(sensor.value?.series?.[selected.value] ?? []))
+const points = computed(() => {
+  const all = timelineSeries(timeline.value)
+    .filter(([t]) => t >= viewport.value.from && t <= viewport.value.to)
+  if (all.length <= MAX_POINTS) return all
+  return downsample(all, MAX_POINTS)
+})
+// 当前指标的数据质量：正常时安静，异常时给出可读标记与下一步建议。
+const metricQuality = computed(() => summarizeField(sensor.value?.series?.[selected.value] ?? [], { now: props.now }))
+const qualityHint = computed(() => describeQuality(metricQuality.value, { name: sensor.value ? endpoint(sensor.value) : '' }))
+
+// 对比设备：多条曲线叠加绘制，同单位共享刻度。
+const compareSeries = computed(() => props.compareIds
+  .filter((id) => id && id !== sensor.value?.id)
+  .map((id) => {
+    const item = sensors.value.find(s => s.id === id)
+    if (!item || !(selected.value in (item.readings || {}))) return null
+    const raw = (item.series?.[selected.value] ?? [])
+      .filter(([t]) => t >= viewport.value.from && t <= viewport.value.to)
+    const points = raw.length > MAX_POINTS ? downsample(raw, MAX_POINTS) : raw
+    return { id, name: item.name || id, points }
+  })
+  .filter(Boolean))
+
+// 叠加指标：不同单位各自归一化绘制，避免同轴误导。
+const overlaySeries = computed(() => props.overlayFields
+  .filter((key) => key && key !== selected.value && key in (sensor.value?.readings || {}))
+  .map((key) => {
+    const raw = (sensor.value?.series?.[key] ?? [])
+      .filter(([t]) => t >= viewport.value.from && t <= viewport.value.to)
+    if (!raw.length) return null
+    const values = raw.map(([, value]) => value).filter(Number.isFinite)
+    if (!values.length) return null
+    const low = Math.min(...values)
+    const high = Math.max(...values)
+    const span = high - low || 1
+    return {
+      key,
+      label: fields[key]?.[0] || key,
+      unit: fields[key]?.[1] || '',
+      points: raw.map(([time, value]) => [time, Number.isFinite(value) ? (value - low) / span : null]),
+    }
+  })
+  .filter(Boolean))
+
+// 新数据点进入：一次小范围扩散环
+const pulsePoint = ref(null)
+watch(() => lastPoint.value?.[0], (t, oldT) => {
+  if (t && oldT && t !== oldT && !pulsePoint.value) {
+    pulsePoint.value = t
+    setTimeout(() => { pulsePoint.value = null }, 360)
+  }
+})
 const scale = computed(() => {
-  if (!good.value.length) return [0, 1]
-  const values = good.value.map(([, v]) => v)
+  const all = [
+    ...good.value.map(([, v]) => v),
+    ...compareSeries.value.flatMap((item) => item.points.map(([, v]) => v).filter(Number.isFinite)),
+  ]
+  if (!all.length) return [0, 1]
+  const values = all
   const low = Math.min(...values)
   const high = Math.max(...values)
   const padding = Math.max((high - low) * 0.18, 0.2)
   return [low - padding, high + padding]
 })
-const x = time => 55 + (time - start.value) / (props.now - start.value) * 580
+const x = time => 55 + (time - viewport.value.from) / viewport.value.span * 580
 const y = value => 169 - (value - scale.value[0]) / (scale.value[1] - scale.value[0]) * 140
-const line = computed(() => {
+function buildLine(series) {
   const segments = []
   let previous = null
-  for (const [time, value] of points.value) {
+  for (const [time, value] of series) {
     if (!Number.isFinite(value)) {
       previous = null
       continue
@@ -41,7 +146,83 @@ const line = computed(() => {
     previous = time
   }
   return segments.join(' ')
-})
+}
+const line = computed(() => buildLine(points.value))
+const compareLines = computed(() => compareSeries.value.map((item) => ({
+  ...item,
+  d: buildLine(item.points),
+})))
+const overlayLines = computed(() => overlaySeries.value.map((item) => ({
+  ...item,
+  d: buildLine(item.points),
+})))
+
+function moveHover(event) {
+  if (!plot.value || !good.value.length) return
+  const bounds = plot.value.getBoundingClientRect()
+  const svgX = (event.clientX - bounds.left) / bounds.width * 660
+  const targetTime = viewport.value.from + (svgX - 55) / 580 * viewport.value.span
+  hoverPoint.value = good.value.reduce((closest, point) =>
+    Math.abs(point[0] - targetTime) < Math.abs(closest[0] - targetTime) ? point : closest, good.value[0])
+}
+
+function clearHover() {
+  hoverPoint.value = null
+}
+
+function moveKeyboardCursor(delta) {
+  if (!good.value.length) return
+  const current = hoverPoint.value
+  if (!current) {
+    hoverPoint.value = good.value.at(-1)
+    return
+  }
+  const index = good.value.findIndex(([time]) => time === current[0])
+  if (index < 0) {
+    hoverPoint.value = good.value.at(-1)
+    return
+  }
+  const next = Math.min(Math.max(index + delta, 0), good.value.length - 1)
+  hoverPoint.value = good.value[next]
+}
+
+// 缩放：滚轮或按钮，仅改变视口比例，不改动数据本身。
+function applyZoom(factor) {
+  zoom.value = Math.min(8, Math.max(1, Number((zoom.value * factor).toFixed(2))))
+  if (zoom.value === 1) offset.value = 0
+}
+
+function onWheel(event) {
+  if (!event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  applyZoom(event.deltaY < 0 ? 1.2 : 1 / 1.2)
+}
+
+function onPointerDown(event) {
+  dragging.value = true
+  dragStart.value = event.clientX
+  dragOrigin.value = offset.value
+  event.currentTarget.setPointerCapture?.(event.pointerId)
+}
+
+function onPointerMove(event) {
+  if (!dragging.value || !plot.value) return
+  const bounds = plot.value.getBoundingClientRect()
+  const deltaPx = event.clientX - dragStart.value
+  const deltaMs = -(deltaPx / bounds.width) * 660 / 580 * viewport.value.span
+  const full = viewport.value.full
+  const span = viewport.value.span
+  offset.value = Math.min(Math.max(dragOrigin.value + deltaMs, 0), Math.max(0, full - span))
+}
+
+function onPointerUp() {
+  dragging.value = false
+}
+
+function resetViewport() {
+  zoom.value = 1
+  offset.value = 0
+}
 
 function download() {
   if (!selected.value || !good.value.length) return
@@ -59,15 +240,33 @@ function download() {
   anchor.click()
   setTimeout(() => URL.revokeObjectURL(url), 2000)
 }
+
+// 图表文字替代：供读屏与无法查看曲线时使用。
+const tableRows = computed(() => good.value.slice(-40).reverse().map(([time, value]) => ({
+  time,
+  value,
+  text: `${stamp(time)} · ${number(value)} ${fields[selected.value]?.[1] || ''}`,
+})))
 </script>
 
 <template>
   <section class="panel trend" aria-label="环境趋势">
     <div class="panelhead">
       <div><h2>环境趋势</h2><p>按采集端点查看最近读数</p></div>
-      <button class="m-button small" :disabled="!good.length" @click="download">
-        <UiIcon name="download" :size="14" />导出
-      </button>
+      <div class="trend-actions">
+        <div class="zoomgroup" role="group" aria-label="图表缩放">
+          <button class="m-button small" type="button" aria-label="缩小时间范围" :disabled="zoom <= 1" @click="applyZoom(1 / 1.4)">－</button>
+          <span class="zoomlevel">{{ zoom }}×</span>
+          <button class="m-button small" type="button" aria-label="放大时间范围" :disabled="zoom >= 8" @click="applyZoom(1.4)">＋</button>
+          <button class="m-button small" type="button" aria-label="重置时间范围" :disabled="zoom === 1" @click="resetViewport">重置</button>
+        </div>
+        <button class="m-button small" type="button" aria-label="切换数据表" :aria-pressed="showTable" @click="showTable = !showTable">
+          <UiIcon name="grid" :size="14" />{{ showTable ? '看曲线' : '看数据' }}
+        </button>
+        <button class="m-button small" :disabled="!good.length" @click="download">
+          <UiIcon name="download" :size="14" />导出
+        </button>
+      </div>
     </div>
     <div class="chartfilters">
       <label>采集端点
@@ -86,24 +285,230 @@ function download() {
           <option v-for="range in [1, 5, 10]" :key="range" :value="range">{{ range }} 分钟</option>
         </select>
       </label>
+      <span
+        v-if="metricQuality.quality !== 'ok'"
+        class="quality-pill"
+        :class="`quality-${metricQuality.tone}`"
+        :title="qualityHint"
+      ><i class="dot" />{{ metricQuality.label }}</span>
     </div>
-    <svg v-if="lastPoint" class="plot" viewBox="0 0 660 207" role="img"
+    <svg v-if="lastPoint && !showTable" ref="plot" class="plot" viewBox="0 0 660 207" role="img"
          :aria-label="fields[selected][0] + '趋势，' + good.length + ' 个数据点'">
       <g v-for="n in [0, 1, 2, 3, 4]" :key="n">
-        <line x1="55" x2="635" :y1="29 + n * 35" :y2="29 + n * 35" stroke="#dfe7e1" stroke-dasharray="3 4" />
+        <line class="chart-grid" x1="55" x2="635" :y1="29 + n * 35" :y2="29 + n * 35" stroke="var(--chart-grid)" stroke-dasharray="3 4" />
         <text x="45" :y="33 + n * 35" text-anchor="end">{{ number(scale[1] - (scale[1] - scale[0]) * n / 4) }}</text>
       </g>
-      <text x="55" y="15">{{ fields[selected][1] }}</text>
-      <path :d="line" fill="none" stroke="#29674f" stroke-width="2.8" stroke-linecap="round" />
-      <circle :cx="x(lastPoint[0])" :cy="y(lastPoint[1])" r="3.5" fill="#29674f" />
-      <text x="55" y="193">{{ stamp(start) }}</text>
-      <text x="345" y="193" text-anchor="middle">{{ stamp((start + now) / 2) }}</text>
+      <text x="55" y="15">{{ fields[selected][1] }}<tspan v-if="trend" :x="210" :fill="trend.direction === 'up' ? 'var(--danger)' : trend.direction === 'down' ? 'var(--success)' : 'var(--app-muted)'">{{ trend.text }}</tspan></text>
+      <rect v-if="bandRect" class="threshold-band" x="55" y="0" width="580" :y="bandRect.y" :height="bandRect.height" rx="4" aria-hidden="true" />
+      <template v-if="threshold">
+        <line v-for="(t, i) in threshold" :key="i" class="threshold-line" x1="55" x2="635" :y1="y(t)" :y2="y(t)" />
+      </template>
+      <path class="trend-line" :d="line" pathLength="1" fill="none" stroke="var(--chart-line-primary)" :stroke-width="'var(--chart-stroke-width)'" stroke-linecap="round" />
+      <path v-for="item in compareLines" :key="item.id" class="compare-line" :d="item.d" fill="none" :aria-label="item.name" />
+      <path v-for="item in overlayLines" :key="item.key" class="overlay-line" :d="item.d" fill="none" />
+      <circle class="trend-point" :cx="x(lastPoint[0])" :cy="y(lastPoint[1])" r="3.5" fill="var(--chart-line-primary)" />
+      <circle v-if="pulsePoint" :cx="x(pulsePoint)" :cy="y(good.find(([t]) => t === pulsePoint)?.[1] ?? lastPoint[1])" class="pulse-ring" r="3.5" fill="none" stroke="var(--chart-line-primary)" stroke-width="2" />
+      <circle v-for="(point, i) in anomalyPoints" :key="i" :cx="x(point[0])" :cy="y(point[1])" r="4" class="anomaly-point" />
+      <g v-if="hoverPoint" class="hover-guide" aria-hidden="true">
+        <line :x1="x(hoverPoint[0])" :x2="x(hoverPoint[0])" y1="29" y2="169" />
+        <circle :cx="x(hoverPoint[0])" :cy="y(hoverPoint[1])" r="5" />
+        <g :transform="`translate(${Math.min(525, Math.max(58, x(hoverPoint[0]) - 48))}, 38)`">
+          <rect width="96" height="42" rx="7" />
+          <text x="10" y="17">{{ stamp(hoverPoint[0]) }}</text>
+          <text x="10" y="33">{{ number(hoverPoint[1]) }} {{ fields[selected][1] }}</text>
+        </g>
+      </g>
+      <text x="55" y="193">{{ stamp(viewport.from) }}</text>
+      <text x="345" y="193" text-anchor="middle">{{ stamp((viewport.from + viewport.to) / 2) }}</text>
       <text x="635" y="193" text-anchor="end">{{ stamp(now) }}</text>
+      <rect class="plot-hit" x="55" y="29" width="580" height="140" @pointermove="moveHover" @pointerleave="clearHover" @wheel="onWheel" />
+      <rect
+        class="plot-hit plot-keyboard"
+        x="55" y="29" width="580" height="140"
+        tabindex="0"
+        aria-label="图表数据点游标，使用左右方向键移动"
+        @keydown.left.prevent="moveKeyboardCursor(-1)"
+        @keydown.right.prevent="moveKeyboardCursor(1)"
+        @focus="moveKeyboardCursor(0)"
+        @blur="clearHover"
+      />
+      <rect class="plot-hit plot-drag" x="55" y="29" width="580" height="140" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp" />
     </svg>
-    <div v-else class="emptychart"><UiIcon name="trend" :size="26" /><span>所选时段暂无有效读数</span></div>
+    <div v-else-if="!lastPoint" class="emptychart"><UiIcon name="trend" :size="26" /><span>所选时段暂无有效读数</span></div>
+    <div v-else class="tablewrap chart-table">
+      <table>
+        <caption class="visually-hidden">{{ fields[selected][0] }}最近 {{ tableRows.length }} 个数据点</caption>
+        <thead><tr><th scope="col">时间</th><th scope="col">数值</th></tr></thead>
+        <tbody>
+          <tr v-for="row in tableRows" :key="row.time">
+            <td class="tnum">{{ stamp(row.time) }}</td>
+            <td class="tnum">{{ number(row.value) }} {{ fields[selected][1] }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-if="compareLines.length" class="panelnote">
+      <span v-for="item in compareLines" :key="item.id" class="compare-chip">
+        <i class="legend legend--compare" />{{ item.name }}
+      </span>
+    </div>
+    <div v-if="overlayLines.length" class="panelnote">
+      <span v-for="item in overlayLines" :key="item.key" class="compare-chip">
+        <i class="legend legend--overlay" />{{ item.label }}（独立刻度）
+      </span>
+    </div>
     <div class="panelnote">
       <span class="legend"></span>{{ selected ? fields[selected][0] : '采集数据' }}
       <span class="push">{{ good.length }} 个时间点</span>
+      <span v-if="trend" class="trend-note" :class="`trend-note--${trend.direction}`">{{ trend.text }}</span>
     </div>
   </section>
 </template>
+
+<style scoped>
+.plot text {
+  fill: var(--chart-axis);
+}
+.chart-grid {
+  stroke: var(--chart-grid);
+}
+.trend-point {
+  fill: var(--chart-line-primary);
+}
+.trend-line {
+  stroke: var(--chart-line-primary);
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: trend-draw 620ms ease-out forwards;
+}
+.hover-guide line {
+  stroke: var(--chart-axis);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.hover-guide circle {
+  fill: var(--chart-line-primary);
+  stroke: var(--app-surface);
+  stroke-width: 2;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: point-grow 160ms ease-out;
+}
+.hover-guide rect {
+  fill: var(--app-surface);
+  stroke: var(--app-border);
+  filter: drop-shadow(0 4px 10px var(--app-overlay));
+}
+.hover-guide text {
+  fill: var(--app-text);
+  font-size: 11px;
+}
+.plot-hit {
+  fill: transparent;
+  cursor: crosshair;
+}
+.plot-keyboard {
+  outline: none;
+}
+.plot-keyboard:focus {
+  stroke: var(--app-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.threshold-band {
+  fill: var(--chart-area);
+  stroke: none;
+}
+.threshold-line {
+  stroke: var(--chart-threshold);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+.anomaly-point {
+  fill: var(--chart-threshold);
+  stroke: var(--app-surface);
+  stroke-width: 1.2;
+}
+.pulse-ring {
+  animation: point-pulse 300ms ease-out forwards;
+}
+.trend-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.zoomgroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.zoomgroup .m-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.zoomlevel {
+  min-width: 38px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--app-meta);
+  font-variant-numeric: tabular-nums;
+}
+.compare-line {
+  stroke: var(--chart-line-secondary);
+  stroke-width: 1.8;
+  stroke-dasharray: 5 4;
+  opacity: 0.85;
+}
+.overlay-line {
+  stroke: var(--status-delayed);
+  stroke-width: 1.6;
+  stroke-dasharray: 2 3;
+  opacity: 0.8;
+}
+.legend--compare {
+  background: var(--chart-line-secondary);
+}
+.legend--overlay {
+  background: var(--status-delayed);
+}
+.compare-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 12px;
+  font-size: 12px;
+  color: var(--app-muted);
+}
+.chart-table {
+  max-height: 260px;
+  overflow: auto;
+  margin: 0 18px 12px;
+}
+.chart-table table {
+  width: 100%;
+  font-size: 12px;
+}
+.chart-table th,
+.chart-table td {
+  padding: 6px 8px;
+}
+.plot-drag {
+  cursor: grab;
+}
+.plot-drag:active {
+  cursor: grabbing;
+}
+@keyframes trend-draw { to { stroke-dashoffset: 0; } }
+@keyframes point-pulse {
+  from { transform: scale(1); opacity: 0.85; }
+  to { transform: scale(4); opacity: 0; }
+}
+@keyframes point-grow { from { transform: scale(.7); opacity: .4; } to { transform: scale(1); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .trend-line { animation: none; stroke-dashoffset: 0; }
+  .pulse-ring { animation: none; opacity: 0; }
+  .hover-guide circle { animation: none; }
+}
+</style>

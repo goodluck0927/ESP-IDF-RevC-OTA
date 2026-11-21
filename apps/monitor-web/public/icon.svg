@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="智云物联空间图标">
+  <rect width="192" height="192" rx="40" fill="#29674f"/>
+  <path d="M96 40c-24 26-38 44-38 62a38 38 0 0 0 76 0c0-18-14-36-38-62z" fill="none" stroke="#edf3ef" stroke-width="9" stroke-linejoin="round"/>
+  <path d="M96 150v-34" fill="none" stroke="#edf3ef" stroke-width="9" stroke-linecap="round"/>
+</svg>
