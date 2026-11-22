@@ -28,16 +28,20 @@
   font-size: var(--font-md);
 }
 
+.system-row,
+.system-role {
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+  background: var(--app-surface);
+}
+
 .system-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-sm);
-  background: var(--app-surface);
 }
 
 .system-row--stack {
@@ -123,9 +127,14 @@
 }
 
 .system-field--check input[type="checkbox"] {
-  min-width: 44px;
-  min-height: 44px;
-  width: auto;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  accent-color: var(--app-accent);
 }
 
 .system-row-actions,
@@ -144,10 +153,6 @@
 .system-role {
   display: grid;
   gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-sm);
-  background: var(--app-surface);
 }
 
 .system-perms {
@@ -156,12 +161,16 @@
   gap: 6px;
 }
 
-.system-perm {
+.system-perm,
+.system-result {
   padding: 2px 8px;
   border-radius: var(--radius-pill);
+  font-size: var(--font-xs);
+}
+
+.system-perm {
   background: var(--neutral-100);
   color: var(--app-muted);
-  font-size: var(--font-xs);
 }
 
 .system-perm::before {
@@ -270,12 +279,6 @@ label.system-perm::before {
 
 .system-wrap-cell {
   overflow-wrap: anywhere;
-}
-
-.system-result {
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  font-size: var(--font-xs);
 }
 
 .system-result.is-ok {

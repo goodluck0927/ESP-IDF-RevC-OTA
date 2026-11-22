@@ -47,6 +47,17 @@ function categorizeError({ code = '', status = 0 } = {}) {
   return 'api'
 }
 
+/** 保存失败的简明中文原因：网络、超时、会话/权限或服务拒绝；不透出底层错误详情。 */
+export function saveFailureReason(cause) {
+  const status = Number(cause?.status) || 0
+  const category = cause?.category || ''
+  const code = cause?.code || ''
+  if (category === 'timeout' || code === 'REQUEST_TIMEOUT' || code === 'REQUEST_CANCELLED') return '请求超时，请稍后重试'
+  if (category === 'network' || code === 'NETWORK_ERROR' || code === 'OFFLINE_BLOCKED') return '网络不可用，请恢复网络后重试'
+  if (status === 401 || status === 403) return '会话已失效或权限不足，请重新登录后重试'
+  return '服务拒绝，请稍后重试'
+}
+
 /** 记录请求耗时（不含任何请求体/响应体，避免凭据泄漏）。 */
 function recordRequest(path, ms, ok, category) {
   session.requestLog.push({ path, ms, ok, category })
