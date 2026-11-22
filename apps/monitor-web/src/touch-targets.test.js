@@ -62,7 +62,7 @@ const sources = [
 
 const REQUIRED = [
   { selector: '.workspace-nav button', source: 'App.vue' },
-  { selector: '.global-search input', source: 'App.vue' },
+  { selector: '.scene-search.glass-tinted input', source: 'themes/liquid-glass.css' },
   { selector: '.m-button', source: 'console.css' },
   { selector: '.iconbutton', source: 'console.css' },
   { selector: '.m-button.small', source: 'console.css' },
@@ -81,6 +81,7 @@ const componentSources = [
     label: 'devviz-node-table.vue',
     css: styleBlocksOf(readFileSync(join(here, 'components', 'monitor', 'devviz-node-table.vue'), 'utf8')),
   },
+  { label: 'themes/liquid-glass.css', css: readFileSync(join(here, 'themes', 'liquid-glass.css'), 'utf8') },
   { label: 'AnalysisView.vue', css: styleBlocksOf(readFileSync(join(here, 'views', 'AnalysisView.vue'), 'utf8')) },
 ]
 

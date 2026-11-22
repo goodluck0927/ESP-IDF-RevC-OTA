@@ -39,10 +39,11 @@ const draft = ref(null)
 const conflicts = ref([])
 const simulation = ref(null)
 const section = ref('scenes')
+const sceneSearch = ref('')
+const searchQuery = computed(() => sceneSearch.value.trim().toLowerCase())
 
 const props = defineProps({
   context: { type: Object, default: () => ({}) },
-  globalSearch: { type: String, default: '' },
 })
 
 // 自动化中心内三个子功能：场景编排、规则链、通知与值班。
@@ -63,9 +64,9 @@ const deviceName = computed(() => {
 })
 const sceneRuns = computed(() => runs.value.filter(run => run.sceneId === selectedId.value))
 
-// 顶部全局搜索在本工作区按场景名称、条件与动作文本过滤。
+// 场景列表按名称、条件、动作与执行策略过滤。
 const visibleScenes = computed(() => {
-  const query = (props.globalSearch || '').trim().toLowerCase()
+  const query = searchQuery.value
   if (!query) return scenes.value
   return scenes.value.filter(scene => {
     const summary = sceneSummary(scene)
@@ -75,7 +76,6 @@ const visibleScenes = computed(() => {
       .includes(query)
   })
 })
-const isFiltering = computed(() => Boolean((props.globalSearch || '').trim()))
 
 // 保存前变更摘要：拿已保存的场景与当前草稿对比。
 const changeSummary = computed(() => {
@@ -333,7 +333,7 @@ onMounted(async () => {
     <div class="panelhead">
       <div>
         <h2>自动化场景中心</h2>
-        <p>{{ scenes.length }} 个场景 · 多步骤条件与动作编排<template v-if="isFiltering"> · 匹配 {{ visibleScenes.length }} 个</template></p>
+        <p>{{ scenes.length }} 个场景{{ searchQuery ? ` · 匹配 ${visibleScenes.length} 个` : '' }}</p>
       </div>
       <UiIcon name="puzzle" :size="18" />
     </div>
@@ -364,9 +364,17 @@ onMounted(async () => {
 
     <div class="scene-layout">
       <div class="scene-list">
+        <label v-liquid-glass class="scene-search glass-surface glass-tinted">
+          <input
+            v-model="sceneSearch"
+            type="search"
+            placeholder="搜索场景"
+            aria-label="搜索场景"
+          />
+        </label>
         <p v-if="loading" class="blank" role="status">正在加载场景…</p>
         <p v-else-if="!visibleScenes.length" class="blank">
-          {{ isFiltering ? '没有匹配的场景，换个关键词试试。' : '还没有场景。可从模板一键创建，或手动新建。' }}
+          {{ searchQuery ? '没有匹配的场景，换个关键词试试。' : '还没有场景。可从模板一键创建，或手动新建。' }}
         </p>
         <article
           v-for="scene in visibleScenes"
@@ -503,7 +511,8 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.automation-tabs button small {
+.automation-tabs button small,
+.scene-item-main small {
   color: var(--app-meta);
   font-size: var(--font-xs);
 }
@@ -587,12 +596,8 @@ onMounted(async () => {
   overflow-wrap: anywhere;
 }
 
-.scene-item-main small {
-  color: var(--app-meta);
-  font-size: var(--font-xs);
-}
-
-.scene-item-actions {
+.scene-item-actions,
+.scene-detail-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -650,8 +655,7 @@ onMounted(async () => {
   font-size: var(--font-xs);
 }
 
-.scene-name input,
-.scene-name select {
+.scene-name :is(input, select) {
   min-height: 44px;
   width: 100%;
   padding: 0 10px;
@@ -688,12 +692,6 @@ onMounted(async () => {
 .scene-preview-title {
   color: var(--app-text) !important;
   font-weight: 600;
-}
-
-.scene-detail-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 @media (max-width: 900px) {

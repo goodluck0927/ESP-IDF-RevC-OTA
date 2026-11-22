@@ -49,7 +49,6 @@ const accountPanel = ref(null)
 const workspaceNav = ref(null)
 const signingOut = ref(false)
 const accountError = ref('')
-const globalSearch = ref('')
 const commandOpen = ref(false)
 const accountOpen = ref(false)
 const commandEnabled = ref(flagStore.isEnabled('commandPalette'))
@@ -96,14 +95,12 @@ const workspaceProps = computed(() => {
       hasAnalysisWorkspace: visibleWorkspaces.value.some(item => item.id === 'analysis'),
     }
   }
-  if (workspaceView.value === SceneView) return { globalSearch: globalSearch.value, context: route.value }
+  if (workspaceView.value === SceneView) return { context: route.value }
   if (workspaceView.value === AnalysisView) return { canOpenAutomation: visibleWorkspaces.value.some(item => item.id === 'automation'), onOpenRules: openRelatedRules }
   return {}
 })
-const searchPlaceholder = computed(() => workspaceView.value === SceneView ? '搜索场景名称或描述' : '')
 
 watch(workspace, () => {
-  globalSearch.value = ''
   nextTick(() => workspaceNav.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
 }, { flush: 'post' })
 
@@ -188,7 +185,6 @@ watch(() => session.user, (user, previous) => {
     resetThemePreference()
     closeAccount(false)
     commandOpen.value = false
-    globalSearch.value = ''
     window.history.replaceState(null, '', '#monitor')
     onHashChange()
   }
@@ -248,9 +244,9 @@ function onGlobalKey(event) {
     return
   }
   if (event.key === '/' && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) || event.target?.isContentEditable || accountOpen.value || document.querySelector('dialog[open]')) return
-    const input = document.querySelector('.global-search input')
-    if (!input) return
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) || event.target?.isContentEditable || accountOpen.value || commandOpen.value || document.querySelector('dialog[open]')) return
+    const input = document.querySelector('.scene-search input')
+    if (!input?.getClientRects().length) return
     event.preventDefault()
     input.focus()
   }
@@ -339,15 +335,6 @@ onUnmounted(() => {
           </button>
         </nav>
       </div>
-      <label v-if="!wallboard && searchPlaceholder" v-liquid-glass class="global-search glass-surface glass-tinted">
-        <input
-          v-model="globalSearch"
-          type="search"
-          :placeholder="searchPlaceholder"
-          :aria-label="searchPlaceholder"
-        />
-        <kbd>/</kbd>
-      </label>
       <button v-if="!wallboard" ref="accountButton" v-liquid-glass type="button" class="account-menu glass-surface"
         :aria-expanded="accountOpen" :aria-controls="accountOpen ? 'workspace-account-panel' : undefined" @click="toggleAccount">
         <span>{{ session.displayName || session.user }}</span>
@@ -447,31 +434,6 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-.global-search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  margin-left: 0;
-}
-
-.global-search input {
-  min-height: 44px;
-  width: clamp(140px, 15vw, 220px);
-  padding: 0 34px 0 12px;
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface-2);
-  color: var(--color-text-primary);
-  font-size: 13px;
-}
-
-.global-search kbd {
-  position: absolute;
-  right: 10px;
-  font-size: 11px;
-  color: var(--color-text-secondary);
-}
-
 .account-menu {
   margin-inline-start: auto;
   flex: 0 0 auto;
@@ -550,18 +512,8 @@ onUnmounted(() => {
     width: 100%;
   }
 
-  .global-search {
-    grid-column: 1 / -1;
-    margin-left: 0;
-  }
-
   .account-menu { grid-area: 1 / 2; justify-self: end; max-width: min(42vw, 12rem); }
   .workspace-brand { overflow-wrap: anywhere; }
-
-  .global-search input {
-    min-width: 0;
-    width: 100%;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

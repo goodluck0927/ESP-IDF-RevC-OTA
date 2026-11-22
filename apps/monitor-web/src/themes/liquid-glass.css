@@ -4,6 +4,10 @@
   --color-glass-scene: #25414a;
   --color-glass-mist: #e4efeb;
   --color-glass-glint: #fff;
+  --glass-raised: #fcfcfa;
+  --glass-tinted-solid: #eff5f2;
+  --glass-scene: var(--color-glass-mist);
+  --glass-border: rgb(49 82 82 / 24%);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 
@@ -14,32 +18,27 @@
   --color-focus: #557b79;
 }
 
+:root:is([data-theme="dark"], [data-theme="vision"], [data-theme="wallboard"]) {
+  --glass-raised: #2c4a52;
+  --glass-tinted-solid: #223c44;
+  --glass-scene: var(--color-glass-scene);
+  --glass-border: rgb(231 249 248 / 28%);
+  --glass-highlight: rgb(255 255 255 / 48%);
+}
+
 :root:is([data-theme="light"], [data-theme="dark"]) .app-shell .panel {
   border-radius: 24px;
   border-color: var(--color-border);
 }
 
-/* The lines behind the controls are part of the scene sampled by the filter. */
+/* A shared solid scene keeps navigation and the full sidebar consistent. */
 :is(.workspace-bar.workspace-scene, .glass-local-scene) {
-  --glass-line: rgb(65 102 101 / 24%);
-  --glass-scene: var(--color-glass-mist);
-  --glass-base: rgb(252 252 250 / 48%);
-  --glass-border: rgb(49 82 82 / 24%);
-  background:
-    repeating-linear-gradient(115deg, transparent 0 11px, var(--glass-line) 12px, transparent 13px 22px),
-    linear-gradient(95deg, var(--color-bg-surface), var(--glass-scene) 66%, var(--color-bg-surface));
+  --glass-base: var(--glass-raised);
+  background: var(--glass-scene);
 }
 
 .workspace-bar.workspace-scene {
   padding-inline: max(var(--space-4), env(safe-area-inset-left)) max(var(--space-4), env(safe-area-inset-right));
-}
-
-:is([data-theme="dark"], [data-theme="vision"]) :is(.workspace-bar.workspace-scene, .glass-local-scene) {
-  --glass-line: rgb(204 236 231 / 22%);
-  --glass-scene: var(--color-glass-scene);
-  --glass-base: rgb(255 255 255 / 12%);
-  --glass-border: rgb(231 249 248 / 28%);
-  --glass-highlight: rgb(255 255 255 / 48%);
 }
 
 .glass-surface {
@@ -90,9 +89,6 @@
 .glass-tab-scroll > button { flex: 0 0 auto; white-space: nowrap; }
 .glass-workspace .rail.glass-local-scene {
   padding-inline: 12px;
-  background-color: var(--color-bg-surface-2);
-  background-size: 100% 285px;
-  background-repeat: no-repeat;
 }
 .grant-toolbar button { border-radius: var(--radius-pill); min-height: 44px; }
 @media (max-width: 670px) {
@@ -106,6 +102,8 @@
 .glass-content-tabs button:not(.is-active) { background: transparent; }
 .glass-workspace .rail .glass-local-nav button:hover,
 .glass-content-tabs button:hover { background: var(--color-accent-soft); }
+.glass-workspace .controlbody .m-field { min-width: 0; width: 100%; }
+.glass-workspace .controlbody .m-field select { width: 100%; max-width: 100%; }
 .glass-workspace .metric { border-radius: 24px; }
 .glass-scene-panel > .panelhead { border-bottom: 1px solid var(--color-border); }
 .glass-local-scene button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
@@ -170,22 +168,31 @@
 .account-menu.glass-surface:hover { --glass-highlight: var(--color-glass-glint); }
 
 .glass-surface.glass-tinted {
-  --glass-base: rgb(239 245 242 / 86%);
+  --glass-base: var(--glass-tinted-solid);
   color: var(--color-ink);
   background: transparent;
 }
 
-.global-search.glass-tinted { flex-shrink: 0; }
-.global-search.glass-tinted input {
+:is([data-theme="dark"], [data-theme="vision"]) .glass-surface.glass-tinted {
+  --color-ink: #e9f3f0;
+}
+
+.scene-search.glass-tinted { display: block; min-width: 0; }
+.scene-search.glass-tinted input {
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 12px;
+  font-size: 13px;
   border: 0;
   border-radius: inherit;
   background: transparent;
   color: var(--color-ink);
 }
-.global-search input:focus { outline: 2px solid #557b79; outline-offset: -2px; }
-.global-search.glass-tinted input::placeholder, .global-search.glass-tinted kbd { color: #495b56; }
-.global-search kbd { pointer-events: none; }
-.global-search:has(input:not(:placeholder-shown)) kbd { display: none; }
+.scene-search input:focus { outline: 2px solid #557b79; outline-offset: -2px; }
+.scene-search.glass-tinted input::placeholder { color: #495b56; }
+:is([data-theme="dark"], [data-theme="vision"]) .scene-search.glass-tinted input::placeholder { color: #b9cfc9; }
+:is([data-theme="dark"], [data-theme="vision"]) .scene-search input:focus { outline-color: #8fc0bb; }
 
 .account-panel.glass-tinted, .palette.glass-tinted {
   --color-text-primary: var(--color-ink);
@@ -199,13 +206,23 @@
   box-shadow: 0 16px 40px rgb(19 37 41 / 18%);
 }
 .account-panel.glass-tinted {
-  --glass-base: rgb(239 245 242 / 94%);
+  --glass-base: var(--glass-tinted-solid);
   position: absolute;
   z-index: 1;
   max-height: 55vh;
   overflow-y: auto;
 }
 .palette.glass-tinted { overflow: hidden; }
+
+:is([data-theme="dark"], [data-theme="vision"]) .account-panel.glass-tinted,
+:is([data-theme="dark"], [data-theme="vision"]) .palette.glass-tinted {
+  --color-text-secondary: #b9cfc9;
+  --color-bg-surface-2: var(--glass-raised);
+  --color-accent-soft: #2f4f56;
+  --color-border: #48686c;
+  --color-focus: #8fc0bb;
+  --app-accent: var(--color-focus);
+}
 
 @media (max-width: 860px) {
   .workspace-brand { overflow: hidden; }
@@ -224,12 +241,12 @@
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :is(.workspace-bar.workspace-scene, .glass-local-scene) { background: var(--color-bg-surface); }
   .glass-surface::before, .glass-material {
-    background: var(--color-bg-surface);
+    background: var(--glass-base, var(--color-bg-surface));
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: none;
   }
-  .glass-surface.glass-tinted::before { background: #fcfcfa; }
+  .glass-surface.glass-tinted::before { background: var(--glass-tinted-solid); }
 }
 
 @media (prefers-reduced-motion: reduce) {
