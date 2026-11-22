@@ -13,7 +13,7 @@
 [data-theme="wallboard"] .app-shell { max-width: none; }
 [data-theme="wallboard"] .workspace-brand strong { font-size: var(--font-size-title); }
 [data-theme="wallboard"] .workspace-nav button,
-[data-theme="wallboard"] .global-search,
+[data-theme="wallboard"] .scene-search,
 [data-theme="wallboard"] .account-menu { display: none; }
 [data-theme="wallboard"] .workspace-bar { min-height: 64px; }
 [data-theme="wallboard"] .wallboard-clock { display: flex; }
