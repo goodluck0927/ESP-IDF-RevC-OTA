@@ -1,5 +1,5 @@
-﻿"""Live views of enrolled relay reports and the gateway's exact telemetry subscription."""
-from collections import deque
+"""Live views of enrolled relay reports and the gateway's exact telemetry subscription."""
+from collections import deque, OrderedDict
 from math import ceil, isfinite
 from pathlib import Path
 from queue import Empty
@@ -30,6 +30,115 @@ log = logging.getLogger('revc.console')
 
 
 MQTT_LINK_MARKERS = ('subscription timed out', 'broker declined subscription', 'broker confirmation timed out')
+
+# 待判定规则的样本队列上限：每端点只保留一条最新样本，队列本身再设上限，
+# 避免 MQTT 接收线程在规则执行长时间阻塞时被积压样本淹没。
+PENDING_RULE_SAMPLES = 32
+
+
+class RuleSampleWorker:
+    """把「按到达样本判定规则」从 MQTT 接收路径挪到单一常驻工作线程。
+
+    MQTT on_message 只负责解析与入库，规则判定与设备指令的执行全部交给这个线程，
+    因此 relay.operate 最长 15 秒的等待不会堵住 broker 的接收循环。
+    待判定样本按端点去重：同一端点只保留最新一条（最新值覆盖旧值），队列有界，
+    满了以后先丢弃最早的端点，始终不重放积压。
+    """
+
+    def __init__(self, runtime, fresh_ms=FRESH_MS):
+        self.runtime = runtime
+        self.fresh_ms = fresh_ms
+        self._cond = threading.Condition()
+        # 以端点 ID 为键的有序表：同一端点只保留最新一条，且更新后落到队尾，
+        # 队列始终按到达顺序判定，顺序不会被跨端点的到达次序颠倒。
+        self._pending = OrderedDict()
+        self._thread = None
+        self.stopping = False
+        self.running = False
+
+    def start(self):
+        """启动工作线程；重复启动是安全的。"""
+        with self._cond:
+            if self.running:
+                return
+            self.stopping = False
+            self.running = True
+            self._cond.notify_all()
+        threading.Thread(target=self.run, name='revc-rule-sample', daemon=True).start()
+
+    def submit(self, endpoint, arrival, readings):
+        """投递一条待判定样本；同端点的旧样本被最新值取代，不排队重放。
+
+        更新采用「移除旧条目后追加到队尾」，而不是原地替换：原地替换会把该端点
+        插回更早的位置，让其余端点样本的到达先后被颠倒，最终动作可能被一条
+        较旧的样本改写。移到队尾后，队列始终按到达顺序判定，最新值最后生效。
+        """
+        with self._cond:
+            if self._should_stop() or not self.running:
+                # 线程尚未启动或已停止：投递后无人消费，直接拒绝而不是无限堆积。
+                return
+            # 重新赋值会把该端点移到队尾，实现「最新值取代旧值且保持到达顺序」。
+            # 注意 OrderedDict 的赋值不会改变已有键的位置，必须显式 move_to_end。
+            self._pending[endpoint] = {'endpoint': endpoint, 'arrival': arrival, 'readings': dict(readings)}
+            self._pending.move_to_end(endpoint)
+            while len(self._pending) > PENDING_RULE_SAMPLES:
+                self._pending.popitem(last=False)
+            self._cond.notify_all()
+
+    def _should_stop(self):
+        return self.stopping or self.runtime.stopping.is_set()
+
+    def pending_snapshot(self):
+        """当前等待判定的样本，供自检与测试观察队列是否被有界约束。"""
+        with self._cond:
+            return [dict(item) for item in self._pending.values()]
+
+    def _execute(self, item):
+        now = now_ms()
+        if item['arrival'] + self.fresh_ms < now:
+            # 入队后滞留过久的样本不再判定：设备状态已变化，旧读数只会误触发。
+            return
+        endpoint = item['endpoint']
+        with self.runtime.lock:
+            rules = tuple(self.runtime.clean_rule(rule) for rule in self.runtime.rules if rule['enabled'])
+        if not rules:
+            return
+
+        def abort():
+            # 指令执行可能长时间阻塞：每次真正下发前都重新确认工作线程仍在运行，
+            # 且样本在等待期间没有过期，避免阻塞结束后继续执行过期动作。
+            return self._should_stop() or item['arrival'] + self.fresh_ms < now_ms()
+
+        self.runtime.evaluate_rules(rules, item['readings'], item['arrival'], endpoint, should_stop=abort)
+
+    def stop(self):
+        """停止工作线程并清空待判定样本；重复调用是安全的。"""
+        with self._cond:
+            self.stopping = True
+            self.running = False
+            self._pending.clear()
+            self._cond.notify_all()
+
+    def join(self, timeout=None):
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout)
+
+    def run(self):
+        with self._cond:
+            self._thread = threading.current_thread()
+        while not self._should_stop():
+            with self._cond:
+                if self._should_stop():
+                    self._pending.clear()
+                    return
+                if not self._pending:
+                    # 空闲时等待而不是空转，有新样本时由 submit 唤醒。
+                    self._cond.wait(timeout=0.2)
+                    continue
+                _, item = self._pending.popitem(last=False)
+            self._execute(item)
+        self.stop()
 
 
 class CommandTimeout(TimeoutError):
@@ -109,6 +218,10 @@ class ConsoleRuntime:
         self.sensor_gaps = {}
         self.sensors = {}
         self.sensor_link = False
+        # 生产接入路径上的规则判定工作线程：只在显式启用时承载在线样本，
+        # 直接调用 receive_sensor 的既有调用方与测试仍保持同步判定行为。
+        self.rule_worker = RuleSampleWorker(self)
+        self.rule_worker_active = False
         self.events = deque(maxlen=48)
         self.rules = []
         self.rule_events = deque(maxlen=48)
@@ -402,11 +515,30 @@ class ConsoleRuntime:
                 items.append(dict(entry, role=role, ownerUserId=owner))
             return dict(items=items, error=None)
 
-    def start(self):
+    def start(self, async_rules=True):
+        """启动后台线程。async_rules=True 时启用规则判定工作线程（生产接入路径）。
+
+        直接调用 receive_sensor 的既有调用方与测试不受影响，仍然同步判定规则。
+        工作线程必须先于传感器订阅线程启动：否则 MQTT 首批样本到达时工作线程
+        尚未就绪，投递会被直接丢弃。
+        """
         for role in self.profiles:
             threading.Thread(target=self.watch_relay, args=(role,), daemon=True).start()
+        if async_rules:
+            self.rule_worker_active = True
+            self.rule_worker.start()
         if self.sensor_config:
             threading.Thread(target=self.watch_sensors, daemon=True).start()
+
+    def stop(self):
+        """停掉后台线程：先标记整体停止，再停规则判定工作线程。
+
+        顺序不能反过来：先清空 rule_worker_active 会留下一个窗口，期间 MQTT
+        接收线程会退回同步判定，正是本次要消除的阻塞路径。
+        """
+        self.stopping.set()
+        self.rule_worker.stop()
+        self.rule_worker_active = False
 
     def load_rules(self, path):
         """Load persisted rules; invalid contents are kept visible instead of silently erased."""
@@ -608,13 +740,27 @@ class ConsoleRuntime:
                     points[-1] = [arrival, value]
                 else:
                     points.append([arrival, value])
-            rule_snapshot = tuple(self.clean_rule(rule) for rule in self.rules if rule['enabled'])
             stored_readings = dict(readings)
+            if self.rule_worker_active:
+                # 生产接入路径把规则判定交给常驻工作线程：接收线程只投递一条
+                # 最新样本，不执行设备指令，因此单次回执等待不会拖慢后续采样。
+                self.rule_worker.submit(endpoint, arrival, stored_readings)
+                return
+            rule_snapshot = tuple(self.clean_rule(rule) for rule in self.rules if rule['enabled'])
         if rule_snapshot:
             self.evaluate_rules(rule_snapshot, stored_readings, arrival)
 
-    def evaluate_rules(self, rules, readings, arrival):
+    def evaluate_rules(self, rules, readings, arrival, endpoint='', should_stop=None):
+        """按到达的采集端点判定规则：sensorId 为空的旧规则任一端点上报即可触发。
+
+        should_stop 是异步路径在每次下发指令前重新确认的回调：设备回执等待可能
+        长达数秒，期间工作线程可能已停止、样本可能已过期，此时应跳过后续指令。
+        """
         for rule in rules:
+            if should_stop is not None and should_stop():
+                return
+            if rule.get('sensorId') and rule['sensorId'] != endpoint:
+                continue
             value = readings.get(rule['sensor'])
             if value is None:
                 continue
