@@ -5,7 +5,7 @@
 //   strategy  = { mode, delaySeconds, sustainSeconds, cooldownSeconds }
 // 不含任何凭据字段，导出结果可直接用于界面与单元测试。
 
-import { evaluateRule } from './rules.js'
+import { evaluateRule, ruleEndpointsOverlap } from './rules.js'
 
 export const CONDITION_KINDS = ['metric', 'device', 'schedule']
 
@@ -467,6 +467,9 @@ function ruleRangesOverlap(left, right) {
 
 /**
  * 仅当同一设备、同一指标上的相反动作可以同时触发时提示冲突。
+ * “未绑定 vs 已绑定”视为端点兼容，会继续比较阈值区间：旧规则任一端点上报即触发，
+ * 因此它与已绑定端点的规则确实可能读到同一份读数（旧规则触发时该端点即为触发来源）。
+ * 两条都已绑定端点的规则则只有绑定同一端点时才比较阈值。
  * 返回 [{ idA, idB, target, message }]，无冲突返回空数组。
  */
 export function detectRuleConflicts(rules = []) {
@@ -480,6 +483,8 @@ export function detectRuleConflicts(rules = []) {
       if (left.target !== right.target) continue
       if (left.action === right.action) continue
       if (left.sensor !== right.sensor) continue
+      // 端点绑定不同（含“未绑定 vs 已绑定”）的规则不会读到同一份读数，不构成冲突。
+      if (!ruleEndpointsOverlap(left, right)) continue
       if (!ruleRangesOverlap(left, right)) continue
       conflicts.push({
         idA: left.id,

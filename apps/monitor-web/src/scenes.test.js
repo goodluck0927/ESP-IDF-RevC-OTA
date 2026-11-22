@@ -270,3 +270,23 @@ test('规则冲突根据阈值交集判断，包括空档、临界值和等于�
     assert.equal(detectRuleConflicts([right, left]).length, Number(overlap), label)
   }
 })
+
+test('规则冲突检测兼容端点绑定：未绑定 vs 已绑定继续比较阈值，绑定不同端点不冲突', () => {
+  const base = { target: 'lamp1', sensor: 'illuminance', operator: '>=', threshold: 20 }
+  const on = { id: 'on', action: 'on', enabled: true, ...base }
+  const off = { id: 'off', action: 'off', enabled: true, ...base }
+
+  // 未绑定端点的历史规则与已绑定端点的规则可能读到同一份读数，仍然比较阈值。
+  assert.equal(detectRuleConflicts([on, { ...off, sensorId: '1-9600-5' }]).length, 1)
+  assert.equal(detectRuleConflicts([{ ...on, sensorId: '1-9600-5' }, off]).length, 1)
+  // 两条都已绑定且绑定同一端点时比较阈值。
+  assert.equal(detectRuleConflicts([
+    { ...on, sensorId: '1-9600-5' },
+    { ...off, sensorId: '1-9600-5' },
+  ]).length, 1)
+  // 两条都已绑定但端点不同：读不到同一份读数，不构成冲突。
+  assert.equal(detectRuleConflicts([
+    { ...on, sensorId: '1-9600-5' },
+    { ...off, sensorId: '2-9600-6' },
+  ]).length, 0)
+})
