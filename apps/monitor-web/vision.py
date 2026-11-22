@@ -513,7 +513,7 @@ class VisionStore:
         self.audit(scope, 'vision_event_import', event['id'])
         return public(event)
 
-    def add_inference_event(self, camera_id, model_id, payload):
+    def add_inference_event(self, camera_id, model_id, payload, *, verified_frame=False):
         """推理链路生成的事件入口。
 
         只有摄像头在线、模型已注册、推理运行时可用三者同时成立时才允许生成，
@@ -525,13 +525,19 @@ class VisionStore:
         model = self.find_model_raw(model_id)
         if model is None:
             raise LookupError('模型资产不存在')
-        if camera.get('status') != 'online':
+        if not verified_frame and camera.get('status') != 'online':
             raise ValueError('摄像头未处于在线状态，不能产生推理检测事件')
         if not camera.get('enabled', True):
             raise ValueError('摄像头已停用，不能产生推理检测事件')
-        status = self.engine.inference_status()
-        if not status['ready']:
-            raise ValueError(status['reason'])
+        if verified_frame:
+            if (not model.get('externalCheckpoint') or model.get('runtimeStatus') != 'ready'
+                    or model.get('ownerUserId') != camera.get('ownerUserId')
+                    or model.get('rolloutState') != 'active'):
+                raise ValueError('没有可用的远端推理模型')
+        else:
+            status = self.engine.inference_status()
+            if not status['ready']:
+                raise ValueError(status['reason'])
         data = dict(payload or {})
         data['cameraId'] = camera['id']
         data['modelId'] = model['id']
