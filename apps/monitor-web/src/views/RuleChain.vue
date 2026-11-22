@@ -3,16 +3,20 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 import RuleExecutionTimeline from '../components/ruleota/RuleExecutionTimeline.vue'
 import { api } from '../stores/session'
-import { fields, number, stamp } from '../format'
+import { endpoint, fields, number, stamp } from '../format'
 import { applyOrder, readOrder, writeOrder } from '../order'
 import { detectRuleConflicts } from '../scenes'
 import { CONFLICT_ADVICE } from '../collaboration'
 import {
   RULE_OPERATORS,
-  describeRule,
+  RULE_SOURCE_LABELS,
+  describeRuleWithSource,
   ruleActionText,
   ruleChangeLines,
+  ruleEndpointMissing,
   ruleMissingThreshold,
+  ruleSourceBadgeLabel,
+  ruleSourceKind,
   parseThreshold,
   simulateRule,
   summarizeRuleChanges,
@@ -33,7 +37,9 @@ const actionOptions = [
 const rules = ref([])
 const events = ref([])
 const devices = ref([])
-const readings = ref({})
+const sensors = ref([])
+const configuredEndpoints = ref([])
+const simulating = ref(false)
 const connected = ref({})
 const pending = ref([])
 const order = ref([])
@@ -43,11 +49,48 @@ const backendError = ref('')
 const error = ref('')
 const notice = ref('')
 const simulation = ref(null)
-const draft = reactive({ sensor: 'temperature', operator: '>', value: '25', target: '', action: 'off' })
+const draft = reactive({ sensor: 'temperature', operator: '>', value: '25', target: '', action: 'off', sensorId: '' })
 
 const draftSensor = computed(() => fields[draft.sensor])
 const targetLabel = computed(() => deviceName.value.get(draft.target) || draft.target || '未选择设备')
 const deviceName = computed(() => new Map(devices.value.map(device => [device.role, device.name || device.role])))
+
+const knownEndpoints = computed(() => {
+  const endpoints = new Map(configuredEndpoints.value.map(item => [item.id, {
+    ...item,
+    fresh: false,
+    readings: Object.fromEntries(item.fields.map(field => [field, null])),
+  }]))
+  for (const sensor of sensors.value) {
+    if (!sensor?.id) continue
+    const registered = endpoints.get(sensor.id)
+    endpoints.set(sensor.id, {
+      ...sensor,
+      readings: { ...registered?.readings, ...sensor.readings },
+    })
+  }
+  return [...endpoints.values()]
+})
+
+const conditionOptions = computed(() => sensorOptions.flatMap(option => [
+  { ...option, label: option.value === 'illuminance' ? `${option.label} · 任一端点` : option.label },
+  ...knownEndpoints.value.filter(sensor => option.value in sensor.readings).map(sensor => ({
+    value: `${option.value}|${sensor.id}`,
+    label: `${option.label} · ${sensor.connector} / ${sensor.address}（${sensor.id}）${sensor.fresh === false ? ' · 暂无实时读数' : ''}`,
+  })),
+]))
+const conditionValue = computed({
+  get: () => draft.sensorId ? `${draft.sensor}|${draft.sensorId}` : draft.sensor,
+  set(value) {
+    const [field, source = ''] = value.split('|')
+    draft.sensor = field
+    draft.sensorId = source
+  },
+})
+const draftEndpointLabel = computed(() => {
+  const sensor = knownEndpoints.value.find(item => item.id === draft.sensorId)
+  return sensor ? endpoint(sensor) : `端点 ${draft.sensorId}（当前不可见）`
+})
 
 // 服务端规则按本地顺序展示；待应用的启停与删除先在界面上体现。
 const serverRules = computed(() => applyOrder(rules.value, order.value))
@@ -85,7 +128,7 @@ const changeLines = computed(() => ruleChangeLines(changeSummary.value))
 const hasPending = computed(() => pending.value.length > 0)
 
 function describe(rule) {
-  return describeRule(rule)
+  return describeRuleWithSource(rule, knownEndpoints.value)
 }
 
 function actionText(rule) {
@@ -112,6 +155,12 @@ function stageCreate() {
     error.value = '请选择目标设备'
     return
   }
+  // 采集端点可选：留空沿用旧行为（任一端点上报即触发）。一旦选择就必须是
+  // 当前确实上报该条件字段的端点，否则这条规则永远不会触发，界面不予暂存。
+  if (draft.sensorId && !conditionOptions.value.some(option => option.value === conditionValue.value)) {
+    error.value = `采集端点无效：${draft.sensorId} 未上报当前条件字段或已不可见`
+    return
+  }
   const rule = {
     sensor: draft.sensor,
     operator: draft.operator,
@@ -119,10 +168,11 @@ function stageCreate() {
     target: draft.target,
     action: draft.action,
     enabled: true,
+    sensorId: draft.sensorId,
   }
   pending.value = [
     ...pending.value,
-    { type: 'create', id: `draft-${Date.now().toString(36)}`, rule, label: describeRule(rule) },
+    { type: 'create', id: `draft-${Date.now().toString(36)}`, rule, label: describe(rule) },
   ]
   notice.value = '规则已加入待应用更改，确认摘要后再写入本机服务。'
 }
@@ -133,20 +183,20 @@ function stageToggle(rule) {
   const nextEnabled = !rule.enabled
   pending.value = [
     ...pending.value.filter(change => !(change.id === rule.id && (change.type === 'enable' || change.type === 'disable'))),
-    { type: nextEnabled ? 'enable' : 'disable', id: rule.id, label: describeRule(rule) },
+    { type: nextEnabled ? 'enable' : 'disable', id: rule.id, label: describe(rule) },
   ]
-  notice.value = nextEnabled ? `已暂存启用「${describeRule(rule)}」` : `已暂存停用「${describeRule(rule)}」`
+  notice.value = nextEnabled ? `已暂存启用「${describe(rule)}」` : `已暂存停用「${describe(rule)}」`
 }
 
 function stageRemove(rule) {
   error.value = ''
   notice.value = ''
-  if (!window.confirm(`确定删除规则「${describeRule(rule)}」吗？删除后该规则不再自动执行。`)) return
+  if (!window.confirm(`确定删除规则「${describe(rule)}」吗？删除后该规则不再自动执行。`)) return
   pending.value = [
     ...pending.value.filter(change => change.id !== rule.id),
-    { type: 'remove', id: rule.id, label: describeRule(rule) },
+    { type: 'remove', id: rule.id, label: describe(rule) },
   ]
-  notice.value = `已暂存删除「${describeRule(rule)}」`
+  notice.value = `已暂存删除「${describe(rule)}」`
 }
 
 function discardChanges() {
@@ -207,10 +257,14 @@ async function applyChanges() {
   }
 }
 
-function runSimulation(rule) {
+async function runSimulation(rule) {
+  if (simulating.value) return
   error.value = ''
+  simulating.value = true
+  await loadContext()
+  simulating.value = false
   simulation.value = simulateRule(rule, {
-    readings: readings.value,
+    sensors: knownEndpoints.value,
     connected: connected.value,
     deviceName: role => deviceName.value.get(role) || role,
   })
@@ -232,11 +286,11 @@ async function loadDevices() {
 async function loadContext() {
   try {
     const reply = await api('dashboard')
-    // 汇总所有采集端点的读数，规则模拟只做判定，不下发命令。
-    readings.value = Object.assign({}, ...(reply.sensors || []).map(sensor => sensor.readings || {}))
+    sensors.value = reply.sensors || []
+    configuredEndpoints.value = reply.sensorEndpoints || []
     connected.value = Object.fromEntries((reply.devices || []).map(device => [device.role, device.connected]))
   } catch {
-    readings.value = {}
+    sensors.value = []
     connected.value = {}
   }
 }
@@ -273,8 +327,8 @@ onMounted(async () => {
       <h3>新建规则</h3>
       <label class="m-field rule-wide">
         条件字段
-        <select v-model="draft.sensor">
-          <option v-for="option in sensorOptions" :key="option.value" :value="option.value">
+        <select v-model="conditionValue">
+          <option v-for="option in conditionOptions" :key="option.value" :value="option.value">
             {{ option.label }}
           </option>
         </select>
@@ -304,7 +358,9 @@ onMounted(async () => {
         </select>
       </label>
       <div class="ruleform-foot">
-        <p>当 <strong>{{ draftSensor[0] }} {{ draft.operator }} {{ draft.value || '…' }} {{ draftSensor[1] }}</strong>，则{{ draft.action === 'on' ? '开启' : '关闭' }} <strong>{{ targetLabel }}</strong></p>
+        <p>当 <strong>{{ draftSensor[0] }} {{ draft.operator }} {{ draft.value || '…' }} {{ draftSensor[1] }}</strong>，则{{ draft.action === 'on' ? '开启' : '关闭' }} <strong>{{ targetLabel }}</strong>
+          <template v-if="draft.sensorId"><template> · </template><strong>{{ draftEndpointLabel }}</strong></template>
+        </p>
         <button class="m-button primary" type="submit" :disabled="applying">加入待应用更改</button>
       </div>
     </form>
@@ -345,6 +401,10 @@ onMounted(async () => {
           <span class="rule-action">→ {{ actionText(rule) }}</span>
           <small v-if="rule.isNew" class="pill good">待新增</small>
           <small v-else-if="rule.staged" class="pill warn">待应用</small>
+          <small class="pill" :class="ruleSourceKind(rule) === 'legacy' ? 'source-legacy' : 'source-endpoint'">
+            {{ ruleSourceBadgeLabel(rule) }}
+          </small>
+          <small v-if="ruleEndpointMissing(rule, knownEndpoints)" class="pill bad">端点不可见</small>
           <small v-if="conflictIds.has(rule.id)" class="pill bad">规则冲突</small>
           <small v-if="ruleMissingThreshold(rule)" class="pill warn">阈值未设置</small>
         </div>
@@ -354,7 +414,7 @@ onMounted(async () => {
             <span class="ruleswitch-track" aria-hidden="true"></span>
             <span aria-hidden="true">{{ rule.enabled ? '启用' : '停用' }}</span>
           </button>
-          <button type="button" class="m-button" @click="runSimulation(rule)"><UiIcon name="play" :size="14" />模拟测试</button>
+          <button type="button" class="m-button" @click="runSimulation(rule)" :disabled="simulating"><UiIcon name="play" :size="14" />模拟测试</button>
           <button type="button" class="iconbutton" :disabled="activeMetric || index === 0 || rule.isNew" aria-label="将规则上移" title="上移" @click="reorder(index, -1)">↑</button>
           <button type="button" class="iconbutton" :disabled="activeMetric || index === visibleRules.length - 1 || rule.isNew" aria-label="将规则下移" title="下移" @click="reorder(index, 1)">↓</button>
           <button class="iconbutton ruledelete" type="button" aria-label="删除规则" title="删除" @click="stageRemove(rule)"><UiIcon name="trash" :size="16" /></button>
@@ -381,7 +441,10 @@ onMounted(async () => {
           <span class="rule-action">{{ actionText(event) }}</span>
         </div>
         <span class="pill" :class="event.ok ? 'good' : 'bad'">{{ event.ok ? '设备已确认' : '执行未确认' }}</span>
-        <small>{{ stamp(event.at) }}<template v-if="Number.isFinite(event.value)"> · 触发读数 {{ number(event.value) }} {{ fields[event.sensor]?.[1] }}</template></small>
+        <small>{{ stamp(event.at) }}<template v-if="Number.isFinite(event.value)"> · 触发读数 {{ number(event.value) }} {{ fields[event.sensor]?.[1] }}</template>
+          <template v-if="event.sensorId"> · 触发端点 {{ event.sensorId }}</template>
+
+        </small>
       </div>
     </div>
     <p v-else class="rulepreview">暂无自动触发记录</p>
@@ -465,6 +528,8 @@ onMounted(async () => {
 .ruleswitch[aria-checked='true'] { color: var(--app-accent); }
 .ruleswitch[aria-checked='true'] .ruleswitch-track { justify-content: flex-end; background: var(--app-accent-soft); }
 .ruleevent small { color: var(--app-muted); }
+.pill.source-legacy { color: var(--app-muted); border-style: dashed; }
+.pill.source-endpoint { color: var(--app-accent); }
 @media (max-width: 740px) {
   .ruleform { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rule-wide { grid-column: 1 / -1; }

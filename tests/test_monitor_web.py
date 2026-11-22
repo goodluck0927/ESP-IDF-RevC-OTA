@@ -5,6 +5,8 @@ import os
 import ssl
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -37,6 +39,8 @@ class FakeRuntime:
         self.event = event
         self.error = error
         self.calls = []
+        # 采集端点归属表：用于非管理员绑定端点的可见性校验。
+        self.sensor_owners = {}
         self.profiles = {'lamp1'}
 
     def snapshot(self):
@@ -51,6 +55,9 @@ class FakeRuntime:
 
     def rules_payload(self):
         return {'rules': [], 'error': None, 'events': []}
+
+    def owner_of_sensor(self, endpoint):
+        return self.sensor_owners.get(endpoint, '')
 
     def add_rule(self, item, owner_user_id=''):
         self.calls.append(('add_rule', item, owner_user_id))
@@ -872,6 +879,286 @@ class RuleApiTest(unittest.TestCase):
         self.client.delete('/api/rules/rule-1', json={}, headers=self.headers)
         self.assertEqual(self.rt.calls, [('update_rule', 'rule-1', False), ('delete_rule', 'rule-1')])
 
+    def test_rule_sensor_id_rejects_non_string_without_server_error(self):
+        """回归：数组/对象 sensorId 不能进入归属表查找，否则 unhashable 会变成 500。"""
+        payload = {'sensor': 'temperature', 'operator': '>', 'threshold': 25, 'target': 'fan',
+                   'action': 'off', 'enabled': True}
+        for sensor_id in ([1, 2], {'id': '1-9600-5'}, 12, 1.5):
+            with self.subTest(sensorId=sensor_id):
+                response = self.client.post('/api/rules', json={**payload, 'sensorId': sensor_id},
+                                            headers=self.headers)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('采集端点无效', response.get_json()['error'])
+        self.assertEqual(self.rt.calls, [])
+
+    def test_rule_sensor_id_accepts_empty_values_as_legacy(self):
+        """缺省、null 与空串都视为旧规则：任一端点上报即触发，不应被拒绝。"""
+        payload = {'sensor': 'temperature', 'operator': '>', 'threshold': 25, 'target': 'fan',
+                   'action': 'off', 'enabled': True}
+        for sensor_id in (None, ''):
+            with self.subTest(sensorId=sensor_id):
+                response = self.client.post('/api/rules', json={**payload, 'sensorId': sensor_id},
+                                            headers=self.headers)
+                self.assertEqual(response.status_code, 200)
+        # 缺省 sensorId 时请求体里完全没有该字段。
+        response = self.client.post('/api/rules', json=payload, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+
+    def test_non_admin_cannot_bind_endpoint_outside_own_visibility(self):
+        """非管理员只能绑定归属自己的采集端点，越权端点按 403 拒绝。"""
+        created = self.client.post('/api/users', json={'name': 'sensor-op', 'role': 'operator',
+                                                       'password': 'secret-pass-123'}, headers=self.headers)
+        self.assertEqual(created.status_code, 200)
+        user_id = created.get_json()['id']
+        self.rt.sensor_owners['1-9600-5'] = 'someone-else'
+        self.rt.sensor_owners['2-9600-6'] = user_id
+
+        login = self.client.post('/api/login', json={'username': 'sensor-op', 'password': 'secret-pass-123'},
+                                 headers={'Origin': ORIGIN})
+        self.assertEqual(login.status_code, 200)
+        headers = {'Origin': ORIGIN, 'X-Console-CSRF': login.get_json()['csrf']}
+        # 新建子用户处于强制改密状态：先走本人改密接口，再做写操作。
+        changed = self.client.post('/api/me/password',
+                                   json={'currentPassword': 'secret-pass-123', 'password': 'secret-pass-456'},
+                                   headers=headers)
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(self.client.get('/api/session').get_json()['mustChangePassword'], False)
+        payload = {'sensor': 'temperature', 'operator': '>', 'threshold': 25, 'target': 'fan',
+                   'action': 'off', 'enabled': True}
+
+        denied = self.client.post('/api/rules', json={**payload, 'sensorId': '1-9600-5'}, headers=headers)
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.get_json()['code'], 'FORBIDDEN')
+        self.assertEqual(self.rt.calls, [])
+
+        allowed = self.client.post('/api/rules', json={**payload, 'sensorId': '2-9600-6'}, headers=headers)
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(self.rt.calls, [('add_rule', {**payload, 'sensorId': '2-9600-6'}, user_id)])
+
+    def test_admin_can_bind_any_endpoint(self):
+        self.rt.sensor_owners['1-9600-5'] = 'someone-else'
+        payload = {'sensor': 'temperature', 'operator': '>', 'threshold': 25, 'target': 'fan',
+                   'action': 'off', 'enabled': True, 'sensorId': '1-9600-5'}
+        response = self.client.post('/api/rules', json=payload, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.rt.calls, [('add_rule', payload, 'admin')])
+
+
+class NonblockingSensorIngestTest(unittest.TestCase):
+    """生产接入路径：规则判定交给常驻工作线程，MQTT 接收线程不被设备回执阻塞。
+
+    回归背景：broker 日志显示控制台 PUBACK 延迟中位数 13 秒、最大 24 秒，网关在
+    18:53:23 被超时断开。规则在 MQTT on_message 里同步调用 relay.operate，而单次
+    回执等待最长约 15 秒，接收循环因此被长时间堵住。这里用阻塞式 mock 复现该路径。
+    """
+
+    SOURCE = 'fixture-source'
+
+    def setUp(self):
+        self.profile = {'protocol': relay.SINGLE, 'role': 'fan', 'channel': 'fixture/fan',
+                        'device_id': 'fixture-fan', 'client_id': 'fixture-client-fan',
+                        'board_mac': '02-00-00-00-00-01', 'username': 'fixture-user',
+                        'host': '127.0.0.1', 'port': 1883}
+        self.rt = console.ConsoleRuntime({'fan': (self.profile, 'fixture-password')})
+        self.rt.rules = [console.ConsoleRuntime.clean_rule({
+            'id': 'hot', 'sensor': 'temperature', 'operator': '>=', 'threshold': 30,
+            'target': 'fan', 'action': 'off', 'enabled': True})]
+        self.rt.devices['fan'].update(connected=True, state='off', seen=console.now_ms())
+        operate_patch = patch.object(console.relay, 'operate')
+        self.operate = operate_patch.start()
+        self.addCleanup(operate_patch.stop)
+        profiles_patch = patch.object(console, 'read_profiles',
+                                     return_value={'fan': (self.profile, 'fixture-password')})
+        profiles_patch.start()
+        self.addCleanup(profiles_patch.stop)
+        # 这些用例只关心规则工作线程，不建立真实继电器订阅。
+        watch_patch = patch.object(console.ConsoleRuntime, 'watch_relay', lambda self, role: None)
+        watch_patch.start()
+        self.addCleanup(watch_patch.stop)
+        self.addCleanup(self.rt.stop)
+
+    def tearDown(self):
+        self.rt.stop()
+        self.rt.rule_worker.join(2)
+
+    @staticmethod
+    def wait_until(predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def block_on_command(self):
+        """让 relay.operate 阻塞在回执等待，并在进入时置位 entered。
+
+        返回的 entered 事件把「工作线程已取出样本并开始执行指令」变成确定信号，
+        测试据此判断何时可以继续喂后续样本，避免依赖线程调度时序。
+        """
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _operate(*_args):
+            entered.set()
+            release.wait(10)
+            return {'state': 'off', 'seq': 1, 'session': 'a' * 16}
+
+        self.operate.side_effect = _operate
+        # 无论断言是否成功，都要放行阻塞中的指令，避免工作线程悬挂到超时。
+        self.addCleanup(release.set)
+        return entered, release
+
+    def item(self, port=1, address=5, temperature=31):
+        return {'source_id': self.SOURCE, 'replayed': False, 'schema_version': 1,
+                'bus': {'port': port, 'baudrate': 9600, 'address': address},
+                'values': {'temperature': temperature},
+                'quality': {'temperature': 'good'},
+                'device_id': f'{self.SOURCE}/modbus/{port}/9600/{address}'}
+
+    def receive(self, item, arrival=None):
+        self.rt.receive_sensor(item, self.SOURCE,
+                               arrival if arrival is not None else console.now_ms())
+
+    def test_pending_latest_supersedes_older_and_keeps_arrival_order(self):
+        """同端点只保留最新值，且更新后落到队尾，不颠倒其余端点的到达顺序。"""
+        worker = console.RuleSampleWorker(self.rt)
+        worker.running = True  # 只验证投递语义，不启动线程
+        worker.submit('2-9600-1', 1_000, {'temperature': 31})
+        worker.submit('2-9600-3', 2_000, {'temperature': 31})
+        worker.submit('2-9600-1', 3_000, {'temperature': 33})
+        pending = worker.pending_snapshot()
+        self.assertEqual([item['endpoint'] for item in pending], ['2-9600-3', '2-9600-1'])
+        self.assertEqual(pending[-1]['readings'], {'temperature': 33})
+
+    def test_pending_queue_is_bounded_per_endpoint(self):
+        """待判定队列有界：超出上限后丢弃最早的端点，不无限堆积。"""
+        worker = console.RuleSampleWorker(self.rt)
+        worker.running = True
+        for address in range(1, 41):
+            worker.submit(f'2-9600-{address}', address * 10, {'temperature': 31})
+        pending = worker.pending_snapshot()
+        self.assertEqual(len(pending), console.PENDING_RULE_SAMPLES)
+        self.assertEqual([item['endpoint'] for item in pending][0], '2-9600-9')
+
+    def test_relay_wait_does_not_block_later_samples(self):
+        """核心回归：设备回执阻塞时，两个端点的读数仍被接收线程立即更新。"""
+        entered, release = self.block_on_command()
+        self.rt.start()
+        self.receive(self.item(port=2, address=1, temperature=31))
+        # 工作线程已取出第一条样本并阻塞在回执等待，接收线程随后仍能立即入库。
+        self.assertTrue(entered.wait(5), '工作线程未开始执行第一条样本')
+        self.receive(self.item(port=2, address=3, temperature=31))
+        sensors = {s['id']: s for s in self.rt.snapshot()['sensors']}
+        self.assertEqual(set(sensors), {'2-9600-1', '2-9600-3'})
+        self.assertEqual(sensors['2-9600-3']['readings'], {'temperature': 31})
+        # 第二条样本留在队列里等待判定，接收线程没有退回同步执行。
+        self.assertEqual([item['endpoint'] for item in self.rt.rule_worker.pending_snapshot()],
+                         ['2-9600-3'])
+        release.set()
+        self.assertTrue(self.wait_until(lambda: len(self.rt.rule_events) == 2),
+                        '工作线程未在回执释放后继续判定')
+        self.assertEqual(self.operate.call_count, 2)
+        for event in self.rt.rule_events:
+            self.assertTrue(event['ok'])
+
+    def test_latest_value_supersedes_pending_older_values(self):
+        """回执阻塞期间，同端点的新值覆盖队列里的旧值，判定只用最新值。"""
+        entered, release = self.block_on_command()
+        self.rt.start()
+        self.receive(self.item(port=2, address=1, temperature=31))  # 先占用工作线程
+        self.assertTrue(entered.wait(5), '工作线程未开始执行第一条样本')
+        self.receive(self.item(port=2, address=3, temperature=31))
+        self.receive(self.item(port=2, address=3, temperature=34))  # 覆盖尚未判定的旧值
+        pending = self.rt.rule_worker.pending_snapshot()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]['readings'], {'temperature': 34})
+        release.set()
+        self.assertTrue(self.wait_until(lambda: len(self.rt.rule_events) == 2))
+        self.assertEqual(self.rt.rule_events[0]['value'], 34)
+
+    def test_endpoint_scoped_rule_only_triggers_bound_endpoint(self):
+        """端点绑定在异步路径上保持一致：只对绑定端点下发指令。"""
+        self.rt.rules = [console.ConsoleRuntime.clean_rule({
+            'id': 'scoped', 'sensor': 'temperature', 'operator': '>=', 'threshold': 30,
+            'target': 'fan', 'action': 'off', 'enabled': True, 'sensorId': '2-9600-3'})]
+        entered, release = self.block_on_command()
+        self.rt.start()
+        self.receive(self.item(port=2, address=1, temperature=40))  # 未绑定，不应下发
+        self.receive(self.item(port=2, address=3, temperature=31))  # 绑定，应下发
+        # 工作线程跳过未绑定端点后，正阻塞在绑定端点的指令上。
+        self.assertTrue(entered.wait(5), '工作线程未对绑定端点下发指令')
+        self.assertEqual(self.rt.rule_worker.pending_snapshot(), [])
+        release.set()
+        self.assertTrue(self.wait_until(lambda: len(self.rt.rule_events) == 1))
+        self.assertEqual(self.operate.call_count, 1)
+        self.assertEqual(self.rt.rule_events[0]['sensorId'], '2-9600-3')
+
+    def test_stale_pending_sample_is_skipped(self):
+        """滞留过久的样本不再判定，避免用过期读数触发设备动作。"""
+        worker = console.RuleSampleWorker(self.rt, fresh_ms=100)
+        worker.start()
+        worker.submit('2-9600-1', console.now_ms() - 5_000, {'temperature': 31})
+        # 等工作线程真正消费掉这条过期样本，再确认它没有下发指令。
+        self.assertTrue(self.wait_until(lambda: not worker.pending_snapshot()))
+        self.operate.assert_not_called()
+        self.assertEqual(list(self.rt.rule_events), [])
+        worker.stop()
+        worker.join(2)
+
+    def test_blocking_command_rechecks_expiry_before_next_command(self):
+        """一条阻塞指令结束后，若样本已过期，不再下发同批的后续指令。"""
+        self.rt.rules = [
+            console.ConsoleRuntime.clean_rule({'id': 'hot', 'sensor': 'temperature', 'operator': '>=',
+                                               'threshold': 30, 'target': 'fan', 'action': 'off',
+                                               'enabled': True}),
+            console.ConsoleRuntime.clean_rule({'id': 'humid', 'sensor': 'humidity', 'operator': '>=',
+                                               'threshold': 50, 'target': 'fan', 'action': 'off',
+                                               'enabled': True})]
+        entered, release = self.block_on_command()
+        worker = console.RuleSampleWorker(self.rt, fresh_ms=100)
+        worker.start()
+        arrival = console.now_ms()
+        worker.submit('2-9600-1', arrival, {'temperature': 31, 'humidity': 60})
+        self.assertTrue(entered.wait(5), '工作线程未开始执行第一条指令')
+        # 等到样本在回执等待期间彻底过期，再放行，确保第二次下发前会命中过期检查。
+        self.assertTrue(self.wait_until(lambda: console.now_ms() >= arrival + worker.fresh_ms + 50))
+        release.set()
+        worker.join(3)
+        self.assertEqual(self.operate.call_count, 1)
+        self.assertEqual(len(self.rt.rule_events), 1)
+
+    def test_stop_clears_pending_and_deactivates_worker(self):
+        """关闭时清空待判定样本并停掉工作线程，不再消费后续投递。"""
+        entered, release = self.block_on_command()
+        self.rt.start()
+        self.receive(self.item(port=2, address=1, temperature=31))
+        self.assertTrue(entered.wait(5), '工作线程未开始执行第一条样本')
+        self.receive(self.item(port=2, address=3, temperature=31))
+        self.assertEqual(len(self.rt.rule_worker.pending_snapshot()), 1)
+        self.rt.stop()
+        self.rt.rule_worker.join(2)
+        self.assertEqual(self.rt.rule_worker.pending_snapshot(), [])
+        self.assertFalse(self.rt.rule_worker_active)
+        self.rt.receive_sensor(self.item(port=2, address=5, temperature=31), self.SOURCE,
+                               console.now_ms())
+        self.assertEqual(self.rt.rule_worker.pending_snapshot(), [])
+        release.set()
+
+    def test_start_launches_rule_worker_before_sensor_subscription(self):
+        """工作线程必须先于 MQTT 订阅启动，否则首批样本会被投递时直接丢弃。"""
+        order = []
+        runtime = console.ConsoleRuntime({'fan': (self.profile, 'fixture-password')},
+                                         sensor_config={'topic': 'fixture/telemetry',
+                                                        'source': self.SOURCE})
+        self.addCleanup(runtime.stopping.set)
+        with patch.object(console.ConsoleRuntime, 'watch_relay', lambda self, role: None), \
+                patch.object(console.ConsoleRuntime, 'watch_sensors',
+                             lambda self: order.append('sensors')), \
+                patch.object(console.RuleSampleWorker, 'start', lambda self: order.append('worker')):
+            runtime.start()
+        self.assertEqual(order, ['worker', 'sensors'])
+
 
 class AutomationExecutionTest(unittest.TestCase):
     def setUp(self):
@@ -918,6 +1205,49 @@ class AutomationExecutionTest(unittest.TestCase):
         self.operate.side_effect = OSError('fixture failure')
         self.receive(31)
         self.assertFalse(self.rt.rule_events[0]['ok'])
+
+    def test_cold_sensor_inventory_is_scoped_without_synthetic_readings(self):
+        runtime = console.ConsoleRuntime(self.rt.profiles, sensor_config={'endpoints': [
+            {'id': '1-9600-7', 'fields': ['illuminance']},
+            {'id': '1-9600-8', 'fields': ['illuminance']},
+        ]})
+        runtime.assign_owner('sensors', '1-9600-8', 'fixture-child')
+        admin = runtime.snapshot()
+        child = runtime.snapshot({'admin': False, 'userId': 'fixture-child'})
+        self.assertEqual(admin['sensors'], [])
+        self.assertEqual(child['sensors'], [])
+        self.assertEqual([sensor['id'] for sensor in admin['sensorEndpoints']], ['1-9600-7', '1-9600-8'])
+        self.assertEqual([sensor['id'] for sensor in child['sensorEndpoints']], ['1-9600-8'])
+        rule = dict(sensor='illuminance', operator='<', threshold=20, target='fan',
+                    action='on', enabled=True, sensorId='1-9600-8')
+        self.assertEqual(runtime.add_rule(rule)['sensorId'], '1-9600-8')
+        with self.assertRaises(ValueError):
+            runtime.add_rule(dict(rule, sensor='temperature'))
+        with self.assertRaises(ValueError):
+            runtime.add_rule(dict(rule, sensorId='1-9600-9'))
+
+    def test_rule_events_record_the_actual_triggering_endpoint(self):
+        """回执如实记录触发端点：绑定规则与历史规则均记录实际来源。"""
+        self.rt.devices['fan'].update(connected=True, state='off', seen=console.now_ms())
+        self.operate.return_value = {'state': 'off', 'seq': 3, 'session': 'a'*16}
+        # receive() 的总线 fixture 对应端点 1-9600-5，绑定其它端点的规则不应触发。
+        self.rt.rules = [
+            console.ConsoleRuntime.clean_rule({
+                'id': 'legacy', 'sensor': 'temperature', 'operator': '>=', 'threshold': 30,
+                'target': 'fan', 'action': 'off', 'enabled': True}),
+            console.ConsoleRuntime.clean_rule({
+                'id': 'bound-other', 'sensor': 'temperature', 'operator': '>=', 'threshold': 30,
+                'target': 'fan', 'action': 'off', 'enabled': True, 'sensorId': '2-9600-6'}),
+            console.ConsoleRuntime.clean_rule({
+                'id': 'bound-same', 'sensor': 'temperature', 'operator': '>=', 'threshold': 30,
+                'target': 'fan', 'action': 'off', 'enabled': True, 'sensorId': '1-9600-5'}),
+        ]
+        self.receive(30.5)
+        triggered = {event['id']: event for event in self.rt.rule_events}
+        self.assertEqual(set(triggered), {'legacy', 'bound-same'})
+        self.assertEqual(triggered['legacy']['sensorId'], '1-9600-5')
+        self.assertEqual(triggered['bound-same']['sensorId'], '1-9600-5')
+        self.assertEqual(self.operate.call_count, 2)
 
 
 class PlatformApiTest(unittest.TestCase):

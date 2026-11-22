@@ -267,6 +267,21 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         platform.record_audit(account['name'], 'device_access_denied', role, 'denied', source=request.path)
         return False, device_denied(role)
 
+    def sensor_endpoint_scope(sensor_id):
+        """采集端点可见性闸门：非管理员只能绑定自己可见（归属自己）的端点。"""
+        account = current_account()
+        if account is None:
+            return False, (jsonify(error='请重新登录'), 401)
+        if accounts.is_admin(account) or not sensor_id:
+            return True, None
+        getter = getattr(runtime, 'owner_of_sensor', None)
+        owner = getter(sensor_id) if getter is not None else ''
+        if owner and owner == account['id']:
+            return True, None
+        platform.record_audit(account['name'], 'sensor_endpoint_denied', sensor_id, 'denied',
+                              source=request.path)
+        return False, (jsonify(error='无权使用该采集端点：当前账户只能绑定自己可见的端点。', code='FORBIDDEN'), 403)
+
     def rule_access(rule):
         """规则访问闸门：非管理员只能操作自己创建的规则。"""
         account = current_account()
@@ -560,6 +575,17 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             return denied
         account = current_account()
         data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error='规则参数无效'), 400
+        sensor_id = (data or {}).get('sensorId') or ''
+        if sensor_id is not None and not isinstance(sensor_id, str):
+            # 非字符串的 sensorId 不能进入归属表查找：列表/字典是 unhashable，
+            # 会让 owner_of_sensor 抛 TypeError 变成 500，必须在这里先按参数错误拒绝。
+            return jsonify(error='采集端点无效：sensorId 需要为空或采集端点 ID 字符串'), 400
+        if sensor_id:
+            allowed, failure = sensor_endpoint_scope(sensor_id)
+            if not allowed:
+                return failure
         request_id = request.headers.get('X-Console-Request-ID', '')
         def apply_create():
             runtime.add_rule(data, owner_user_id=account['id'])

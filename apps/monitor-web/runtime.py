@@ -217,6 +217,7 @@ class ConsoleRuntime:
                            for role in profiles}
         self.sensor_gaps = {}
         self.sensors = {}
+        self.sensor_endpoints = self.configured_sensor_endpoints(sensor_config)
         self.sensor_link = False
         # 生产接入路径上的规则判定工作线程：只在显式启用时承载在线样本，
         # 直接调用 receive_sensor 的既有调用方与测试仍保持同步判定行为。
@@ -562,6 +563,12 @@ class ConsoleRuntime:
             if error:
                 errors.append(f'第 {index + 1} 条{error}')
             else:
+                # 加载既有规则时只校验采集端点的格式，不要求端点此刻已有读数：
+                # 服务刚启动、尚未收到遥测时按“端点不存在”丢规则会把旧绑定全部清掉。
+                sensor_error = self.sensor_endpoint_format_error(item.get('sensorId'))
+                if sensor_error:
+                    errors.append(f'第 {index + 1} 条{sensor_error}')
+                    continue
                 parsed.append(self.clean_rule(item))
         self.rule_error = '; '.join(errors) if errors else None
         self.rules = parsed
@@ -599,15 +606,79 @@ class ConsoleRuntime:
             return '执行动作无效'
         if type(item.get('enabled')) is not bool:
             return '启用状态无效'
+        # sensorId 为可选的采集端点：缺省、null 或空串都表示沿用旧行为
+        # （任一端点上报即触发）；一旦填写就必须是本机正在采集的真实端点 ID，
+        # 否则这条规则永远不会触发。
+        if 'sensorId' in item and item.get('sensorId') is not None and not isinstance(item['sensorId'], str):
+            return '采集端点无效'
         if item.get('ownerUserId') is not None and not isinstance(item.get('ownerUserId'), str):
             return '规则归属无效'
         return None
 
+    @classmethod
+    def configured_sensor_endpoints(cls, config):
+        """Read the private inventory without creating synthetic readings."""
+        entries = config.get('endpoints', []) if isinstance(config, dict) else []
+        endpoints = {}
+        if not isinstance(entries, list):
+            return endpoints
+        for entry in entries[:32]:
+            if not isinstance(entry, dict):
+                continue
+            endpoint_id = entry.get('id')
+            fields = entry.get('fields')
+            if not isinstance(endpoint_id, str) or not endpoint_id or cls.sensor_endpoint_format_error(endpoint_id):
+                continue
+            if not isinstance(fields, list):
+                continue
+            valid_fields = [field for field in FIELDS if field in fields]
+            if valid_fields:
+                port, _, address = map(int, endpoint_id.split('-'))
+                endpoints[endpoint_id] = dict(id=endpoint_id, connector={1:'J7', 2:'J9', 3:'J11'}[port],
+                                              address=address, fields=valid_fields)
+        return endpoints
+
+    def sensor_endpoint_error(self, sensor_id, field):
+        """A binding must point to a known endpoint that provides the condition field."""
+        if not sensor_id:
+            return None
+        error = self.sensor_endpoint_format_error(sensor_id)
+        if error:
+            return error
+        with self.lock:
+            observed = self.sensors.get(sensor_id, {})
+            registered = self.sensor_endpoints.get(sensor_id, {})
+            if field in observed.get('readings', {}) or field in registered.get('fields', []):
+                return None
+        return f'???????{sensor_id} ??????????????'
+
+    @staticmethod
+    def sensor_endpoint_format_error(sensor_id):
+        """采集端点 ID 格式校验：只检查端口、波特率与地址的取值，不要求已有读数。"""
+        if not sensor_id:
+            return None
+        # 采集端点 ID 由 receive_sensor 按 "端口-波特率-地址" 拼装，逐段转整数再比较，
+        # 与 ingest 的 port ∈ {1,2,3}、baud > 0、1 <= address <= 247 保持一致。
+        # 用 str.isascii() 排除非 ASCII 数字（str.isdigit 会放行 '²' 这类上标，
+        # 它们转 int 会抛 ValueError），并限制段长避免超长数字串的解析开销。
+        parts = sensor_id.split('-')
+        if len(parts) != 3 or not all(1 <= len(part) <= 7 and part.isascii() and part.isdigit()
+                                      for part in parts):
+            return f'采集端点无效：{sensor_id} 不是本机正在采集的端点'
+        port, baud, address = (int(part) for part in parts)
+        if (port not in (1, 2, 3) or baud <= 0 or not 1 <= address <= 247
+                or sensor_id != f'{port}-{baud}-{address}'):
+            return f'采集端点无效：{sensor_id} 不是本机正在采集的端点'
+        return None
+
     @staticmethod
     def clean_rule(item):
+        # sensorId 缺省、null 与空串统一规范化为空串：旧规则不带端点绑定，
+        # 界面据此识别为“任一端点触发”的历史来源。
         return dict(id=item['id'], sensor=item['sensor'], operator=item['operator'],
                     threshold=item['threshold'], target=item['target'], action=item['action'],
-                    enabled=item['enabled'], ownerUserId=item.get('ownerUserId', ''))
+                    enabled=item['enabled'], ownerUserId=item.get('ownerUserId', ''),
+                    sensorId=item.get('sensorId') or '')
 
     def watch_relay(self, role):
         while not self.stopping.is_set():
@@ -748,7 +819,7 @@ class ConsoleRuntime:
                 return
             rule_snapshot = tuple(self.clean_rule(rule) for rule in self.rules if rule['enabled'])
         if rule_snapshot:
-            self.evaluate_rules(rule_snapshot, stored_readings, arrival)
+            self.evaluate_rules(rule_snapshot, stored_readings, arrival, endpoint)
 
     def evaluate_rules(self, rules, readings, arrival, endpoint='', should_stop=None):
         """按到达的采集端点判定规则：sensorId 为空的旧规则任一端点上报即可触发。
@@ -772,14 +843,15 @@ class ConsoleRuntime:
                 record = dict(id=rule['id'], sensor=rule['sensor'], value=value,
                               operator=rule['operator'], threshold=rule['threshold'],
                               target=rule['target'], action=rule['action'], at=arrival,
-                              ok=False, seq=None)
+                              ok=False, seq=None, sensorId=endpoint)
                 with self.lock:
                     self.rule_events.appendleft(record)
                 continue
             record = dict(id=rule['id'], sensor=rule['sensor'], value=value,
                           operator=rule['operator'], threshold=rule['threshold'],
                           target=rule['target'], action=rule['action'], at=arrival,
-                          ok=bool(event.get('ok')), seq=event.get('seq'))
+                          ok=bool(event.get('ok')), seq=event.get('seq'),
+                          sensorId=endpoint)
             with self.lock:
                 self.rule_events.appendleft(record)
 
@@ -800,9 +872,11 @@ class ConsoleRuntime:
                             series={k:[p for p in points if p[0] >= now-HISTORY_MS] for k,points in s['series'].items()},
                             timing=timing_of(self.sensor_gaps.get(s['id'], ())))
                        for s in self.sensors.values()]
+            endpoints = list(self.sensor_endpoints.values())
             if scope is not None and not scope.get('admin'):
                 owner = scope.get('userId') or ''
                 sensors = [s for s in sensors if self.owners['sensors'].get(s['id'], '') == owner]
+                endpoints = [s for s in endpoints if self.owners['sensors'].get(s['id'], '') == owner]
             rules = list(self.rules)
             events = list(self.events)
             rule_events = list(self.rule_events)
@@ -811,8 +885,8 @@ class ConsoleRuntime:
                 rules = [r for r in rules if r.get('ownerUserId', '') == owner]
                 visible_roles = {d['role'] for d in devices}
                 events = [e for e in events if e.get('role') in visible_roles]
-                rule_events = [e for e in rule_events if e.get('id') in {r['id'] for r in rules}]
-            return dict(now=now, devices=devices, sensors=sensors, sensorLink=self.sensor_link,
+                rule_events = self.visible_rule_events(rule_events, rules, owner)
+            return dict(now=now, devices=devices, sensors=sensors, sensorEndpoints=endpoints, sensorLink=self.sensor_link,
                         sensorsConfigured=self.sensor_config is not None, events=events,
                         rules=rules, ruleError=self.rule_error,
                         ruleEvents=rule_events)
@@ -824,14 +898,23 @@ class ConsoleRuntime:
             if scope is not None and not scope.get('admin'):
                 owner = scope.get('userId') or ''
                 rules = [r for r in rules if r.get('ownerUserId', '') == owner]
-                allowed = {r['id'] for r in rules}
-                events = [e for e in events if e.get('id') in allowed]
+                events = self.visible_rule_events(events, rules, owner)
             return dict(rules=rules, error=self.rule_error, events=events)
+
+    def visible_rule_events(self, events, rules, owner):
+        allowed = {rule['id'] for rule in rules}
+        return [event if self.owners['sensors'].get(event.get('sensorId')) == owner
+                else {key: value for key, value in event.items() if key != 'sensorId'}
+                for event in events if event.get('id') in allowed]
 
     def add_rule(self, item, owner_user_id=''):
         error = self.rule_validation_error(item)
         if error:
             raise ValueError(error)
+        # 新建规则时按真实采集快照校验端点：不存在的端点会让规则永不触发。
+        sensor_error = self.sensor_endpoint_error(item.get('sensorId'), item['sensor'])
+        if sensor_error:
+            raise ValueError(sensor_error)
         rule = self.clean_rule({**item, 'id': uuid4().hex, 'ownerUserId': owner_user_id or ''})
         with self.lock:
             if len(self.rules) >= 64:
