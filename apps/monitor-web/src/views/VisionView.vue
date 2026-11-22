@@ -18,6 +18,12 @@ const TABS = [
 
 const CAMERA_STATUS = { online: '在线', offline: '离线', unknown: '未知', unconfigured: '未配置' }
 const HEALTH_STATUS = { online: '链路在线', offline: '链路断线', degraded: '链路降级', unknown: '链路未知' }
+const LAMP_INFERENCE_STATUS = {
+  connecting: '正在连接', uncalibrated: '推理已连接 · 灯泡位置未标定', live: '实时识别',
+  no_source: '未配置取流', disabled: '已停用', camera_unavailable: '摄像头暂不可用',
+  inference_unavailable: '推理服务暂不可用', stale: '画面已过期',
+}
+const LAMP_STATE = { on: '点亮', off: '熄灭', unknown: '未知' }
 const INFERENCE_STATE = { running: '推理中', paused: '推理已暂停', stopped: '推理已停止', failed: '推理失败', unknown: '推理状态未知' }
 const EVENT_STATUS = {
   detected: '检测到目标',
@@ -77,6 +83,11 @@ const busy = ref('')
 const cameras = ref([])
 const previewHealth = ref(new Map())
 let healthTimer
+let lampTimer
+let lampRequest
+let lampShown = false
+const lampSample = ref(null)
+const lampReadFailed = ref(false)
 let healthRequestRunning = false
 const models = ref([])
 const events = ref([])
@@ -687,12 +698,53 @@ async function refreshPreviewHealth() {
   }
 }
 
+async function refreshLampInference() {
+  if (!lampShown) return
+  if (document.hidden) {
+    lampRequest?.abort()
+    if (lampSample.value) lampSample.value = { ...lampSample.value, status: 'stale', lamps: [] }
+    return
+  }
+  if (lampRequest) return
+  const request = new AbortController()
+  lampRequest = request
+  const timeout = window.setTimeout(() => request.abort(), 4000)
+  try {
+    const response = await fetch('/api/r7/vision/lamp-inference', {
+      signal: request.signal, cache: 'no-store',
+    })
+    if (!response.ok) throw new Error('lamp inference unavailable')
+    const { sample } = await response.json()
+    if (!lampShown || document.hidden) return
+    lampSample.value = sample
+    lampReadFailed.value = false
+  } catch {
+    if (lampShown) {
+      lampReadFailed.value = Boolean(lampSample.value)
+      if (lampReadFailed.value) {
+        lampSample.value = { ...lampSample.value, lamps: [] }
+      }
+    }
+  } finally {
+    window.clearTimeout(timeout)
+    if (lampRequest === request) lampRequest = null
+  }
+}
+
 onMounted(() => {
+  lampShown = true
+  lampTimer = window.setInterval(refreshLampInference, 2000)
+  document.addEventListener('visibilitychange', refreshLampInference)
+  void refreshLampInference()
   healthTimer = window.setInterval(refreshPreviewHealth, 30000)
   document.addEventListener('visibilitychange', refreshPreviewHealth)
   void loadAll().then(refreshPreviewHealth)
 })
 onUnmounted(() => {
+  lampShown = false
+  lampRequest?.abort()
+  window.clearInterval(lampTimer)
+  document.removeEventListener('visibilitychange', refreshLampInference)
   window.clearInterval(healthTimer)
   document.removeEventListener('visibilitychange', refreshPreviewHealth)
 })
@@ -726,11 +778,23 @@ onUnmounted(() => {
       <article class="vision-metric"><span>状态不一致</span><strong>{{ (truth.summary || {}).mismatch || 0 }} <em>台设备</em></strong></article>
     </div>
 
-    <div class="vision-runtime" :class="`is-${runtimeState.tone}`">
+    <div v-if="!lampSample || jobs.length" class="vision-runtime" :class="`is-${runtimeState.tone}`">
       <strong>{{ runtimeState.title }}</strong>
       <span>{{ runtimeState.detail }}</span>
-      <small>视觉事件只来自真实取流与推理结果；本机没有推理运行时或未配置模型时，界面不会展示任何推测出的检测结果。</small>
+      <small>检测框来自实际推理。</small>
     </div>
+
+    <section v-if="lampSample && ['camera', 'inference'].includes(activeTab)" class="vision-block vision-lamps" aria-label="灯泡识别">
+      <h3>灯泡识别</h3>
+      <p class="vision-hint">{{ lampSample.cameraName }} · {{ lampSample.modelVersion }}</p>
+      <p class="vision-hint" role="status">{{ lampReadFailed ? '状态暂不可用' : (LAMP_INFERENCE_STATUS[lampSample.status] || '状态未知') }}<template v-if="lampSample.frameAt"> · 最近画面 {{ stamp(lampSample.frameAt) }}</template></p>
+      <div class="vision-row-actions">
+        <span v-for="(id, index) in ['lamp1', 'lamp2']" :key="id" class="pill"
+          :class="lampSample.lamps.find(lamp => lamp.id === id)?.state === 'on' ? 'good' : 'warn'">
+          灯泡 {{ index + 1 }} · {{ LAMP_STATE[lampSample.lamps.find(lamp => lamp.id === id)?.state] || '未知' }}
+        </span>
+      </div>
+    </section>
 
     <template v-if="activeTab === 'camera'">
       <section id="vision-live" class="vision-block">
@@ -764,7 +828,7 @@ onUnmounted(() => {
         <table class="vision-table">
           <thead><tr><th>名称</th><th>协议</th><th>状态</th><th>最近帧</th><th>录制</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-if="!cameras.length"><td colspan="6" class="vision-empty">尚未登记摄像头。可登记 RTSP、ONVIF、USB 或局域网 IPC 通道。</td></tr>
+            <tr v-if="!cameras.length"><td colspan="6" class="vision-empty">尚未登记摄像头。</td></tr>
             <tr v-for="item in cameraRows" :key="item.id">
               <td><strong>{{ item.name }}</strong><small>{{ item.regionId || '未指定区域' }}</small></td>
               <td>{{ item.protocol }}</td>
@@ -782,12 +846,11 @@ onUnmounted(() => {
 
       <section class="vision-block">
         <h3>连接诊断与录像策略</h3>
-        <p class="vision-hint">每路摄像头独立显示在线、推理中、断线与恢复状态；断线时给出重连倒计时与最近帧时间。</p>
         <div class="vision-table-wrap">
           <table class="vision-table">
             <thead><tr><th>摄像头</th><th>链路状态</th><th>延迟 / 帧率</th><th>丢帧率</th><th>断线次数</th><th>最近帧</th><th>录像策略</th></tr></thead>
             <tbody>
-              <tr v-if="!diagnostics.length"><td colspan="7" class="vision-empty">暂无链路诊断数据。摄像头尚未开始上报健康度。</td></tr>
+              <tr v-if="!diagnostics.length"><td colspan="7" class="vision-empty">暂无摄像头健康数据。</td></tr>
               <tr v-for="row in diagnosticRows" :key="row.id || row.cameraId">
                 <td><strong>{{ row.name || row.cameraName || row.id }}</strong><small>{{ row.protocol || '—' }}</small></td>
                 <td><span class="pill" :class="statusPill(row.healthState || row.status)">{{ HEALTH_STATUS[row.healthState || row.status] || row.healthState || row.status }}</span><small class="vision-link-detail">{{ cameraState(row).detail }}</small></td>
@@ -826,7 +889,7 @@ onUnmounted(() => {
         <table class="vision-table">
           <thead><tr><th>模型</th><th>版本</th><th>类别</th><th>运行状态</th><th>阈值</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-if="!models.length"><td colspan="6" class="vision-empty">尚未登记模型资产。模型资产受管理员权限保护，登记后可绑定训练好的权重。</td></tr>
+            <tr v-if="!models.length"><td colspan="6" class="vision-empty">尚未登记模型。</td></tr>
             <tr v-for="item in models" :key="item.id">
               <td><strong>{{ item.name }}</strong><small>{{ item.device }}</small></td>
               <td>{{ item.version }}<small>{{ item.rolloutState === 'canary' ? `灰度 ${item.canaryPercent}%` : (item.rolloutState === 'disabled' ? '已停用' : '正式') }}</small></td>
@@ -846,7 +909,6 @@ onUnmounted(() => {
 
       <section class="vision-block">
         <h3>推理性能面板</h3>
-        <p class="vision-hint">FPS、延迟、CPU/GPU 占用、平均推理耗时、错误与重启次数来自推理任务上报的真实指标；没有上报时显示为「—」。</p>
         <div class="vision-metrics">
           <article class="vision-metric"><span>推理 FPS</span><strong>{{ metrics.fps ?? '—' }}</strong></article>
           <article class="vision-metric"><span>平均推理耗时</span><strong>{{ metrics.avgLatencyMs != null ? metrics.avgLatencyMs + ' ms' : '—' }}</strong></article>
@@ -861,12 +923,11 @@ onUnmounted(() => {
 
       <section class="vision-block">
         <h3>推理任务</h3>
-        <p class="vision-hint">摄像头与模型的绑定关系、推理参数与运行状态。多个模型与多路摄像头可以并行推理。</p>
         <div class="vision-table-wrap">
           <table class="vision-table">
             <thead><tr><th>任务</th><th>摄像头</th><th>模型</th><th>参数</th><th>状态</th></tr></thead>
             <tbody>
-              <tr v-if="!jobs.length"><td colspan="5" class="vision-empty">尚未配置推理任务。任务由管理员在服务端编排，界面只读取真实运行状态。</td></tr>
+              <tr v-if="!jobs.length"><td colspan="5" class="vision-empty">尚未配置推理任务。</td></tr>
               <tr v-for="row in jobs" :key="row.id">
                 <td><strong>{{ row.name || row.id }}</strong><small>{{ row.id }}</small></td>
                 <td>{{ row.cameraName || row.cameraId || '—' }}</td>
@@ -881,12 +942,11 @@ onUnmounted(() => {
 
       <section class="vision-block">
         <h3>模型版本与发布</h3>
-        <p class="vision-hint">每次热加载、灰度切换与回滚都会留下版本记录，便于确认线上跑的到底是哪一版权重。</p>
         <div class="vision-table-wrap">
           <table class="vision-table">
             <thead><tr><th>版本</th><th>模型</th><th>发布状态</th><th>校验值</th><th>加载时间</th></tr></thead>
             <tbody>
-              <tr v-if="!versions.length"><td colspan="5" class="vision-empty">暂无模型版本记录。热加载、灰度或回滚后会在这里留痕。</td></tr>
+              <tr v-if="!versions.length"><td colspan="5" class="vision-empty">暂无模型版本记录。</td></tr>
               <tr v-for="row in versions" :key="row.id">
                 <td><strong>{{ row.version }}</strong><small>{{ row.id }}</small></td>
                 <td>{{ row.modelName || row.modelId || '—' }}</td>
@@ -901,7 +961,6 @@ onUnmounted(() => {
 
       <section class="vision-block">
         <h3>系统事件</h3>
-        <p class="vision-hint">断线恢复、模型加载失败、推理降级与存储不足都会在这里留下可追踪的记录。</p>
         <div class="vision-table-wrap">
           <table class="vision-table">
             <thead><tr><th>时间</th><th>类型</th><th>对象</th><th>说明</th></tr></thead>
@@ -937,7 +996,7 @@ onUnmounted(() => {
 
       <section id="vision-event-locator" class="vision-block vision-watch">
         <div class="vision-watch-heading"><h3>检测事件定位</h3><span class="vision-evidence-label">事件记录示意 · 非实时画面</span></div>
-        <p class="vision-hint">仅展示已上报事件的类别、复核结论与检测框坐标，不代表已加载视频、截图或多画面。</p>
+        <p class="vision-hint">此处预览检测框坐标。</p>
         <label class="vision-field"><span>选择事件</span>
           <select v-model="selectedEventId" aria-label="选择要查看检测框的事件">
             <option value="">请选择已上报事件</option>
@@ -957,14 +1016,14 @@ onUnmounted(() => {
             <span v-else class="detection-empty">该事件未提供有效检测框坐标</span>
           </div>
         </div>
-        <p v-else class="vision-empty">选择事件后可查看检测框；未选择时不生成框线或检测结果。</p>
+        <p v-else class="vision-empty">选择事件，查看检测框。</p>
       </section>
 
       <div class="vision-table-wrap">
         <table class="vision-table">
           <thead><tr><th>类别</th><th>摄像头</th><th>可信度</th><th>状态机</th><th>分级</th><th>风险</th><th>状态</th><th>开始时间</th><th>复核</th></tr></thead>
           <tbody>
-            <tr v-if="!events.length"><td colspan="9" class="vision-empty">暂无视觉事件。事件来自真实推理结果或人工登记，不会凭空生成。</td></tr>
+            <tr v-if="!events.length"><td colspan="9" class="vision-empty">暂无视觉事件。</td></tr>
             <tr v-for="item in events" :key="item.id">
               <td><strong>{{ CATEGORY_LABEL[item.category] || item.category }}</strong><small>{{ item.ledState ? `LED ${item.ledState}` : '' }}</small></td>
               <td>{{ item.cameraName || item.cameraId }}</td>
@@ -1002,12 +1061,12 @@ onUnmounted(() => {
 
       <section class="vision-block">
         <h3>人工复核队列</h3>
-        <p class="vision-hint">新事件淡入，处理后保留原位并显示结论标签；标记为漏报的记录会进入训练集。</p>
+        <p class="vision-hint">标记为漏报的记录会进入训练集。</p>
         <div class="vision-table-wrap">
           <table class="vision-table">
             <thead><tr><th>事件</th><th>类别</th><th>可信度</th><th>分级</th><th>复核状态</th><th>操作</th></tr></thead>
             <tbody>
-              <tr v-if="!reviewQueue.length"><td colspan="6" class="vision-empty">复核队列为空。视觉事件进入待复核状态后会在这里排队。</td></tr>
+              <tr v-if="!reviewQueue.length"><td colspan="6" class="vision-empty">没有待复核事件。</td></tr>
               <tr v-for="row in reviewQueue" :key="row.id">
                 <td><strong>{{ row.cameraName || row.cameraId }}</strong><small>{{ row.id }}</small></td>
                 <td>{{ CATEGORY_LABEL[row.category] || row.category }}</td>
@@ -1028,12 +1087,12 @@ onUnmounted(() => {
 
       <section class="vision-block">
         <h3>模型效果统计</h3>
-        <p class="vision-hint">误报率、漏报率与平均置信度按模型、类别和摄像头三个维度统计，样本量不足时如实显示分母。</p>
+        <p class="vision-hint">按模型、类别和摄像头统计。</p>
         <div class="vision-table-wrap">
           <table class="vision-table">
             <thead><tr><th>维度</th><th>键</th><th>样本</th><th>误报率</th><th>漏报率</th><th>平均置信度</th></tr></thead>
             <tbody>
-              <tr v-if="!statisticsRows.length"><td colspan="6" class="vision-empty">暂无可统计的复核样本。完成人工复核后这里会出现按维度的效果统计。</td></tr>
+              <tr v-if="!statisticsRows.length"><td colspan="6" class="vision-empty">暂无复核样本。</td></tr>
               <tr v-for="row in statisticsRows" :key="row.dimension + row.key">
                 <td>{{ row.dimension }}</td>
                 <td>{{ row.key }}</td>
@@ -1051,7 +1110,7 @@ onUnmounted(() => {
     <template v-else-if="activeTab === 'media'">
       <section class="vision-block">
         <h3>视频与截图存储</h3>
-        <p class="vision-hint">占用、剩余空间、分类占用与预计保留天数按已登记媒体实时汇总；媒体访问统一走短期授权链接，不提供裸露静态地址。</p>
+        <p class="vision-hint">媒体通过短期授权链接访问。</p>
         <div class="vision-metrics">
           <article class="vision-metric"><span>已用容量</span><strong>{{ storage.usedBytes != null ? (storage.usedBytes / 1048576).toFixed(1) + ' MB' : '—' }}</strong></article>
           <article class="vision-metric"><span>媒体数量</span><strong>{{ storage.mediaCount ?? mediaItems.length }} <em>条</em></strong></article>
@@ -1103,13 +1162,13 @@ onUnmounted(() => {
         <label class="vision-field vision-field--short"><span>冷却 ms</span><input v-model.number="ruleForm.cooldownMs" type="number" step="1000" min="1000" /></label>
         <button type="submit" class="m-button primary" :disabled="busy === 'rule'">创建视觉规则</button>
       </form>
-      <p class="vision-hint">高风险联动（继电器控制）强制要求冷却时间与设备回报确认；规则只做匹配评估，不会直接下发控制命令。</p>
+      <p class="vision-hint">继电器规则评估要求冷却时间及设备回报。</p>
 
       <div class="vision-table-wrap">
         <table class="vision-table">
           <thead><tr><th>规则</th><th>条件</th><th>动作</th><th>冷却</th><th>触发</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-if="!rules.length"><td colspan="6" class="vision-empty">尚未创建视觉规则。规则可以引用摄像头、区域、类别、可信度与持续时长，并与设备状态组合。</td></tr>
+            <tr v-if="!rules.length"><td colspan="6" class="vision-empty">尚未创建视觉规则。</td></tr>
             <tr v-for="row in rules" :key="row.id">
               <td><strong>{{ row.name }}</strong><small>{{ row.enabled ? '已启用' : '已停用' }}</small></td>
               <td class="vision-classes">{{ (row.conditions?.categories || []).join('、') || '—' }}<small>可信度 ≥ {{ row.conditions?.minConfidence ?? 0 }} · 持续 ≥ {{ row.conditions?.minDurationMs ?? 0 }} ms</small></td>
@@ -1135,7 +1194,7 @@ onUnmounted(() => {
       </div>
       <section class="vision-block">
         <h3>继电器回报 · 传感器 · 视觉识别 · 人工复核</h3>
-        <p class="vision-hint">只有在摄像头显式绑定设备角色时才做控制与实际状态比对；同区域摄像头只作为候选关联，不会直接判定不一致。</p>
+        <p class="vision-hint">绑定设备角色后才比对视觉与设备回报。</p>
         <div class="vision-table-wrap">
           <table class="vision-table">
             <thead><tr><th>设备</th><th>继电器回报</th><th>视觉结论</th><th>一致性</th><th>风险</th><th>说明</th></tr></thead>
@@ -1196,6 +1255,7 @@ onUnmounted(() => {
 @media (prefers-reduced-motion: reduce) { .vision-tabs { scroll-behavior: auto; } }
 .vision-block { padding: 4px 18px 18px; }
 .vision-block img { display: block; width: 100%; max-width: 960px; height: auto; }
+.vision-lamps .vision-row-actions { flex-wrap: wrap; gap: 8px; }
 .vision-block h3 { margin: 8px 0 4px; font-size: 13px; font-weight: 600; color: var(--app-text); }
 .vision-hint { margin: 0 0 10px; font-size: 12px; line-height: 1.8; color: var(--app-muted); }
 /* 第八轮：状态标签使用轻量过渡，颜色变化不作为唯一信息来源。 */

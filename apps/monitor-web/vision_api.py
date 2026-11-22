@@ -18,10 +18,13 @@
 模型资产用 system:manage，事件复核用 alert:acknowledge。
 越权访问统一返回 403（不是 404），并写入平台审计。
 """
+from threading import Thread
+
 from flask import jsonify, request, url_for
 
 import accounts
 from camera_preview import CameraPreview
+from lamp_inference import LampInference
 from vision import VisionStore
 
 
@@ -35,6 +38,14 @@ def register_vision_api(app, runtime, platform, directory):
     store.attach(platform, runtime)
     store.load()
     app.extensions['revc_vision'] = store
+    lamp_inference = None
+    if (preview.sources.parent / 'lamp-inference.json').is_file():
+        try:
+            lamp_inference = LampInference(directory, preview, store)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            app.logger.error('Lamp inference configuration could not load: %s', type(error).__name__)
+        else:
+            Thread(target=lamp_inference.run, name='lamp-inference', daemon=True).start()
 
     def current():
         from flask import current_app
@@ -101,6 +112,21 @@ def register_vision_api(app, runtime, platform, directory):
         return call('field:manage', lambda scope, account: store.stats(scope))
 
     # ---------- 摄像头 ----------
+    @app.get('/api/r7/vision/lamp-inference')
+    def r7_vision_lamp_inference():
+        def task(scope, account):
+            visible = {item['id']: item for item in store.visible('cameras', scope)}
+            sample = None
+            if lamp_inference and lamp_inference.camera_id in visible:
+                camera = visible[lamp_inference.camera_id]
+                sample = {**lamp_inference.snapshot(), 'cameraName': camera['name']}
+                if not camera.get('enabled', True):
+                    sample = {**sample, 'status': 'disabled', 'lamps': []}
+            response = jsonify(sample=sample)
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+        return call('field:manage', task)
+
     @app.get('/api/r7/vision/cameras')
     def r7_vision_cameras():
         def task(scope, account):

@@ -299,3 +299,15 @@ Actual paths and ports follow the configuration contract of `apps/monitor-server
 - [Project Overview](项目总体总结.md)
 - [Project User Guide](项目使用说明书.md)
 - [Project Design](项目设计文档.md)
+
+## YOLO lamp detection
+
+[中文版：YOLO 灯泡识别](部署说明书.md#yolo-灯泡识别)
+
+The GPU host runs `deploy/vm/vision_yolo_gateway.py` under `revc-vision-yolo.service`. On startup it verifies the SHA-256 digest and loads the pinned YOLO11n checkpoint. The inference endpoint accepts mutually authenticated TLS requests from VM2 only. RTSP credentials are held in VM2's `preview-sources.json`. VM2 sends JPEG frames to the inference service.
+
+The private `lamp-inference.json` and `lamp-inference-tls/` live in the VM2 vision data directory. The TLS directory contains `ca.pem`, `client.pem`, and `client.key`. Configure `cameraId`, an HTTPS `endpoint`, checkpoint `sha256`, and `regions`. Start with `"regions": {}` and confirm that live frames arrive in **Vision → Camera links**. Once both lamps are consistently visible, set `regions.lamp1` and `regions.lamp2` to their respective `[x1, y1, x2, y2]` rectangles. Use coordinates normalized from 0 to 1 across the entire frame. The two rectangles must not overlap. Restart `revc-console.service` after saving.
+
+Each lamp requires three matching frames for confirmation. Missing, occluded, conflicting, or stale detections display **Unknown**. Confirmed on/off changes appear in the vision events list. For acceptance, check both lamps on, only lamp 1 on, only lamp 2 on, and both lamps off, then check the state after stream loss. Recalibrate when the camera angle changes.
+
+To roll back, restore the previous VM1 `dist` and VM2 `apps/monitor-web`, restart `revc-console.service`, and stop `revc-vision-yolo.service` on the GPU host. Retain the checkpoint and private settings for a later restore.
