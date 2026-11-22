@@ -87,6 +87,28 @@
   margin: 0;
 }
 .glass-tab-scroll > button { flex: 0 0 auto; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) {
+  .system-tabs button { transition: none; }
+}
+
+.system-tabs button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-pill);
+  background: var(--app-surface);
+  color: var(--app-muted);
+  cursor: pointer;
+  font-size: var(--font-sm);
+  transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+
+.system-tabs button.is-active {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+}
+
 .glass-workspace .rail.glass-local-scene {
   padding-inline: 12px;
 }

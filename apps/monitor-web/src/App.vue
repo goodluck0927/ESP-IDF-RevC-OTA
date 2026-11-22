@@ -97,6 +97,9 @@ const workspaceProps = computed(() => {
   }
   if (workspaceView.value === SceneView) return { context: route.value }
   if (workspaceView.value === AnalysisView) return { canOpenAutomation: visibleWorkspaces.value.some(item => item.id === 'automation'), onOpenRules: openRelatedRules }
+  if (workspaceView.value === SystemView) {
+    return { canManageUsers: session.role === 'admin' && visibleWorkspaces.value.some(item => item.id === 'users') }
+  }
   return {}
 })
 

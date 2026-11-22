@@ -1,7 +1,7 @@
 <script setup>
 import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import '../styles/system.css'
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 const ObservabilityPanel = defineAsyncComponent(() => import('../components/maturity/ObservabilityPanel.vue'))
 const OtaUpgrade = defineAsyncComponent(() => import('./OtaUpgrade.vue'))
@@ -16,6 +16,8 @@ import {
   diagnosticFileName,
   resolveServerTime,
 } from '../diagnostics'
+
+defineProps({ canManageUsers: Boolean })
 
 const ROLES = [
   { id: 'admin', label: '管理员', permissions: ['user:read', 'user:create', 'user:update', 'user:delete', 'system:manage'] },
@@ -70,6 +72,13 @@ function resetFlags() {
   flags.value = flagStore.all
 }
 const checking = ref(false)
+const selfCheckNotice = ref('')
+watch(activeTab, () => { selfCheckNotice.value = '' })
+watch(selfCheckNotice, (message, _previous, onCleanup) => {
+  if (!message) return
+  const timer = setTimeout(() => { selfCheckNotice.value = '' }, 5000)
+  onCleanup(() => clearTimeout(timer))
+})
 const checks = ref([])
 const serverTime = ref(NaN)
 
@@ -301,6 +310,7 @@ function deliveriesFor(hook) {
 
 async function runSelfCheck() {
   checking.value = true
+  selfCheckNotice.value = ''
   error.value = ''
   notice.value = ''
   const started = Date.now()
@@ -314,8 +324,8 @@ async function runSelfCheck() {
   }
   const responseTimes = session.requestLog.slice(-20).map(item => item.ms)
   checks.value = collectLocalChecks({ serverTime: serverTime.value, responseTimes, serverVersion })
-  if (!checks.value.some(item => item.status === 'error')) {
-    notice.value = `自检完成，耗时 ${Date.now() - started}ms；诊断信息不包含密码或令牌。`
+  if (activeTab.value === 'selfcheck' && !checks.value.some(item => item.status === 'error')) {
+    selfCheckNotice.value = `自检完成，耗时 ${Date.now() - started} ms。`
   }
   checking.value = false
 }
@@ -325,6 +335,7 @@ function levelLabel(status) {
 }
 
 async function exportDiagnostics() {
+  selfCheckNotice.value = ''
   error.value = ''
   notice.value = ''
   try {
@@ -337,7 +348,7 @@ async function exportDiagnostics() {
     anchor.rel = 'noopener'
     anchor.click()
     URL.revokeObjectURL(url)
-    notice.value = '诊断包已生成，仅包含版本、指标、脱敏日志和错误摘要。'
+    selfCheckNotice.value = '诊断包已生成。'
   } catch (e) {
     error.value = e.message
   }
@@ -401,6 +412,10 @@ onMounted(async () => {
       <div class="system-grid">
         <div class="system-column">
           <h3>角色与权限</h3>
+          <p class="system-hint">这里显示各角色的默认权限。</p>
+          <div v-if="canManageUsers" class="system-form-actions">
+            <a class="m-button" href="#users">前往用户管理分配权限</a>
+          </div>
           <article v-for="role in roles" :key="role.id" class="system-role">
             <strong>{{ role.label || role.name }}</strong>
             <div class="system-perms">
@@ -518,6 +533,7 @@ onMounted(async () => {
         </button>
         <button type="button" class="m-button" :disabled="checking" @click="exportDiagnostics">导出诊断包</button>
       </div>
+      <p v-if="selfCheckNotice" class="m-notice" role="status">{{ selfCheckNotice }}</p>
       <p v-if="!checks.length" class="blank">尚未运行自检。自检会检查网页版本、API、时间同步、最近错误和请求耗时。</p>
       <ul v-else class="selfcheck-list" role="status">
         <li v-for="check in checks" :key="check.id" :class="`is-${check.status}`">
@@ -534,27 +550,63 @@ onMounted(async () => {
     <div v-else-if="activeTab === 'governance'" class="system-body">
       <p v-if="governanceError" class="m-notice warning" role="status">系统治理：{{ governanceError }}</p>
       <div class="system-grid">
-        <div class="system-column">
-          <h3>多站点</h3>
-          <p class="system-hint">站点用于区分温室、车间或地块，子用户只能看到自己名下的站点。</p>
-          <form class="system-form" @submit.prevent="saveSite">
-            <label class="system-field"><span>站点名称</span><input v-model.trim="siteForm.name" required placeholder="例如 一号温室" /></label>
-            <label class="system-field"><span>编号</span><input v-model.trim="siteForm.code" placeholder="例如 GH-1" /></label>
-            <label class="system-field"><span>位置</span><input v-model.trim="siteForm.location" placeholder="例如 A 区东侧" /></label>
-            <div class="system-form-actions">
-              <button type="submit" class="m-button primary">保存站点</button>
-            </div>
-          </form>
-          <article v-for="site in sites" :key="site.id" class="system-row">
-            <div>
-              <strong>{{ site.name }}</strong>
-              <small>{{ site.code || '无编号' }} · {{ site.location || '未填写位置' }}</small>
-            </div>
-            <div class="system-row-actions">
-              <button type="button" class="system-danger" @click="removeSite(site)">删除</button>
-            </div>
-          </article>
-          <p v-if="!sites.length" class="system-hint">尚未创建站点。</p>
+        <div class="system-governance-stack">
+          <div class="system-column">
+            <h3>多站点</h3>
+            <p class="system-hint">站点用于区分温室、车间或地块，子用户只能看到自己名下的站点。</p>
+            <form class="system-form" @submit.prevent="saveSite">
+              <label class="system-field"><span>站点名称</span><input v-model.trim="siteForm.name" required placeholder="例如 一号温室" /></label>
+              <label class="system-field"><span>编号</span><input v-model.trim="siteForm.code" placeholder="例如 GH-1" /></label>
+              <label class="system-field"><span>位置</span><input v-model.trim="siteForm.location" placeholder="例如 A 区东侧" /></label>
+              <div class="system-form-actions">
+                <button type="submit" class="m-button primary">保存站点</button>
+              </div>
+            </form>
+            <article v-for="site in sites" :key="site.id" class="system-row">
+              <div>
+                <strong>{{ site.name }}</strong>
+                <small>{{ site.code || '无编号' }} · {{ site.location || '未填写位置' }}</small>
+              </div>
+              <div class="system-row-actions">
+                <button type="button" class="system-danger" @click="removeSite(site)">删除</button>
+              </div>
+            </article>
+            <p v-if="!sites.length" class="system-hint">尚未创建站点。</p>
+          </div>
+
+          <div class="system-column">
+            <h3>加密备份与恢复</h3>
+            <p class="system-hint">
+              备份使用口令派生密钥加密并带完整性校验；导出内容已剔除口令哈希、二因素密钥与令牌。
+            </p>
+            <form class="system-form" @submit.prevent="createBackup">
+              <label class="system-field"><span>备份口令（至少 12 位）</span><input v-model="backupPassword" type="password" autocomplete="new-password" minlength="12" /></label>
+              <label class="system-field"><span>确认口令</span><input v-model="backupPassword2" type="password" autocomplete="new-password" minlength="12" /></label>
+              <div class="system-form-actions">
+                <button type="submit" class="m-button primary">生成备份</button>
+              </div>
+            </form>
+            <article v-for="item in backups" :key="item.id" class="system-row">
+              <div>
+                <strong>{{ item.file }}</strong>
+                <small>{{ item.size }} 字节 · {{ item.fileCount || 0 }} 个配置文件 · {{ stamp(item.createdAt) }}</small>
+              </div>
+            </article>
+            <p v-if="!backups.length" class="system-hint">尚未生成备份。</p>
+            <form class="system-form" @submit.prevent="restoreBackup">
+              <label class="system-field">
+                <span>要恢复的备份</span>
+                <select v-model="restoreForm.file">
+                  <option value="">请选择</option>
+                  <option v-for="item in backups" :key="item.id" :value="item.file">{{ item.file }}</option>
+                </select>
+              </label>
+              <label class="system-field"><span>备份口令</span><input v-model="restoreForm.password" type="password" autocomplete="current-password" /></label>
+              <div class="system-form-actions">
+                <button type="submit" class="system-danger">恢复配置</button>
+              </div>
+            </form>
+          </div>
         </div>
 
         <div class="system-column">
@@ -582,40 +634,6 @@ onMounted(async () => {
             </div>
           </article>
           <p v-if="!plugins.length" class="system-hint">插件清单为空。</p>
-        </div>
-
-        <div class="system-column">
-          <h3>加密备份与恢复</h3>
-          <p class="system-hint">
-            备份使用口令派生密钥加密并带完整性校验；导出内容已剔除口令哈希、二因素密钥与令牌。
-          </p>
-          <form class="system-form" @submit.prevent="createBackup">
-            <label class="system-field"><span>备份口令（至少 12 位）</span><input v-model="backupPassword" type="password" autocomplete="new-password" minlength="12" /></label>
-            <label class="system-field"><span>确认口令</span><input v-model="backupPassword2" type="password" autocomplete="new-password" minlength="12" /></label>
-            <div class="system-form-actions">
-              <button type="submit" class="m-button primary">生成备份</button>
-            </div>
-          </form>
-          <article v-for="item in backups" :key="item.id" class="system-row">
-            <div>
-              <strong>{{ item.file }}</strong>
-              <small>{{ item.size }} 字节 · {{ item.fileCount || 0 }} 个配置文件 · {{ stamp(item.createdAt) }}</small>
-            </div>
-          </article>
-          <p v-if="!backups.length" class="system-hint">尚未生成备份。</p>
-          <form class="system-form" @submit.prevent="restoreBackup">
-            <label class="system-field">
-              <span>要恢复的备份</span>
-              <select v-model="restoreForm.file">
-                <option value="">请选择</option>
-                <option v-for="item in backups" :key="item.id" :value="item.file">{{ item.file }}</option>
-              </select>
-            </label>
-            <label class="system-field"><span>备份口令</span><input v-model="restoreForm.password" type="password" autocomplete="current-password" /></label>
-            <div class="system-form-actions">
-              <button type="submit" class="system-danger">恢复配置</button>
-            </div>
-          </form>
         </div>
       </div>
     </div>
@@ -693,28 +711,6 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-@media (prefers-reduced-motion: reduce) {
-  .system-tabs button { transition: none; }
-}
-
-.system-tabs button {
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-pill);
-  background: var(--app-surface);
-  color: var(--app-muted);
-  cursor: pointer;
-  font-size: var(--font-sm);
-  transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
-}
-
-.system-tabs button.is-active {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-}
-
 .selfcheck-actions {
   display: flex;
   flex-wrap: wrap;
