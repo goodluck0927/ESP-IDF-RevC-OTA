@@ -2,7 +2,7 @@
 import '../styles/system.css'
 import { computed, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
-import { api, session } from '../stores/session'
+import { api, saveFailureReason, session } from '../stores/session'
 import { PERMISSION_LABELS, ROLE_LABELS } from '../permissions'
 import { stamp } from '../format'
 import { THEMES } from '../theme-preferences'
@@ -27,6 +27,8 @@ const twoFactorBusy = ref(false)
 const themeBusy = ref(false)
 const themeError = ref('')
 const themeNotice = ref('')
+// 轮播间隔先写本地草稿，themeState 只保留服务端确认过的偏好，失败由 theme-manager 回滚。
+const wallboardDraft = ref(themeState.wallboardIntervalSeconds)
 
 const isAdmin = computed(() => session.isAdmin || session.role === 'admin')
 // 管理员会话不携带逐项权限清单，这里按角色说明，避免显示成「仅基础读取」。
@@ -37,8 +39,12 @@ const mustChange = computed(() => Boolean(session.mustChangePassword))
 const themeOptions = [{ id: 'system', label: '跟随系统', description: '随系统切换浅色或深色' }, ...THEMES]
 
 async function changeTheme(event) {
+  if (themeBusy.value) {
+    const container = event.target.closest('.theme-options');
+    container.querySelector(`input[value="${themeState.theme}"]`).checked = true;
+    return;
+  }
   const theme = event.target.value
-  const previous = { ...themeState }
   themeBusy.value = true
   themeError.value = ''
   themeNotice.value = ''
@@ -47,25 +53,31 @@ async function changeTheme(event) {
     session.themePreference = reply
     themeNotice.value = '主题已保存，仅对当前账户生效。'
   } catch (cause) {
-    event.target.value = previous.theme
-    themeError.value = `主题未能保存：${cause.message}。请恢复网络后重试。`
+    themeError.value = `主题未能保存：${saveFailureReason(cause)}。`
   } finally {
     themeBusy.value = false
   }
 }
 
 async function changeWallboardInterval() {
-  const previous = themeState.wallboardIntervalSeconds
-  themeBusy.value = true
+  if (themeBusy.value) return
   themeError.value = ''
+  themeNotice.value = ''
+  const value = Number(wallboardDraft.value)
+  if (!Number.isInteger(value) || value < 10 || value > 300) {
+    wallboardDraft.value = themeState.wallboardIntervalSeconds
+    themeError.value = '请输入 10 至 300 秒的整数。'
+    return
+  }
+  themeBusy.value = true
   try {
-    const reply = await saveThemePreference({ ...themeState })
+    const reply = await saveThemePreference({ ...themeState, wallboardIntervalSeconds: value })
     session.themePreference = reply
     themeNotice.value = '轮播间隔已保存。'
   } catch (cause) {
-    themeState.wallboardIntervalSeconds = previous
-    themeError.value = `轮播间隔未能保存：${cause.message}。请输入 10 至 300 秒的整数。`
+    themeError.value = `轮播间隔未能保存：${saveFailureReason(cause)}。`
   } finally {
+    wallboardDraft.value = themeState.wallboardIntervalSeconds
     themeBusy.value = false
   }
 }
@@ -292,14 +304,14 @@ onMounted(() => {
         <h3>主题与显示</h3>
         <div class="theme-options" role="group" aria-label="界面主题">
           <label v-for="item in themeOptions" :key="item.id" class="theme-option" :class="{ selected: themeState.theme === item.id }">
-            <input type="radio" name="theme" :value="item.id" :checked="themeState.theme === item.id" :disabled="themeBusy" @change="changeTheme" />
+            <input type="radio" name="theme" :value="item.id" :checked="themeState.theme === item.id" :aria-disabled="themeBusy || undefined" @change="changeTheme" />
             <i v-if="item.id !== 'system'" class="theme-swatch" :data-theme="item.id" aria-hidden="true" />
             <span><strong>{{ item.label }}</strong><small>{{ item.description }}</small></span>
           </label>
         </div>
         <label v-if="themeState.resolved === 'wallboard'" class="system-field">
           <span>大屏轮播间隔（秒，10–300）</span>
-          <input v-model.number="themeState.wallboardIntervalSeconds" type="number" min="10" max="300" step="1" :disabled="themeBusy" @change="changeWallboardInterval" />
+          <input v-model.number="wallboardDraft" type="number" min="10" max="300" step="1" :readonly="themeBusy || undefined" @change="changeWallboardInterval" />
         </label>
         <p v-if="themeState.resolved === 'wallboard'" class="system-hint">按实际有权限的工作区轮播；页面进入后台、正在编辑或减少动态效果时暂停。</p>
         <p v-else class="system-hint">快捷键 Ctrl/⌘ + Shift + L 切换浅色/深色；切换不刷新页面，保留筛选、滚动位置和表单输入。</p>
@@ -435,14 +447,18 @@ onMounted(() => {
   gap: 12px;
 }
 
-.twofactor-code {
+.twofactor-code,
+.twofactor-codes code {
   display: block;
-  padding: 8px 10px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
   background: var(--app-background);
   font-family: var(--app-mono, ui-monospace, monospace);
   font-size: 12px;
+}
+
+.twofactor-code {
+  padding: 8px 10px;
+  border-radius: 8px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -457,19 +473,8 @@ onMounted(() => {
 }
 
 .twofactor-codes code {
-  display: block;
   padding: 6px 8px;
-  border: 1px solid var(--app-border);
   border-radius: 6px;
-  background: var(--app-background);
-  font-family: var(--app-mono, ui-monospace, monospace);
-  font-size: 12px;
   text-align: center;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .account-grid {
-    transition: none;
-  }
 }
 </style>

@@ -717,7 +717,8 @@ onMounted(async () => {
   gap: 8px;
 }
 
-.selfcheck-list {
+.selfcheck-list,
+.flag-list {
   display: grid;
   gap: 8px;
   margin: 0;
@@ -754,14 +755,6 @@ onMounted(async () => {
   border-left-color: var(--app-muted);
 }
 
-.flag-list {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 .flag-row {
   display: flex;
   align-items: center;
@@ -776,6 +769,13 @@ onMounted(async () => {
 
 .flag-row .system-field--check {
   width: 100%;
+}
+
+/* 桌面端保存按钮按内容收缩，窄屏维持整行节奏。 */
+@media (min-width: 901px) {
+  .system-body > .m-button {
+    justify-self: start;
+  }
 }
 
 </style>
