@@ -1,6 +1,6 @@
 """第八轮视觉智能：摄像头链路诊断、录像策略、存储统计与推理服务工程化。
 
-对应契约：docs/r8-vision-contract.md 第 3.1 节 `class VisionRuntime`。
+运行时接口由本模块和 tests/test_vision_r8_runtime.py 中的测试共同维护。
 
 覆盖范围：
 - 摄像头连接诊断与健康度（camera_health 集合）；

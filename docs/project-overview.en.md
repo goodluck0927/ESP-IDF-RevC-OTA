@@ -4,6 +4,12 @@ Language / 语言：**English** · [简体中文](项目总体总结.md)
 
 This document is the long-term overall conclusion for the ESP-IDF-RevC-OTA project. It describes system capabilities, architecture boundaries, milestones, acceptance status, risks, and future direction. It is not a step-by-step development log and contains no real addresses, accounts, passwords, tokens, device identifiers, release records, firmware bytes, or raw logs.
 
+## At a glance
+
+The C3 gateway sends sensor readings to the backend for the web console to display. When a user operates a toggle, the backend sends a command to the relay and displays the device's report. Live video and inference have separate connection and readiness states. A standalone OTA service distributes firmware.
+
+The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend uses SQLite in this repository. Implementation of the [PostgreSQL migration plan](postgresql-migration-plan.en.md) is pending.
+
 ## 1. Current Conclusion
 
 The project now has a runnable smart-agriculture monitoring and OTA chain:
