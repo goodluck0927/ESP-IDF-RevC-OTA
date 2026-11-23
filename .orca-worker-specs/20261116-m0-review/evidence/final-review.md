@@ -1,4 +1,4 @@
-# T5 最终集成验收报告（final-review）
+# T5 最终集成验收报告（M0 阶段）
 
 - 任务：T5 最终集成验收（M0-CONTINUE-20261116-v1）
 - 执行者：Claude（本 worker）；最终检查者/协调：原派发者 Codex 当前会话

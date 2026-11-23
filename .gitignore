@@ -5,7 +5,7 @@ dist/
 npm-debug.log*
 .npm/
 
-# Environment / secrets (never commit real credentials)
+# 本地环境配置和凭据，真实凭据不得入库
 .env
 .env.*
 !.env.example

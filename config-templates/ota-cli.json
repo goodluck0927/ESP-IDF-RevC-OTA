@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "TEMPLATE ONLY — placeholders, not real credentials.",
+    "仅为示例。请在仓库外配置真实凭据。",
     "Publisher CLI configuration for revc-ota. Copy outside the repository,",
     "replace every <...> placeholder, and remove the _comment array.",
     "",

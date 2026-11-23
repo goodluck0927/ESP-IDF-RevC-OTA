@@ -1,6 +1,6 @@
 """第八轮视觉运行时：链路诊断、录像策略、存储统计、推理服务工程化的回归测试。
 
-覆盖 vision_runtime.VisionRuntime 的后端接口：
+覆盖 `vision_runtime.VisionRuntime` 的后端接口：
 - camera_health：写入/更新、断线计数、重连退避、恢复耗时与系统事件；
 - 录像策略：策略写回、时间段/保留天数校验、系统事件；
 - 存储统计：真实汇总 event_media.sizeBytes、估算口径标注；

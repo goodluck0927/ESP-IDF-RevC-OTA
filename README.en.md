@@ -1,6 +1,6 @@
 # ESP-IDF-RevC-OTA
 
-[简体中文](README.md)
+[简体中文](README.md) · [Web changelog](docs/web-changelog.en.md)
 
 The RevC ESP32-C3 smart-agriculture monitoring and control system includes C3 firmware, MQTT/RS485 telemetry, a monitoring web application, an OTA backend, a release CLI, and virtual-machine deployment tooling. The web frontend and backend are deployed on two Ubuntu virtual machines. In the console, administrators can preflight files, store a release, activate it for a compatibility target, and query activation records and device reports.
 
