@@ -1,4 +1,4 @@
-# @revc/contracts
+# RevC 数据契约（@revc/contracts）
 
 语言：**中文** | [English](./README.en.md)
 

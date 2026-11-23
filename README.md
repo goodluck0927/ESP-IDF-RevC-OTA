@@ -1,6 +1,6 @@
 # ESP-IDF-RevC-OTA
 
-[English](README.en.md)
+[English](README.en.md) · [网页更新记录](docs/网页端版本升级记录.md)
 
 RevC ESP32-C3 智慧农业监控与控制系统，包含 C3 固件、MQTT/RS485 遥测、监控网页、OTA 后端、发布 CLI 和虚拟机部署工具。当前网页前端与后端分别部署在两台 Ubuntu 虚拟机中，OTA 网页支持预检、存储发布、按兼容目标激活，以及查询记录和设备回报。
 

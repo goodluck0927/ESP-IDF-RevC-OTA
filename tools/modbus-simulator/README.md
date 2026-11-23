@@ -1,4 +1,4 @@
-# Modbus RTU 五端点确定性模拟器（M1-W2）
+# 五端点 Modbus RTU 模拟器（M1-W2）
 
 语言：**中文** | [English](./README.en.md)
 

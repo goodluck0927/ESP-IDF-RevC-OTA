@@ -1,4 +1,5 @@
 {
+  // 工作区共享的 TypeScript 编译选项。
   "compilerOptions": {
     "target": "ES2023",
     "lib": ["ES2023"],
