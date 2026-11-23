@@ -1,7 +1,9 @@
 <template>
   <Transition name="banner">
     <p v-if="visible" class="network-banner" :class="tone" role="status" aria-live="polite">
-      <UiIcon :name="network.online ? 'wifi' : 'info'" :size="16" />
+      <svg :width="16" :height="16" v-bind="iconSvgAttrs">
+        <path v-for="(path, index) in (network.online ? wifi : info)" :key="index" :d="path" />
+      </svg>
       <span>{{ text }}</span>
     </p>
   </Transition>
@@ -9,7 +11,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import UiIcon from '../UiIcon.vue'
+import { iconSvgAttrs, info, wifi } from '../icons/wifi-info.js'
 import { network } from '../../offline.js'
 
 // 恢复在线后的提示停留 4 秒；离线提示常驻，直到网络恢复。

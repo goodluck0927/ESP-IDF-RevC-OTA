@@ -15,6 +15,15 @@ import {
   formatStaleSince,
 } from './format.js'
 
+// 竞态断言必须快速失败而不是挂起整个测试进程。
+function within(promise, ms = 500) {
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('等待超时')), ms)
+  })
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
+}
+
 test('状态机初始状态为空闲', () => {
   const machine = createStatusMachine()
   assert.equal(machine.status, STATUS.IDLE)
@@ -99,6 +108,81 @@ test('guardDuplicate 完成后可再次执行', async () => {
   await guarded()
   await guarded()
   assert.equal(calls, 2)
+})
+
+test('guardDuplicate 异常结束后可再次执行', async () => {
+  let calls = 0
+  const guarded = guardDuplicate(async () => {
+    calls += 1
+    if (calls === 1) throw new Error('boom')
+    return 'done'
+  })
+  await assert.rejects(guarded(), /boom/)
+  assert.equal(await guarded(), 'done')
+  assert.equal(calls, 2)
+})
+
+test('guardDuplicate 主动释放后可立即启动新任务', async () => {
+  const seen = []
+  const guarded = guardDuplicate(async (tag) => {
+    seen.push(tag)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return tag
+  })
+
+  const first = guarded('旧目标')
+  // 旧任务尚未 settle：释放后必须能立刻发起新任务。
+  guarded.release()
+  const second = guarded('新目标')
+  assert.deepEqual(seen, ['旧目标', '新目标'])
+  assert.equal(await first, '旧目标')
+  assert.equal(await second, '新目标')
+})
+
+test('guardDuplicate 旧任务晚到完成不会误解锁新任务', async () => {
+  const resolvers = []
+  let calls = 0
+  const guarded = guardDuplicate(async () => {
+    calls += 1
+    await new Promise((resolve) => { resolvers.push(resolve) })
+    return calls
+  })
+
+  const first = guarded()
+  guarded.release()
+  const second = guarded()
+  assert.equal(calls, 2)
+
+  // 旧任务此时才完成：它的 finally 不得释放新任务持有的锁。
+  resolvers[0]()
+  await first
+  assert.equal(await within(guarded()), undefined)
+  assert.equal(calls, 2)
+
+  resolvers[1]()
+  await second
+})
+
+test('guardDuplicate 旧任务晚到完成不会破坏当前锁状态', async () => {
+  const resolvers = []
+  const guarded = guardDuplicate(async () => {
+    await new Promise((resolve) => { resolvers.push(resolve) })
+    return 'ok'
+  })
+
+  const first = guarded()
+  guarded.release()
+  const second = guarded()
+
+  // 旧任务先完成，新任务后完成：锁应随新任务完成而释放，而不是卡死或被旧任务抢先释放。
+  resolvers[0]()
+  await first
+  resolvers[1]()
+  await second
+
+  const third = guarded()
+  resolvers[2]()
+  assert.equal(await within(third), 'ok')
 })
 
 test('describeConflict 检测设备冲突', () => {

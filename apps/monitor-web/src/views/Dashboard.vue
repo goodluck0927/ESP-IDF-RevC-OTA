@@ -8,6 +8,7 @@ import ReconnectHint from '../components/ui/ReconnectHint.vue'
 import { api, session } from '../stores/session'
 import { can } from '../permissions'
 import { network } from '../offline.js'
+import { restoreFocus } from '../focus-restore.js'
 import { STATUS, createStatusMachine, guardDuplicate, withTimeout } from '../state'
 import { STALE_MS, age, cadence, dur, endpoint, fields, number, roleName, sessionNote, stamp, telemetryStatus } from '../format'
 import { createRetryController } from '../data-quality.js'
@@ -21,6 +22,8 @@ const DeviceView = defineAsyncComponent(() => import('./DeviceView.vue'))
 
 const props = defineProps({
   hasAnalysisWorkspace: Boolean,
+  // 深链里的目标设备：命中已配置设备时自动选中，否则沿用原有默认选择。
+  device: { type: String, default: '' },
 })
 
 const monitorPages = [
@@ -50,6 +53,9 @@ const mapData = ref({ devices: [], regions: [] })
 const mapSelectedId = ref('')
 const notifyOpen = ref(false)
 const unreadCount = ref(0)
+// 通知中心的触发控件（铃铛按钮）：关闭后把焦点还回去。
+const notifyButton = ref(null)
+let notifyTrigger = null
 // 继电器控制使用统一状态机：请求中 → 等待设备回报 → 成功 / 失败 / 超时。
 const relayState = createStatusMachine(STATUS.IDLE)
 const pending = computed(() => relayState.status === STATUS.PENDING || relayState.status === STATUS.WAITING)
@@ -238,6 +244,7 @@ async function refresh() {
     if (!active || !network.online) return
     data.value = snapshot
     syncSelectedDevice()
+    applyRouteDevice()
     serviceConnected.value = true
     error.value = ''
     loaded.value = true
@@ -376,12 +383,16 @@ function toggleRelay(event) {
 function onTargetChange() {
   relayToken += 1
   if (relayCancel) { relayCancel(); relayCancel = null }
+  // 释放防重复锁：旧命令尚未 settle 时，也能立刻向新目标下发指令；
+  // release() 让旧代际失效，旧命令迟到的 finally 不会再误解锁新命令。
+  submitCommand.release()
   relayState.reset()
   feedback.value = ''
 }
 function applyDeviceReply(reply) {
   data.value.devices = reply.devices
   syncSelectedDevice()
+  applyRouteDevice()
 }
 
 // 地图数据独立拉取：接口不可用时降级为「仅有列表」，不阻塞实时刷新。
@@ -402,6 +413,18 @@ async function loadUnread() {
     unreadCount.value = 0
   }
 }
+
+// 通知中心由铃铛按钮打开：打开时记住这个按钮，关闭后把焦点还回去，
+// 让键盘用户不必从头 Tab。按钮已被卸载时安全跳过，不抛异常。
+watch(notifyOpen, open => {
+  if (open) {
+    notifyTrigger = notifyButton.value
+    return
+  }
+  const previous = notifyTrigger
+  notifyTrigger = null
+  restoreFocus(previous)
+}, { flush: 'post' })
 
 // 地图项 = 本机实时节点 + 地图坐标/区域/告警数。
 const mapItems = computed(() => {
@@ -474,6 +497,22 @@ function syncSelectedDevice() {
   if (configuredDevices.value.some(device => device.role === selected.value)) return
   setTarget(configuredDevices.value[0]?.role || '')
 }
+// 深链设备落地：只在第一次命中时应用，避免后续轮询把用户手动切换的目标改回去。
+let routeDeviceApplied = false
+function applyRouteDevice() {
+  if (routeDeviceApplied) return
+  const role = props.device
+  if (!role) return
+  // 未登记、未配置或当前账户无权查看的设备不在列表里，保持原有默认选择。
+  if (!configuredDevices.value.some(device => device.role === role)) return
+  routeDeviceApplied = true
+  setTarget(role)
+}
+// 深链设备随 URL 变化（含浏览器前进/后退）时重新落地一次。
+watch(() => props.device, role => {
+  routeDeviceApplied = false
+  if (role) applyRouteDevice()
+})
 function openGuide(event) {
   dialogTrigger = event.currentTarget
   guide.value.showModal()
@@ -538,6 +577,7 @@ onUnmounted(() => {
           <ReconnectHint :connected="connected" :reconnect="reconnect" />
           <span class="datetext">{{ dateLabel }}</span>
           <button
+            ref="notifyButton"
             class="iconbutton"
             :aria-label="notifyOpen ? '关闭通知中心' : (unreadCount ? `打开通知中心，${unreadCount} 条未读` : '打开通知中心')"
             :aria-expanded="notifyOpen"
@@ -1032,7 +1072,6 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
   .iconbutton { min-width: 44px; }
   .iconbutton { margin-bottom: max(0px, env(safe-area-inset-bottom)); }
 }
-.workspace { animation: workspace-enter 240ms ease-out both; }
 .page-enter { animation: page-enter 190ms ease-out both; }
 .filterbar {
   display: flex;
@@ -1189,8 +1228,7 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
 .toast-enter-active, .toast-leave-active { transition: opacity 180ms ease, transform 180ms ease; }
 .toast-enter-from, .toast-leave-to { opacity: 0; transform: translateY(-8px); }
 .dialoghead { animation: dialog-enter 190ms ease-out both; }
-@keyframes workspace-enter { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes page-enter { from { opacity: .35; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes page-enter { from { opacity: .92; } to { opacity: 1; } }
 @keyframes status-breathe { 0%, 100% { opacity: .75; } 50% { opacity: 1; } }
 @keyframes dialog-enter { from { opacity: 0; transform: scale(.98); } to { opacity: 1; transform: scale(1); } }
 .panel-actions {

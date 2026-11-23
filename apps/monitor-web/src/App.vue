@@ -3,12 +3,13 @@ import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, 
 import NetworkBanner from './components/ui/NetworkBanner.vue'
 import WorkspaceLoadState from './components/ui/WorkspaceLoadState.vue'
 import { clearWorkspaceReload, workspaceRecoveryKey, workspaceReloadMarker } from './workspace-recovery.js'
+import { buildWorkspaceHash, parseWorkspaceRoute } from './workspace-route.js'
 import { network } from './offline.js'
 import { flagStore } from './feature-flags'
 import { api, session, restore, signOut } from './stores/session'
-import { WORKSPACES, visibleWorkspaces as visibleWorkspacesFor, workspaceName } from './workspaces'
-import { applyThemePreference, configureThemePersistence, destroyThemeManager, resetThemePreference, saveThemePreference, themeState, toggleLightDark } from './theme-manager'
-import { canToggleTheme, nextWallboardPage, shouldRotateWallboard, themeDefinition } from './theme-preferences'
+import { visibleWorkspaces as visibleWorkspacesFor, workspaceName } from './workspaces'
+import { applyThemePreference, configureThemePersistence, destroyThemeManager, resetThemePreference, saveThemePreference, themeState } from './theme-manager'
+import { canToggleTheme, nextWallboardPage, themeDefinition } from './theme-preferences'
 
 import { liquidGlass as vLiquidGlass } from './liquid-glass'
 import { glassDrag as vGlassDrag } from './glass-drag'
@@ -50,6 +51,10 @@ const workspaceNav = ref(null)
 const signingOut = ref(false)
 const accountError = ref('')
 const commandOpen = ref(false)
+// 会话内的动态命令（设备、场景）：面板首次打开时才拉取，静态导航命令先行可用。
+const commandTargets = ref([])
+let commandTargetsUser = ''
+let commandTargetsLoading = false
 const accountOpen = ref(false)
 const commandEnabled = ref(flagStore.isEnabled('commandPalette'))
 // 服务端功能开关：管理员停用某个模块后，导航入口同步隐藏。
@@ -57,15 +62,13 @@ const pluginState = ref({})
 const themeNotice = ref('')
 const themeSaving = ref(false)
 const clock = ref(new Date())
-const reducedMotion = ref(window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+const reducedMotion = ref(false)
 const pageHidden = ref(document.hidden)
 let rotationTimer = null
 let clockTimer = null
 let flagSubscription = null
+let stopMotionWatch = null
 configureThemePersistence(api)
-
-// 一级工作区清单集中在 workspaces.js，导航可见性与权限规则共用同一份定义。
-const workspaces = WORKSPACES
 
 const workspaceView = computed(() => {
   if (session.twoFactorSetupRequired && session.role === 'admin') return AccountView
@@ -93,6 +96,8 @@ const workspaceProps = computed(() => {
   if (isMonitorView.value) {
     return {
       hasAnalysisWorkspace: visibleWorkspaces.value.some(item => item.id === 'analysis'),
+      // 深链指定的设备：命中已配置设备时由监控页自动选中。
+      device: route.value.device,
     }
   }
   if (workspaceView.value === SceneView) return { context: route.value }
@@ -118,17 +123,12 @@ const currentTheme = computed(() => themeDefinition(themeState.resolved))
 const clockText = computed(() => clock.value.toLocaleTimeString('zh-CN', { hour12: false }))
 
 function readWorkspace() {
-  const [id, query] = window.location.hash.replace(/^#\/?/, '').split('?')
-  const params = new URLSearchParams(query)
-  return { id: id || 'monitor', metric: params.get('metric') || '', device: params.get('device') || '' }
+  return parseWorkspaceRoute(window.location.hash)
 }
 
 function setWorkspace(id, context = {}, replace = false) {
   if (!visibleWorkspaces.value.some(item => item.id === id)) return
-  const params = new URLSearchParams()
-  if (context.metric) params.set('metric', context.metric)
-  if (context.device) params.set('device', context.device)
-  const next = `#${id}${params.size ? `?${params}` : ''}`
+  const next = buildWorkspaceHash(id, context)
   if (window.location.hash !== next) window.history[replace ? 'replaceState' : 'pushState'](null, '', next)
   onHashChange()
 }
@@ -138,15 +138,14 @@ function openRelatedRules(context) {
 }
 
 function syncRotation() {
-  window.clearInterval(rotationTimer)
-  window.clearInterval(clockTimer)
+  clearInterval(rotationTimer)
+  clearInterval(clockTimer)
   rotationTimer = null
   clockTimer = null
   if (!wallboard.value || !session.user) return
-  clockTimer = window.setInterval(() => { clock.value = new Date() }, 1000)
-  rotationTimer = window.setInterval(() => {
-    const editing = !canToggleTheme(document.activeElement)
-    if (!shouldRotateWallboard({ theme: themeState.resolved, hidden: pageHidden.value, reducedMotion: reducedMotion.value, editing })) return
+  clockTimer = setInterval(() => { clock.value = new Date() }, 1000)
+  rotationTimer = setInterval(() => {
+    if (themeState.resolved !== 'wallboard' || pageHidden.value || reducedMotion.value || !canToggleTheme(document.activeElement)) return
     setWorkspace(nextWallboardPage(workspace.value, visibleWorkspaces.value.map(item => item.id)), {}, true)
   }, themeState.wallboardIntervalSeconds * 1000)
 }
@@ -184,6 +183,11 @@ watch(() => session.themePreference, value => {
   if (session.user && value) applyThemePreference(value)
 }, { immediate: true })
 watch(() => session.user, (user, previous) => {
+  if (user !== previous) {
+    // 换人后上一位用户的设备与场景立即失效：面板先清空，下次打开重新拉取。
+    commandTargets.value = []
+    commandTargetsUser = ''
+  }
   if (!user && previous) {
     resetThemePreference()
     closeAccount(false)
@@ -257,8 +261,40 @@ function onGlobalKey(event) {
 
 function onCommandSelect(command) {
   if (!command?.workspace) return
-  setWorkspace(command.workspace)
+  // 静态导航命令没有 target，只切工作区；动态目标命令带上定位参数，
+  // 让工作区视图把具体设备或场景选中。
+  const target = command.target || {}
+  const context = {}
+  if (target.device) context.device = target.device
+  if (target.scene) context.scene = target.scene
+  setWorkspace(command.workspace, context)
 }
+
+// 拉取会话内的设备与场景，作为命令面板的动态命令。
+// 动态 import：目标模块只在面板首次打开时载入，不进首屏分块。
+async function loadCommandTargets() {
+  if (commandTargetsLoading) return
+  commandTargetsLoading = true
+  try {
+    const mod = await import('./command-targets.js')
+    const user = session.user || ''
+    // 换人登录后上一位用户的目标不再适用，强制重新拉取。
+    const commands = user === commandTargetsUser
+      ? await mod.loadTargetCommands()
+      : await mod.refreshTargetCommands()
+    commandTargetsUser = user
+    commandTargets.value = commands
+  } catch {
+    // 目标拉取失败：面板退化为只有静态导航命令，不报错、不阻塞使用。
+    commandTargets.value = []
+  } finally {
+    commandTargetsLoading = false
+  }
+}
+
+watch(commandOpen, open => {
+  if (open) loadCommandTargets()
+})
 
 async function init() {
   if (restoring.value) return
@@ -300,8 +336,14 @@ onMounted(() => {
     commandEnabled.value = state.commandPalette
     if (!state.commandPalette) commandOpen.value = false
   })
+  stopMotionWatch = () => {}
+  import('./rm.js').then(mod => {
+    stopMotionWatch = mod.watchReducedMotion(reducedMotion, syncRotation, () => stopMotionWatch)
+  }, () => {})
 })
 onUnmounted(() => {
+  stopMotionWatch()
+  stopMotionWatch = null
   window.removeEventListener('keydown', onGlobalKey)
   window.removeEventListener('hashchange', onHashChange)
   document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -356,7 +398,7 @@ onUnmounted(() => {
         <span v-if="accountError" role="alert">{{ accountError }}</span>
       </div>
     </header>
-    <CommandPalette v-if="commandEnabled" :open="commandOpen" @close="commandOpen = false" @select="onCommandSelect" />
+    <CommandPalette v-if="commandEnabled" :open="commandOpen" :dynamic-commands="commandTargets" @close="commandOpen = false" @select="onCommandSelect" />
     <NetworkBanner />
     <!-- 工作区允许多个根节点，切换不能等待旧视图的退场回调。 -->
     <component :is="workspaceView" :key="workspace" v-bind="workspaceProps" />

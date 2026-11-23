@@ -1,8 +1,9 @@
 <script setup>
 import '../styles/theme-visual.css'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 import { endpoint, fields, number, stamp, formatTrendDelta } from '../format'
+import { nextCursorPoint } from '../chart-cursor.js'
 import { downsample } from '../analysis/summary.js'
 import { createTimeline, timelineSeries } from '../data-quality.js'
 import { describeQuality, summarizeField } from '../quality-marks.js'
@@ -25,6 +26,46 @@ const dragging = ref(false)
 const dragStart = ref(0)
 const dragOrigin = ref(0)
 const showTable = ref(false)
+
+// 尺寸自适应：观察常驻根节点而不是条件渲染的 svg，无数据⇄有数据、
+// 表格⇄图表切换时观察器保持有效，卸载统一断开。chartW 为内容区像素宽，
+// 初始 0 表示尚未测量：客户端挂载时先同步量出真实宽度，测量完成前绘图层
+// 隐藏，不会先按固定宽度渲染再跳宽；svg 不再用固定 viewBox，1 用户单位 =
+// 1 像素，图高、文字与圆点保持自然尺寸。
+const wrap = ref(null)
+const chartW = ref(0)
+let resizeObserver = null
+
+function measureWrapWidth() {
+  const el = wrap.value
+  if (!el) return 0
+  const style = getComputedStyle(el)
+  const width = el.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)
+  return Number.isFinite(width) && width > 0 ? Math.round(width) : 0
+}
+
+function syncWrapWidth() {
+  const width = measureWrapWidth()
+  if (width > 0) chartW.value = width
+}
+
+onMounted(() => {
+  syncWrapWidth()
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(([entry]) => {
+      const width = entry?.contentRect?.width ?? 0
+      if (width > 0) chartW.value = Math.round(width)
+    })
+    resizeObserver.observe(wrap.value)
+    return
+  }
+  window.addEventListener('resize', syncWrapWidth)
+})
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  window.removeEventListener('resize', syncWrapWidth)
+})
+
 const sensors = computed(() => [...props.sensors].sort((a, b) => a.id.localeCompare(b.id)))
 const sensor = computed(() => sensors.value.find(s => s.id === source.value)
   ?? sensors.value.find(s => 'temperature' in s.readings) ?? sensors.value[0])
@@ -46,6 +87,19 @@ const trend = computed(() => {
   if (!lastPoint.value || !prevPoint.value || lastPoint.value[0] <= prevPoint.value[0]) return null
   return formatTrendDelta(prevPoint.value[1], lastPoint.value[1], fields[selected.value]?.[1] || '')
 })
+
+// 布局：网格、阈值、曲线、标记、提示边界与命中区域共用同一组绘图坐标。
+const layout = computed(() => {
+  const left = 55
+  const right = Math.max(left + 60, chartW.value - 25)
+  const top = 29
+  const bottom = 169
+  return { left, right, top, bottom, plotW: right - left, plotH: bottom - top }
+})
+const x = (time) => layout.value.left
+  + (time - viewport.value.from) / viewport.value.span * layout.value.plotW
+const y = (value) => layout.value.bottom
+  - (value - scale.value[0]) / (scale.value[1] - scale.value[0]) * layout.value.plotH
 
 // 阈值：低饱和背景带、虚线阈值线、异常点标记
 const THRESHOLDS = { temperature: [15, 30], humidity: [40, 80], illuminance: [30000, 60000], co2: [800, 1500], soil_temperature: [12, 30], soil_moisture: [30, 70] }
@@ -131,8 +185,6 @@ const scale = computed(() => {
   const padding = Math.max((high - low) * 0.18, 0.2)
   return [low - padding, high + padding]
 })
-const x = time => 55 + (time - viewport.value.from) / viewport.value.span * 580
-const y = value => 169 - (value - scale.value[0]) / (scale.value[1] - scale.value[0]) * 140
 function buildLine(series) {
   const segments = []
   let previous = null
@@ -158,33 +210,55 @@ const overlayLines = computed(() => overlaySeries.value.map((item) => ({
   d: buildLine(item.points),
 })))
 
-function moveHover(event) {
-  if (!plot.value || !good.value.length) return
-  const bounds = plot.value.getBoundingClientRect()
-  const svgX = (event.clientX - bounds.left) / bounds.width * 660
-  const targetTime = viewport.value.from + (svgX - 55) / 580 * viewport.value.span
-  hoverPoint.value = good.value.reduce((closest, point) =>
-    Math.abs(point[0] - targetTime) < Math.abs(closest[0] - targetTime) ? point : closest, good.value[0])
+// 悬停、拖动、键盘与聚焦共用同一套坐标换算：svg 无 viewBox，1 用户单位 =
+// 1 像素，svgLocalX 取实际渲染后的 svg 盒子原点，timeAt/x 互为逆映射，
+// 吸附统一走 nearestPoint，命中区域就是上面的 layout 绘图区。
+function svgLocalX(clientX) {
+  return clientX - (plot.value?.getBoundingClientRect().left ?? 0)
+}
+function timeAt(svgX) {
+  const { left, plotW } = layout.value
+  return viewport.value.from + (svgX - left) / plotW * viewport.value.span
+}
+function nearestPoint(time) {
+  return good.value.reduce((closest, point) =>
+    Math.abs(point[0] - time) < Math.abs(closest[0] - time) ? point : closest, good.value[0])
+}
+function snapHoverTo(time) {
+  hoverPoint.value = good.value.length ? nearestPoint(time) : null
+}
+
+// 悬停与拖动共用一个命中层：拖动时平移视口，其余时候吸附最近数据点。
+function onPointerMove(event) {
+  if (!plot.value) return
+  const svgX = svgLocalX(event.clientX)
+  if (dragging.value) {
+    // 拖动平移：指针位移经同一套 timeAt 映射换算为时间位移。
+    const deltaMs = timeAt(svgLocalX(dragStart.value)) - timeAt(svgX)
+    const { full, span } = viewport.value
+    offset.value = Math.min(Math.max(dragOrigin.value + deltaMs, 0), Math.max(0, full - span))
+    return
+  }
+  snapHoverTo(timeAt(svgX))
 }
 
 function clearHover() {
   hoverPoint.value = null
+  dragging.value = false
 }
 
 function moveKeyboardCursor(delta) {
   if (!good.value.length) return
-  const current = hoverPoint.value
-  if (!current) {
-    hoverPoint.value = good.value.at(-1)
+  const anchor = hoverPoint.value
+  if (!anchor) {
+    // 聚焦游标与指针吸附同源：经 x→timeAt→nearestPoint 映射落到最新点。
+    snapHoverTo(timeAt(x(good.value.at(-1)[0])))
     return
   }
-  const index = good.value.findIndex(([time]) => time === current[0])
-  if (index < 0) {
-    hoverPoint.value = good.value.at(-1)
-    return
-  }
-  const next = Math.min(Math.max(index + delta, 0), good.value.length - 1)
-  hoverPoint.value = good.value[next]
+  if (delta === 0) return
+  // 左右移动沿渲染后的像素位置取相邻数据点，与绘制共用 x 映射。
+  const next = nextCursorPoint(good.value, x(anchor[0]), x, delta)
+  hoverPoint.value = next ?? anchor
 }
 
 // 缩放：滚轮或按钮，仅改变视口比例，不改动数据本身。
@@ -200,20 +274,11 @@ function onWheel(event) {
 }
 
 function onPointerDown(event) {
+  clearHover()
   dragging.value = true
   dragStart.value = event.clientX
   dragOrigin.value = offset.value
   event.currentTarget.setPointerCapture?.(event.pointerId)
-}
-
-function onPointerMove(event) {
-  if (!dragging.value || !plot.value) return
-  const bounds = plot.value.getBoundingClientRect()
-  const deltaPx = event.clientX - dragStart.value
-  const deltaMs = -(deltaPx / bounds.width) * 660 / 580 * viewport.value.span
-  const full = viewport.value.full
-  const span = viewport.value.span
-  offset.value = Math.min(Math.max(dragOrigin.value + deltaMs, 0), Math.max(0, full - span))
 }
 
 function onPointerUp() {
@@ -251,7 +316,7 @@ const tableRows = computed(() => good.value.slice(-40).reverse().map(([time, val
 </script>
 
 <template>
-  <section class="panel trend" aria-label="环境趋势">
+  <section ref="wrap" class="panel trend" aria-label="环境趋势">
     <div class="panelhead">
       <div><h2>环境趋势</h2><p>按采集端点查看最近读数</p></div>
       <div class="trend-actions">
@@ -293,16 +358,16 @@ const tableRows = computed(() => good.value.slice(-40).reverse().map(([time, val
         :title="qualityHint"
       ><i class="dot" />{{ metricQuality.label }}</span>
     </div>
-    <svg v-if="lastPoint && !showTable" ref="plot" class="plot" viewBox="0 0 660 207" role="img"
+    <svg v-if="lastPoint && !showTable" ref="plot" class="plot" :class="{ 'is-pending': chartW <= 0 }" role="img"
          :aria-label="fields[selected][0] + '趋势，' + good.length + ' 个数据点'">
       <g v-for="n in [0, 1, 2, 3, 4]" :key="n">
-        <line class="chart-grid" x1="55" x2="635" :y1="29 + n * 35" :y2="29 + n * 35" stroke="var(--chart-grid)" stroke-dasharray="3 4" />
-        <text x="45" :y="33 + n * 35" text-anchor="end">{{ number(scale[1] - (scale[1] - scale[0]) * n / 4) }}</text>
+        <line class="chart-grid" :x1="layout.left" :x2="layout.right" :y1="layout.top + n * layout.plotH / 4" :y2="layout.top + n * layout.plotH / 4" stroke="var(--chart-grid)" stroke-dasharray="3 4" />
+        <text :x="layout.left - 10" :y="layout.top + 4 + n * layout.plotH / 4" text-anchor="end">{{ number(scale[1] - (scale[1] - scale[0]) * n / 4) }}</text>
       </g>
-      <text x="55" y="15">{{ fields[selected][1] }}<tspan v-if="trend" :x="210" :fill="trend.direction === 'up' ? 'var(--danger)' : trend.direction === 'down' ? 'var(--success)' : 'var(--app-muted)'">{{ trend.text }}</tspan></text>
-      <rect v-if="bandRect" class="threshold-band" x="55" y="0" width="580" :y="bandRect.y" :height="bandRect.height" rx="4" aria-hidden="true" />
+      <text :x="layout.left" y="15">{{ fields[selected][1] }}<tspan v-if="trend" dx="10" :fill="trend.direction === 'up' ? 'var(--danger)' : trend.direction === 'down' ? 'var(--success)' : 'var(--app-muted)'">{{ trend.text }}</tspan></text>
+      <rect v-if="bandRect" class="threshold-band" :x="layout.left" :width="layout.plotW" :y="bandRect.y" :height="bandRect.height" rx="4" aria-hidden="true" />
       <template v-if="threshold">
-        <line v-for="(t, i) in threshold" :key="i" class="threshold-line" x1="55" x2="635" :y1="y(t)" :y2="y(t)" />
+        <line v-for="t in threshold" :key="t" class="threshold-line" :x1="layout.left" :x2="layout.right" :y1="y(t)" :y2="y(t)" />
       </template>
       <path class="trend-line" :d="line" pathLength="1" fill="none" stroke="var(--chart-line-primary)" :stroke-width="'var(--chart-stroke-width)'" stroke-linecap="round" />
       <path v-for="item in compareLines" :key="item.id" class="compare-line" :d="item.d" fill="none" :aria-label="item.name" />
@@ -311,29 +376,34 @@ const tableRows = computed(() => good.value.slice(-40).reverse().map(([time, val
       <circle v-if="pulsePoint" :cx="x(pulsePoint)" :cy="y(good.find(([t]) => t === pulsePoint)?.[1] ?? lastPoint[1])" class="pulse-ring" r="3.5" fill="none" stroke="var(--chart-line-primary)" stroke-width="2" />
       <circle v-for="(point, i) in anomalyPoints" :key="i" :cx="x(point[0])" :cy="y(point[1])" r="4" class="anomaly-point" />
       <g v-if="hoverPoint" class="hover-guide" aria-hidden="true">
-        <line :x1="x(hoverPoint[0])" :x2="x(hoverPoint[0])" y1="29" y2="169" />
+        <line :x1="x(hoverPoint[0])" :x2="x(hoverPoint[0])" :y1="layout.top" :y2="layout.bottom" />
         <circle :cx="x(hoverPoint[0])" :cy="y(hoverPoint[1])" r="5" />
-        <g :transform="`translate(${Math.min(525, Math.max(58, x(hoverPoint[0]) - 48))}, 38)`">
+        <g :transform="`translate(${Math.min(layout.right - 96, Math.max(layout.left, x(hoverPoint[0]) - 48))}, ${layout.top + 9})`">
           <rect width="96" height="42" rx="7" />
           <text x="10" y="17">{{ stamp(hoverPoint[0]) }}</text>
           <text x="10" y="33">{{ number(hoverPoint[1]) }} {{ fields[selected][1] }}</text>
         </g>
       </g>
-      <text x="55" y="193">{{ stamp(viewport.from) }}</text>
-      <text x="345" y="193" text-anchor="middle">{{ stamp((viewport.from + viewport.to) / 2) }}</text>
-      <text x="635" y="193" text-anchor="end">{{ stamp(now) }}</text>
-      <rect class="plot-hit" x="55" y="29" width="580" height="140" @pointermove="moveHover" @pointerleave="clearHover" @wheel="onWheel" />
+      <text :x="layout.left" y="193">{{ stamp(viewport.from) }}</text>
+      <text v-if="layout.plotW >= 170" :x="layout.left + layout.plotW / 2" y="193" text-anchor="middle">{{ stamp((viewport.from + viewport.to) / 2) }}</text>
+      <text :x="layout.right" y="193" text-anchor="end">{{ stamp(viewport.to) }}</text>
       <rect
-        class="plot-hit plot-keyboard"
-        x="55" y="29" width="580" height="140"
+        class="plot-hit"
+        :class="{ 'is-dragging': dragging }"
+        :x="layout.left" :y="layout.top" :width="layout.plotW" :height="layout.plotH"
         tabindex="0"
         aria-label="图表数据点游标，使用左右方向键移动"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+        @pointerleave="clearHover"
+        @wheel="onWheel"
         @keydown.left.prevent="moveKeyboardCursor(-1)"
         @keydown.right.prevent="moveKeyboardCursor(1)"
         @focus="moveKeyboardCursor(0)"
         @blur="clearHover"
       />
-      <rect class="plot-hit plot-drag" x="55" y="29" width="580" height="140" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp" />
     </svg>
     <div v-else-if="!lastPoint" class="emptychart"><UiIcon name="trend" :size="26" /><span>所选时段暂无有效读数</span></div>
     <div v-else class="tablewrap chart-table">
@@ -368,6 +438,15 @@ const tableRows = computed(() => good.value.slice(-40).reverse().map(([time, val
 </template>
 
 <style scoped>
+.plot {
+  display: block;
+  width: 100%;
+  height: 207px;
+}
+/* 测量完成前隐藏绘图层但保留占位高度，避免首帧按未测量宽度绘制后跳宽。 */
+.plot.is-pending {
+  visibility: hidden;
+}
 .plot text {
   fill: var(--chart-axis);
 }
@@ -408,14 +487,15 @@ const tableRows = computed(() => good.value.slice(-40).reverse().map(([time, val
 .plot-hit {
   fill: transparent;
   cursor: crosshair;
-}
-.plot-keyboard {
   outline: none;
 }
-.plot-keyboard:focus {
+.plot-hit:focus {
   stroke: var(--app-accent);
   stroke-width: 1.5;
   stroke-dasharray: 4 3;
+}
+.plot-hit.is-dragging {
+  cursor: grabbing;
 }
 .threshold-band {
   fill: var(--chart-area);
@@ -495,12 +575,6 @@ const tableRows = computed(() => good.value.slice(-40).reverse().map(([time, val
 .chart-table th,
 .chart-table td {
   padding: 6px 8px;
-}
-.plot-drag {
-  cursor: grab;
-}
-.plot-drag:active {
-  cursor: grabbing;
 }
 @keyframes trend-draw { to { stroke-dashoffset: 0; } }
 @keyframes point-pulse {

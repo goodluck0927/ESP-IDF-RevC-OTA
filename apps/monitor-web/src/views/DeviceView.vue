@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 import DevvizNodeTable from '../components/monitor/devviz-node-table.vue'
+import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api } from '../stores/session'
 import { can } from '../permissions'
 import { session } from '../stores/session'
@@ -34,9 +35,19 @@ const draft = reactive({
   locY: '',
 })
 
-const busy = ref(false)
-const error = ref('')
-const notice = ref('')
+// 第十六轮：进行中的操作按 key 追踪，不同语义、不同设备互不阻塞；
+// 提示信息按来源分槽存放，不同操作的结果提示不会互相覆盖。
+const busyKeys = ref([])
+const busyTracker = createBusyTracker(keys => { busyKeys.value = keys })
+const messages = ref([])
+const messageStore = createMessageStore(list => { messages.value = list })
+const latestMessage = computed(() => messages.value[messages.value.length - 1] || null)
+
+// key 命名表：不同语义的操作必须使用不同的 key，否则会互相吞掉点击。
+// 全局表单操作：add-device。
+// 按设备细分：transfer:<role> / remove:<role>。
+const ADD_KEY = busyKeyFor('add-device')
+
 const users = ref([])
 const owners = computed(() => users.value.map(user => ({ id: user.id, name: user.displayName || user.name })))
 // 只有管理员能看到归属信息；子用户不显示他人账户名称。
@@ -45,6 +56,34 @@ const ownerNames = computed(() => can(session, 'user:read')
   : null)
 const canTransfer = computed(() => can(session, 'system:manage'))
 const formOpen = ref(props.nodes.length === 0)
+
+function isBusy(key) {
+  return busyKeys.value.includes(key)
+}
+
+function setMessage(source, kind, text) {
+  messageStore.set(source, kind, text)
+}
+
+// 每个操作只复位自己那条提示位，别的操作的未读提示保留。
+function clearMessage(source) {
+  messageStore.clear(source)
+}
+
+// 入口守卫：只检查"我自己"这个 key 有没有在跑。
+// 重入 → 给出可读提示；别的操作在跑 → 不阻止，允许并行。
+function beginOperation(key, label) {
+  if (!busyTracker.start(key)) {
+    setMessage(key, 'notice', `「${label}」正在执行中，请稍候再试。`)
+    return false
+  }
+  clearMessage(key)
+  return true
+}
+
+function endOperation(key) {
+  busyTracker.finish(key)
+}
 
 async function loadUsers() {
   if (!can(session, 'user:read')) return
@@ -58,37 +97,35 @@ async function loadUsers() {
 
 // 设备转移会改变可见性与控制权，必须二次确认后才提交，服务端再次校验权限。
 async function transferOwner({ role, ownerUserId }) {
-  if (busy.value) return
+  const key = busyKeyFor('transfer', role)
+  if (!beginOperation(key, '转移归属')) return
   const target = users.value.find(user => user.id === ownerUserId)
   const label = target ? (target.displayName || target.name) : '未归属'
   if (!window.confirm(`确定将设备「${role}」转移给「${label}」吗？转移后对方即可查看并控制该设备。`)) {
+    endOperation(key)
     emit('updated', props.data)
     return
   }
-  busy.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const reply = await api(`devices/${role}/owner`, { ownerUserId })
     const device = props.data.devices.find(item => item.role === role)
     if (device) device.ownerUserId = reply.ownerUserId || ''
-    notice.value = `设备归属已更新为「${label}」`
-    emit('notice', { message: notice.value, tone: 'success' })
+    const text = `设备归属已更新为「${label}」`
+    setMessage(key, 'notice', text)
+    emit('notice', { message: text, tone: 'success' })
     emit('updated', props.data)
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
     emit('notice', { message: e.message, tone: 'error' })
   } finally {
-    busy.value = false
+    endOperation(key)
   }
 }
 
 
 async function addDevice() {
-  if (busy.value) return
-  busy.value = true
-  error.value = ''
-  notice.value = ''
+  const key = ADD_KEY
+  if (!beginOperation(key, '登记设备')) return
   try {
     // 显式列出要提交的字段，避免把仅用于表单的 locX/locY 写进设备档案。
     const payload = {
@@ -115,8 +152,9 @@ async function addDevice() {
     }
     const reply = await api('devices', payload)
     emit('updated', reply)
-    notice.value = '设备已登记，等待本机控制台完成 MQTT 连接。'
-    emit('notice', { message: notice.value, tone: 'success' })
+    const text = '设备已登记，等待本机控制台完成 MQTT 连接。'
+    setMessage(key, 'notice', text)
+    emit('notice', { message: text, tone: 'success' })
     draft.role = ''
     draft.name = ''
     draft.channel = ''
@@ -129,29 +167,32 @@ async function addDevice() {
     draft.locX = ''
     draft.locY = ''
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = false
+    endOperation(key)
   }
 }
 
 async function removeDevice(device) {
-  if (!device || busy.value) return
+  if (!device) return
+  const key = busyKeyFor('remove', device.role)
+  if (!beginOperation(key, '删除设备')) return
   const confirmed = window.confirm(`确定删除“${roleName(device)}”吗？相关自动规则会一并移除。`)
-  if (!confirmed) return
-  busy.value = true
-  error.value = ''
-  notice.value = ''
+  if (!confirmed) {
+    endOperation(key)
+    return
+  }
   try {
     const reply = await api(`devices/${device.role}`, undefined, 'DELETE')
     emit('updated', reply)
-    notice.value = `已删除 ${roleName(device)}`
-    emit('notice', { message: notice.value, tone: 'success' })
+    const text = `已删除 ${roleName(device)}`
+    setMessage(key, 'notice', text)
+    emit('notice', { message: text, tone: 'success' })
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
     emit('notice', { message: e.message, tone: 'error' })
   } finally {
-    busy.value = false
+    endOperation(key)
   }
 }
 
@@ -198,16 +239,16 @@ onMounted(loadUsers)
         </div>
         <div class="device-form-actions">
           <p>设备 ID 一经登记不可修改；需要更换时先删除再重新登记。</p>
-          <button class="m-button primary" type="submit" :disabled="busy">
+          <button class="m-button primary" type="submit" :disabled="isBusy(ADD_KEY)">
             <UiIcon name="plus" :size="14"/>
-            {{ busy ? '登记中…' : '添加设备' }}
+            {{ isBusy(ADD_KEY) ? '登记中…' : '添加设备' }}
           </button>
         </div>
       </form>
     </details>
 
-    <p v-if="error || notice" class="device-feedback" :class="{ bad: error }" role="status">
-      {{ error || notice }}
+    <p v-if="latestMessage" class="device-feedback" :class="{ bad: latestMessage.kind === 'error' }" role="status">
+      {{ latestMessage.text }}
     </p>
 
     <DevvizNodeTable
@@ -217,7 +258,7 @@ onMounted(loadUsers)
       :now="data.now"
       :connected="connected"
       :stale="stale"
-      :busy="busy"
+      :busy-keys="busyKeys"
       :owner-names="ownerNames"
       :owners="owners"
       :can-transfer="canTransfer"

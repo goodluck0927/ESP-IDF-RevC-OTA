@@ -2,6 +2,7 @@
 import '../styles/system.css'
 import { computed, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
+import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api, saveFailureReason, session } from '../stores/session'
 import { PERMISSION_LABELS, ROLE_LABELS } from '../permissions'
 import { stamp } from '../format'
@@ -11,9 +12,6 @@ import { saveThemePreference, themeState } from '../theme-manager'
 const currentPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
-const busy = ref(false)
-const error = ref('')
-const notice = ref('')
 const sessions = ref([])
 const twoFactorEnabled = ref(false)
 const twoFactorSetupRequired = ref(false)
@@ -27,6 +25,58 @@ const twoFactorBusy = ref(false)
 const themeBusy = ref(false)
 const themeError = ref('')
 const themeNotice = ref('')
+
+// 第十五轮：改密码与会话撤销按 key 登记"进行中"状态。
+// 两个操作的语义完全无关，互不阻塞；不同会话之间的撤销也互不阻塞。
+const busyKeys = ref([])
+const busyTracker = createBusyTracker(keys => { busyKeys.value = keys })
+// 提示按来源分槽存放：每个操作只复位自己那条提示位，
+// "密码已更新"与"会话已撤销"不会互相擦除。
+const messages = ref([])
+const messageStore = createMessageStore(list => { messages.value = list })
+
+// key 命名表：
+//   修改密码：change-password（页面上只有一个密码表单）。
+//   撤销会话：revoke-session:<会话 id>（按会话细分）。
+//   两步验证：two-factor（四个 2FA 操作沿用原有的互斥语义，共用一个提示来源）。
+//   会话列表加载：load-sessions（加载失败有独立提示位，不覆盖操作结果）。
+const TWO_FACTOR_KEY = 'two-factor'
+const LOAD_KEY = 'load-sessions'
+
+// 展示策略：操作结果优先，加载失败单独占一行。
+const latestMessage = computed(() => {
+  const rows = messages.value.filter(row => row.source !== LOAD_KEY)
+  return rows.length ? rows[rows.length - 1] : null
+})
+const loadMessage = computed(() => messages.value.find(row => row.source === LOAD_KEY) || null)
+
+function isBusy(key) {
+  return busyKeys.value.includes(key)
+}
+
+function setMessage(source, kind, text) {
+  messageStore.set(source, kind, text)
+}
+
+function clearMessage(source) {
+  messageStore.clear(source)
+}
+
+// 入口守卫：只检查"我自己"这个 key 有没有在跑。
+// 重入 → 给出可读提示；别的操作在跑 → 不阻止，允许并行。
+function beginOperation(key, label) {
+  if (!busyTracker.start(key)) {
+    setMessage(key, 'notice', `「${label}」正在执行中，请稍候再试。`)
+    return false
+  }
+  clearMessage(key)
+  return true
+}
+
+function endOperation(key) {
+  busyTracker.finish(key)
+}
+
 // 轮播间隔先写本地草稿，themeState 只保留服务端确认过的偏好，失败由 theme-manager 回滚。
 const wallboardDraft = ref(themeState.wallboardIntervalSeconds)
 
@@ -83,60 +133,70 @@ async function changeWallboardInterval() {
 }
 
 async function loadSessions() {
+  clearMessage(LOAD_KEY)
   try {
     const reply = await api('me/sessions')
     sessions.value = reply.items || []
-  } catch {
+  } catch (e) {
     sessions.value = []
+    setMessage(LOAD_KEY, 'error', e.message)
   }
 }
 
+// 修改密码：校验先行——两次输入不一致或长度不足时直接给出提示，不进入"进行中"状态。
+// 入口守卫只拦自己的重入，与撤销会话互不阻塞。
 async function changePassword() {
-  if (busy.value) return
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('change-password')
   if (newPassword.value !== confirmPassword.value) {
-    error.value = '两次输入的新密码不一致。'
+    setMessage(key, 'error', '两次输入的新密码不一致。')
     return
   }
   if (newPassword.value.length < 8) {
-    error.value = '新密码至少 8 位。'
+    setMessage(key, 'error', '新密码至少 8 位。')
     return
   }
-  busy.value = true
+  if (!beginOperation(key, '修改密码')) return
   try {
     await api('me/password', { currentPassword: currentPassword.value, password: newPassword.value })
-    notice.value = '密码已更新。'
+    setMessage(key, 'notice', '密码已更新。')
     currentPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
     session.mustChangePassword = false
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = false
+    endOperation(key)
   }
 }
 
+// 撤销会话：按会话 id 登记 key，不同会话互不阻塞，
+// 与修改密码也互不阻塞（两者语义无关）。
 async function revoke(item) {
-  if (busy.value) return
-  if (!window.confirm(`确定撤销${item.current ? '当前' : ''}会话「${item.name}」吗？`)) return
-  busy.value = true
-  error.value = ''
+  const key = busyKeyFor('revoke-session', item.id)
+  if (!beginOperation(key, '撤销会话')) return
+  if (!window.confirm(`确定撤销${item.current ? '当前' : ''}会话「${item.name}」吗？`)) {
+    endOperation(key)
+    return
+  }
+  // 当前会话撤销后要跳回登录页：这一行保持禁用直到页面跳走，
+  // 避免重复触发多次跳转定时器。
+  let keepLocked = false
   try {
     await api(`me/sessions/${item.id}/revoke`, {})
     if (item.current) {
-      notice.value = '当前会话已撤销，请重新登录。'
+      keepLocked = true
+      setMessage(key, 'notice', '当前会话已撤销，请重新登录。')
       sessions.value = sessions.value.filter(entry => entry.id !== item.id)
       window.setTimeout(() => { window.location.href = window.location.pathname }, 1200)
       return
     }
-    notice.value = '会话已撤销。'
+    setMessage(key, 'notice', '会话已撤销。')
     await loadSessions()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = false
+    if (!keepLocked) endOperation(key)
   }
 }
 
@@ -154,8 +214,7 @@ async function loadTwoFactor() {
 async function enableTwoFactor() {
   if (twoFactorBusy.value) return
   twoFactorBusy.value = true
-  error.value = ''
-  notice.value = ''
+  clearMessage(TWO_FACTOR_KEY)
   try {
     const reply = await api('me/two-factor', {}, 'POST')
     twoFactorSecret.value = reply.secret || ''
@@ -163,9 +222,9 @@ async function enableTwoFactor() {
     recoveryCodes.value = reply.recoveryCodes || []
     twoFactorPending.value = true
     enableCode.value = ''
-    notice.value = '请将密钥添加到验证器，再输入动态码完成开通；此时尚未改变登录要求。'
+    setMessage(TWO_FACTOR_KEY, 'notice', '请将密钥添加到验证器，再输入动态码完成开通；此时尚未改变登录要求。')
   } catch (e) {
-    error.value = e.message
+    setMessage(TWO_FACTOR_KEY, 'error', e.message)
   } finally {
     twoFactorBusy.value = false
   }
@@ -174,8 +233,7 @@ async function enableTwoFactor() {
 async function confirmTwoFactor() {
   if (twoFactorBusy.value) return
   twoFactorBusy.value = true
-  error.value = ''
-  notice.value = ''
+  clearMessage(TWO_FACTOR_KEY)
   try {
     await api('me/two-factor', { code: enableCode.value.trim() }, 'POST')
     twoFactorEnabled.value = true
@@ -183,9 +241,9 @@ async function confirmTwoFactor() {
     twoFactorSetupRequired.value = false
     session.twoFactorSetupRequired = false
     enableCode.value = ''
-    notice.value = '两步验证已正式开启，下次登录将要求动态码。请保存本页的恢复码。'
+    setMessage(TWO_FACTOR_KEY, 'notice', '两步验证已正式开启，下次登录将要求动态码。请保存本页的恢复码。')
   } catch (e) {
-    error.value = e.message
+    setMessage(TWO_FACTOR_KEY, 'error', e.message)
   } finally {
     twoFactorBusy.value = false
   }
@@ -194,15 +252,15 @@ async function confirmTwoFactor() {
 async function cancelTwoFactorSetup() {
   if (twoFactorBusy.value) return
   twoFactorBusy.value = true
-  error.value = ''
+  clearMessage(TWO_FACTOR_KEY)
   try {
     await api('me/two-factor', { cancel: true }, 'DELETE')
     dismissTwoFactorSecret()
     twoFactorPending.value = false
     enableCode.value = ''
-    notice.value = '已取消本次开通，登录要求未改变。'
+    setMessage(TWO_FACTOR_KEY, 'notice', '已取消本次开通，登录要求未改变。')
   } catch (e) {
-    error.value = e.message
+    setMessage(TWO_FACTOR_KEY, 'error', e.message)
   } finally {
     twoFactorBusy.value = false
   }
@@ -211,12 +269,11 @@ async function cancelTwoFactorSetup() {
 async function disableTwoFactor() {
   if (twoFactorBusy.value) return
   if (!disableCode.value.trim()) {
-    error.value = '请先输入一次动态验证码，再关闭两步验证。'
+    setMessage(TWO_FACTOR_KEY, 'error', '请先输入一次动态验证码，再关闭两步验证。')
     return
   }
   twoFactorBusy.value = true
-  error.value = ''
-  notice.value = ''
+  clearMessage(TWO_FACTOR_KEY)
   try {
     await api('me/two-factor', { code: disableCode.value.trim() }, 'DELETE')
     twoFactorEnabled.value = false
@@ -224,9 +281,9 @@ async function disableTwoFactor() {
     twoFactorUri.value = ''
     recoveryCodes.value = []
     disableCode.value = ''
-    notice.value = '两步验证已关闭。'
+    setMessage(TWO_FACTOR_KEY, 'notice', '两步验证已关闭。')
   } catch (e) {
-    error.value = e.message
+    setMessage(TWO_FACTOR_KEY, 'error', e.message)
   } finally {
     twoFactorBusy.value = false
   }
@@ -262,8 +319,9 @@ onMounted(() => {
     <p v-if="twoFactorSetupRequired && !twoFactorEnabled" class="m-notice warning" role="alert">
       管理员需要完成一次两步验证开通。完成前仅可查看数据、退出登录或设置两步验证，不能修改配置或控制设备。
     </p>
-    <p v-if="error" class="m-notice warning" role="alert">{{ error }}</p>
-    <p v-else-if="notice" class="m-notice" role="status">{{ notice }}</p>
+    <p v-if="latestMessage && latestMessage.kind === 'error'" class="m-notice warning" role="alert">{{ latestMessage.text }}</p>
+    <p v-else-if="latestMessage" class="m-notice" role="status" aria-live="polite">{{ latestMessage.text }}</p>
+    <p v-if="loadMessage" class="m-notice warning" role="alert">{{ loadMessage.text }}</p>
 
     <div class="account-grid">
       <div class="account-column">
@@ -293,8 +351,8 @@ onMounted(() => {
             <input v-model="confirmPassword" type="password" autocomplete="new-password" minlength="8" required />
           </label>
           <div class="system-form-actions">
-            <button type="submit" class="m-button primary" :disabled="busy">
-              {{ busy ? '提交中…' : '更新密码' }}
+            <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('change-password'))">
+              {{ isBusy(busyKeyFor('change-password')) ? '保存中…' : '更新密码' }}
             </button>
           </div>
         </form>
@@ -329,7 +387,9 @@ onMounted(() => {
             <small>{{ item.current ? '当前会话' : '其他会话' }} · 过期于 {{ stamp(item.expiresAt * 1000) }}</small>
           </div>
           <div class="system-row-actions">
-            <button type="button" class="system-danger" :disabled="busy" @click="revoke(item)">撤销</button>
+            <button type="button" class="system-danger" :disabled="isBusy(busyKeyFor('revoke-session', item.id))" @click="revoke(item)">
+              {{ isBusy(busyKeyFor('revoke-session', item.id)) ? '撤销中…' : '撤销' }}
+            </button>
           </div>
         </article>
       </div>

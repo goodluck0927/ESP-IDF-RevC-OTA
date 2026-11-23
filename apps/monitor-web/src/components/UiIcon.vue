@@ -1,10 +1,12 @@
 <template>
-  <svg :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <svg :width="size" :height="size" v-bind="iconSvgAttrs">
     <path v-for="(path, index) in paths[name] ?? paths.chip" :key="index" :d="path" />
   </svg>
 </template>
 
 <script setup lang="ts">
+import { iconSvgAttrs, info, wifi } from './icons/wifi-info.js'
+
 withDefaults(defineProps<{ name: string; size?: number }>(), { size: 18 })
 
 const paths: Record<string, string[]> = {
@@ -23,7 +25,7 @@ const paths: Record<string, string[]> = {
   power: ['M12 2v10 M6.3 5.3a9 9 0 1 0 11.4 0'],
   chip: ['M6 6h12v12H6z M9 9h6v6H9z M9 3v3 M15 3v3 M9 18v3 M15 18v3 M3 9h3 M3 15h3 M18 9h3 M18 15h3'],
   clock: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20 M12 6v6l4 2'],
-  wifi: ['M2 8a16 16 0 0 1 20 0 M5 12a11 11 0 0 1 14 0 M8 16a6 6 0 0 1 8 0 M12 20h.01'],
+  wifi,
   more: ['M5 12h.01 M12 12h.01 M19 12h.01'],
   settings: ['M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M10 2h4l1 3 3 1 3 3-1 3 1 3-3 3-3 1-1 3h-4l-1-3-3-1-3-3 1-3-1-3 3-3 3-1z'],
   close: ['M6 6l12 12 M18 6L6 18'],
@@ -36,7 +38,7 @@ const paths: Record<string, string[]> = {
   trash: ['M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7'],
   copy: ['M8 8h13v13H8z M16 8V3H3v13h5'],
   filter: ['M3 4h18l-7 8v7l-4 2v-9z'],
-  info: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20 M12 11v6 M12 7h.01'],
+  info,
   trend: ['M3 17l6-6 4 4 8-10 M15 5h6v6'],
   shield: ['M12 2l8 4v6c0 5-8 10-8 10S4 17 4 12V6z M8 12l3 3 5-6'],
   database: ['M21 5c0 2-4 3-9 3S3 7 3 5s4-3 9-3 9 1 9 3z M3 5v14c0 2 4 3 9 3s9-1 9-3V5 M3 12c0 2 4 3 9 3s9-1 9-3'],
