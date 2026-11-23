@@ -41,20 +41,22 @@
               class="devviz-owner-select"
               :value="n.owner || ''"
               :aria-label="`转移设备 ${n.name} 的归属`"
-              :disabled="busy"
+              :disabled="isBusy(transferKey(n.id))"
+              :title="isBusy(transferKey(n.id)) ? '转移中…' : undefined"
               @change="$emit('transfer', { role: n.id, ownerUserId: $event.target.value })"
             >
               <option value="">未归属</option>
               <option v-for="owner in owners" :key="owner.id" :value="owner.id">{{ owner.name }}</option>
             </select>
+            <small v-if="isBusy(transferKey(n.id))" class="devviz-owner-pending">转移中…</small>
             <button
               v-if="n.kind === '继电器'"
               class="m-button small danger"
-              :disabled="busy"
+              :disabled="isBusy(removeKey(n.id))"
               :aria-label="`删除设备 ${n.name}`"
               @click="$emit('remove', data.devices.find(device => device.role === n.id))"
             >
-              删除
+              {{ removeText(n) }}
             </button>
             <small v-else>自动发现</small>
           </td>
@@ -69,6 +71,7 @@ import { computed, ref, watch } from 'vue'
 import UiIcon from '../UiIcon.vue'
 import { age, stamp } from '../../format'
 import { describeQuality } from '../../quality-marks.js'
+import { busyKeyFor } from '../../operation-busy.js'
 
 const props = defineProps({
   nodes: { type: Array, required: true },
@@ -79,7 +82,9 @@ const props = defineProps({
   ownerNames: { type: Object, default: null },
   owners: { type: Array, default: () => [] },
   canTransfer: { type: Boolean, default: false },
-  busy: { type: Boolean, default: false },
+  // 进行中的操作 key 快照（来自共享 operation-busy 的 tracker）。
+  // 只禁用"自己那一行的那个操作"，其它行照常可用；不再用单一布尔量锁死整张表。
+  busyKeys: { type: Array, default: () => [] },
   manageable: { type: Boolean, default: false },
   onInspect: Function,
 })
@@ -100,6 +105,25 @@ const sortedNodes = computed(() => {
     return String(av).localeCompare(String(bv), 'zh-CN') * dir
   })
 })
+
+// 进行中的操作按 key 判断：只有"自己那一行的那个操作"会被禁用。
+function isBusy(key) {
+  return props.busyKeys.includes(key)
+}
+
+// 行内 key 与父视图保持同一命名规则：transfer:<role> / remove:<role>。
+function transferKey(id) {
+  return busyKeyFor('transfer', id)
+}
+
+function removeKey(id) {
+  return busyKeyFor('remove', id)
+}
+
+// 删除按钮的进行中文案：只有正在跑的那一个按钮切换文案。
+function removeText(node) {
+  return isBusy(removeKey(node.id)) ? '删除中…' : '删除'
+}
 
 function toggleSort(key) {
   if (!sortable.value) return
@@ -164,5 +188,6 @@ function qualityHint(node) {
   color: var(--app-text, #202624);
   font-size: 12px;
 }
+.devviz-owner-pending { color: var(--app-muted); font-size: 11px; }
 .devviz-detail { overflow-wrap: anywhere; }
 </style>

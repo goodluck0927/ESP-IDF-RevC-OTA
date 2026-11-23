@@ -1,10 +1,15 @@
 <script setup>
 import '../styles/theme-visual.css'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 import { api } from '../stores/session'
 import { stamp } from '../format'
 import { readMjpeg } from '../vision-mjpeg'
+import { createBackoffScheduler } from '../data-quality.js'
+import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
+
+// 与 AnalysisView/ReportView 一致：按需加载既有的重连提示组件，不另造一套样式。
+const ReconnectHint = defineAsyncComponent(() => import('../components/ui/ReconnectHint.vue'))
 
 const TABS = [
   { id: 'camera', name: '摄像头链路' },
@@ -75,10 +80,65 @@ const activeTab = ref('camera')
 const previewId = ref('')
 const liveFrame = ref('')
 const liveStatus = ref('')
+// 摄像头直播的重连状态：与仪表盘口径一致，明示已重试次数与下一次尝试时间。
+const liveReconnect = ref({ attempt: 0, nextAttemptAt: 0, nextDelayMs: 0 })
+const liveConnected = computed(() => liveStatus.value === '直播中')
 const loading = ref(true)
-const error = ref('')
-const notice = ref('')
-const busy = ref('')
+
+// 第十二轮：进行中的操作按 key 追踪，不同语义、不同条目的操作互不阻塞；
+// 提示信息按来源分槽存放，不同操作的结果提示不会互相覆盖。
+const busyKeys = ref([])
+const busyTracker = createBusyTracker(keys => { busyKeys.value = keys })
+const messages = ref([])
+const messageStore = createMessageStore(list => { messages.value = list })
+const latestMessage = computed(() => messages.value[messages.value.length - 1] || null)
+
+// key 命名表：不同语义的操作必须使用不同的 key，否则会互相吞掉点击。
+// 全局表单操作：camera / model / events / queue / rule。
+// 按条目细分：delete-camera:<id> / delete-model:<id> / review-event:<id> /
+// review-outcome:<id> / recording:<id> / media:<id> / preview:<id> /
+// toggle-rule:<id> / delete-rule:<id>。
+// 复合 key：model-action:<action>:<modelId> / inference:<action>[:<cameraId>] /
+// storage:<action>。
+const LOAD_KEY = 'load'
+
+function isBusy(key) {
+  return busyKeys.value.includes(key)
+}
+
+function setMessage(source, kind, text) {
+  messageStore.set(source, kind, text)
+}
+
+// 每个操作只复位自己那条提示位，别的操作的未读提示保留。
+function clearMessage(source) {
+  messageStore.clear(source)
+}
+
+// 入口守卫：只检查"我自己"这个 key 有没有在跑。
+// 重入 → 给出可读提示；别的操作在跑 → 不阻止，允许并行。
+function beginOperation(key, label) {
+  if (!busyTracker.start(key)) {
+    setMessage(key, 'notice', `「${label}」正在执行中，请稍候再试。`)
+    return false
+  }
+  clearMessage(key)
+  return true
+}
+
+function endOperation(key) {
+  busyTracker.finish(key)
+}
+
+// 模型操作：同一个模型上的不同动作（热加载 / 灰度 / 回滚）互不阻塞。
+function modelActionKey(action, modelId) {
+  return `model-action:${action}:${modelId}`
+}
+
+// 推理状态操作：全局降级 / 恢复与按摄像头的调整分开计。
+function inferenceKey(action, cameraId) {
+  return cameraId ? `inference:${action}:${cameraId}` : `inference:${action}`
+}
 
 const cameras = ref([])
 const previewHealth = ref(new Map())
@@ -286,51 +346,60 @@ function listOf(reply, key = 'items') {
 }
 
 async function createCamera() {
-  if (busy.value) return
-  busy.value = 'camera'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('camera')
+  if (!beginOperation(key, '登记摄像头')) return
   try {
     await api('r7/vision/cameras', { ...cameraForm.value })
-    notice.value = '摄像头已登记。'
+    setMessage(key, 'notice', '摄像头已登记。')
     cameraForm.value = { name: '', regionId: '', siteId: '', protocol: 'rtsp', url: '', channel: 1, width: 1920, height: 1080, fps: 15, timeSync: 'ntp', recording: 'off', enabled: true }
     await loadAll()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function removeCamera(item) {
-  if (busy.value) return
-  if (!window.confirm(`确定删除摄像头「${item.name}」吗？相关视觉事件会保留。`)) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('delete-camera', item.id)
+  if (!beginOperation(key, '删除摄像头')) return
+  if (!window.confirm(`确定删除摄像头「${item.name}」吗？相关视觉事件会保留。`)) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`r7/vision/cameras/${item.id}`, { confirmed: true }, 'DELETE')
-    notice.value = '摄像头已删除。'
+    setMessage(key, 'notice', '摄像头已删除。')
     await loadAll()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 const liveCamera = computed(() => cameras.value.find(camera => camera.id === previewId.value && camera.enabled !== false))
 
 function checkStream(item) {
-  previewId.value = item.id
-  document.getElementById('vision-live')?.scrollIntoView({ block: 'nearest' })
+  const key = busyKeyFor('preview', item.id)
+  if (!beginOperation(key, '打开实时画面')) return
+  try {
+    previewId.value = item.id
+    document.getElementById('vision-live')?.scrollIntoView({ block: 'nearest' })
+  } finally {
+    endOperation(key)
+  }
 }
 
 watch(() => activeTab.value === 'camera' ? liveCamera.value?.id : '', (id, previous, onCleanup) => {
   if (!id) return
   let connection
-  let retry
   let watchdog
   let stopped = false
+  let framed = false
+  // 第九轮：断流重连改为指数退避。摄像头不可用时不再按固定 2.5 秒反复打本机服务，
+  // 重试间隔随失败次数增长并封顶 30 秒，接口与仪表盘共用同一套退避原语。
+  const backoff = createBackoffScheduler({ baseMs: 2500, maxMs: 30000, factor: 2 })
 
   async function connect() {
     const current = new AbortController()
@@ -367,6 +436,12 @@ watch(() => activeTab.value === 'camera' ? liveCamera.value?.id : '', (id, previ
         if (stopped) return
         liveFrame.value = dataUrl
         liveStatus.value = '直播中'
+        if (!framed) {
+          // 真正取到画面才算连接成功：只建立连接就重置会让“连上就断”的链路退回固定间隔。
+          framed = true
+          backoff.controller.recordSuccess()
+          liveReconnect.value = { ...backoff.controller.state }
+        }
       }
     } catch {
       // An interrupted stream is retried below unless the operator closed it.
@@ -376,86 +451,88 @@ watch(() => activeTab.value === 'camera' ? liveCamera.value?.id : '', (id, previ
     }
     if (stopped) return
     liveFrame.value = ''
-    liveStatus.value = '画面连接中断，正在重连…'
-    retry = setTimeout(connect, 2500)
+    // 断流：记录一次失败，按退避时长安排下一次重连并把等待时间告诉用户。
+    backoff.controller.recordFailure()
+    liveReconnect.value = { ...backoff.controller.state }
+    const waitSeconds = Math.max(1, Math.ceil(liveReconnect.value.nextDelayMs / 1000))
+    liveStatus.value = `画面连接中断，${waitSeconds} 秒后重连（第 ${liveReconnect.value.attempt} 次）`
+    backoff.schedule(() => { void connect() })
   }
 
   onCleanup(() => {
     stopped = true
     connection?.abort()
     clearTimeout(watchdog)
-    clearTimeout(retry)
+    backoff.cancel()
     liveFrame.value = ''
     liveStatus.value = ''
+    liveReconnect.value = { attempt: 0, nextAttemptAt: 0, nextDelayMs: 0 }
   })
   void connect()
 })
 
 async function createModel() {
-  if (busy.value) return
-  busy.value = 'model'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('model')
+  if (!beginOperation(key, '登记模型')) return
   try {
     const payload = {
       ...modelForm.value,
       classes: modelForm.value.classes.split(',').map(item => item.trim()).filter(Boolean),
     }
     await api('r7/vision/models', payload)
-    notice.value = '模型资产已登记。权重可稍后在模型资产页面绑定。'
+    setMessage(key, 'notice', '模型资产已登记。权重可稍后在模型资产页面绑定。')
     modelForm.value = { name: '', version: 'v1', classes: 'led_on, led_off, flame', inputSize: 640, confidenceThreshold: 0.45, nmsThreshold: 0.45, intervalMs: 1000, device: 'cpu' }
     await loadAll()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function removeModel(item) {
-  if (busy.value) return
-  if (!window.confirm(`确定删除模型「${item.name}」吗？`)) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('delete-model', item.id)
+  if (!beginOperation(key, '删除模型')) return
+  if (!window.confirm(`确定删除模型「${item.name}」吗？`)) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`r7/vision/models/${item.id}`, { confirmed: true }, 'DELETE')
-    notice.value = '模型资产已删除。'
+    setMessage(key, 'notice', '模型资产已删除。')
     await loadAll()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function reviewEvent(item, decision) {
-  if (busy.value) return
-  busy.value = item.id
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('review-event', item.id)
+  if (!beginOperation(key, '复核视觉事件')) return
   try {
     await api(`r7/vision/events/${item.id}/review`, { decision })
-    notice.value = decision === 'confirmed' ? '已人工确认该检测结果。' : '已标记为误报/漏报，用于后续模型效果统计。'
+    setMessage(key, 'notice', decision === 'confirmed' ? '已人工确认该检测结果。' : '已标记为误报/漏报，用于后续模型效果统计。')
     await loadAll()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function refreshEvents() {
-  if (busy.value) return
-  busy.value = 'events'
-  error.value = ''
+  const key = busyKeyFor('events')
+  if (!beginOperation(key, '刷新视觉事件')) return
   try {
     const query = eventFilter.value ? `?status=${encodeURIComponent(eventFilter.value)}` : ''
     const reply = await api(`r7/vision/events${query}`)
     events.value = listOf(reply, 'event')
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
@@ -488,7 +565,7 @@ async function loadR8() {
 
 async function loadAll() {
   loading.value = true
-  error.value = ''
+  clearMessage(LOAD_KEY)
   try {
     const reply = await api('r7/vision/overview')
     cameras.value = listOf(reply, 'camera')
@@ -499,123 +576,115 @@ async function loadAll() {
     summary.value = reply.summary || {}
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(LOAD_KEY, 'error', e.message)
   } finally {
     loading.value = false
   }
 }
 
 async function setRecording(item, policy) {
-  if (busy.value) return
-  busy.value = item.id
-  notice.value = ''
-  error.value = ''
+  const key = busyKeyFor('recording', item.id)
+  if (!beginOperation(key, '更新录像策略')) return
   try {
     await api(`r8/vision/cameras/${item.id}/recording`, { recordingPolicy: policy })
-    notice.value = `「${item.name}」录像策略已更新为${RECORDING_POLICY[policy] || policy}。`
+    setMessage(key, 'notice', `「${item.name}」录像策略已更新为${RECORDING_POLICY[policy] || policy}。`)
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function runModelAction(action, modelId, payload) {
-  if (busy.value) return
-  busy.value = modelId
-  notice.value = ''
-  error.value = ''
+  const key = modelActionKey(action, modelId)
+  if (!beginOperation(key, '模型操作')) return
   try {
     const reply = await api(`r8/vision/models/${modelId}/${action}`, payload || {})
-    notice.value = reply.detail || reply.status || '操作已完成。'
+    setMessage(key, 'notice', reply.detail || reply.status || '操作已完成。')
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function toggleInference(cameraId, action) {
-  if (busy.value) return
-  busy.value = cameraId
-  notice.value = ''
-  error.value = ''
+  const key = inferenceKey(action, cameraId)
+  if (!beginOperation(key, '调整推理状态')) return
   try {
     const body = cameraId ? { cameraId } : { reason: '管理员手动调整推理状态' }
     const reply = await api(`r8/vision/inference/${action}`, body)
-    notice.value = reply.detail || '推理状态已更新。'
+    setMessage(key, 'notice', reply.detail || '推理状态已更新。')
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function submitReview(item, outcome) {
-  if (busy.value) return
-  busy.value = item.id
-  notice.value = ''
-  error.value = ''
+  const key = busyKeyFor('review-outcome', item.id)
+  if (!beginOperation(key, '记录复核结论')) return
   try {
     await api(`r8/vision/events/${item.id}/review`, { outcome, intoTraining: outcome === 'missed' })
-    notice.value = `已记录复核结论：${REVIEW_OUTCOME[outcome] || outcome}。`
+    setMessage(key, 'notice', `已记录复核结论：${REVIEW_OUTCOME[outcome] || outcome}。`)
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function refreshQueue() {
-  if (busy.value) return
-  busy.value = 'queue'
-  const query = reviewFilter.value ? `?category=${encodeURIComponent(reviewFilter.value)}` : ''
-  const reply = await safeFetch(`r8/vision/review/queue${query}`, { items: [] })
-  reviewQueue.value = itemsOf(reply)
-  busy.value = ''
+  const key = busyKeyFor('queue')
+  if (!beginOperation(key, '刷新复核队列')) return
+  try {
+    const query = reviewFilter.value ? `?category=${encodeURIComponent(reviewFilter.value)}` : ''
+    const reply = await safeFetch(`r8/vision/review/queue${query}`, { items: [] })
+    reviewQueue.value = itemsOf(reply)
+  } catch (e) {
+    setMessage(key, 'error', e.message)
+  } finally {
+    endOperation(key)
+  }
 }
 
 async function openMedia(mediaId) {
-  if (busy.value) return
-  busy.value = mediaId
-  error.value = ''
+  const key = busyKeyFor('media', mediaId)
+  if (!beginOperation(key, '获取授权链接')) return
   try {
     const reply = await api(`r8/vision/media/${mediaId}/link`, { ttlSeconds: 300 })
     window.open(reply.url, '_blank', 'noopener')
-    notice.value = `授权链接已签发，有效期至 ${stamp(reply.expiresAt)}，过期后需重新申请。`
+    setMessage(key, 'notice', `授权链接已签发，有效期至 ${stamp(reply.expiresAt)}，过期后需重新申请。`)
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function storageAction(action, payload) {
-  if (busy.value) return
-  busy.value = action
-  notice.value = ''
-  error.value = ''
+  const key = busyKeyFor('storage', action)
+  if (!beginOperation(key, '存储处理')) return
   try {
     const reply = await api(`r8/vision/storage/${action}`, payload || {})
     const steps = Array.isArray(reply.steps) ? reply.steps.map(step => step.detail).join('；') : ''
-    notice.value = steps || reply.detail || '存储处理已完成。'
+    setMessage(key, 'notice', steps || reply.detail || '存储处理已完成。')
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function createRule() {
-  if (busy.value) return
-  busy.value = 'rule'
-  notice.value = ''
-  error.value = ''
+  const key = busyKeyFor('rule')
+  if (!beginOperation(key, '创建视觉规则')) return
   try {
     const payload = {
       name: ruleForm.value.name,
@@ -639,43 +708,44 @@ async function createRule() {
       cooldownMs: Number(ruleForm.value.cooldownMs) || 300000,
     }
     await api('r8/vision/rules', payload)
-    notice.value = '视觉规则已创建。'
+    setMessage(key, 'notice', '视觉规则已创建。')
     ruleForm.value.name = ''
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function toggleRule(rule) {
-  if (busy.value) return
-  busy.value = rule.id
-  error.value = ''
+  const key = busyKeyFor('toggle-rule', rule.id)
+  if (!beginOperation(key, '切换视觉规则')) return
   try {
     await api(`r8/vision/rules/${rule.id}`, { enabled: !rule.enabled }, 'PATCH')
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function removeRule(rule) {
-  if (busy.value) return
-  if (!window.confirm(`确定删除视觉规则「${rule.name}」吗？`)) return
-  busy.value = rule.id
-  error.value = ''
+  const key = busyKeyFor('delete-rule', rule.id)
+  if (!beginOperation(key, '删除视觉规则')) return
+  if (!window.confirm(`确定删除视觉规则「${rule.name}」吗？`)) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`r8/vision/rules/${rule.id}`, { confirmed: true }, 'DELETE')
-    notice.value = '视觉规则已删除。'
+    setMessage(key, 'notice', '视觉规则已删除。')
     await loadR8()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
@@ -766,8 +836,8 @@ onUnmounted(() => {
       </button>
     </nav>
 
-    <p v-if="error" class="m-notice warning" role="alert">{{ error }}</p>
-    <p v-else-if="notice" class="m-notice" role="status" aria-live="polite">{{ notice }}</p>
+    <p v-if="latestMessage && latestMessage.kind === 'error'" class="m-notice warning" role="alert">{{ latestMessage.text }}</p>
+    <p v-else-if="latestMessage" class="m-notice" role="status" aria-live="polite">{{ latestMessage.text }}</p>
     <p v-if="r8Notice" class="m-notice warning" role="status">{{ r8Notice }}</p>
     <p v-if="loading" class="m-notice" role="status">正在加载视觉智能数据…</p>
 
@@ -806,7 +876,10 @@ onUnmounted(() => {
           </button>
           <button v-if="liveCamera" type="button" class="vision-link" @click="previewId = ''">关闭画面</button>
         </div>
-        <p class="vision-hint" role="status">{{ liveStatus || '选择一个码流打开实时画面。' }}</p>
+        <div class="vision-live-status">
+          <p class="vision-hint" role="status">{{ liveStatus || '选择一个码流打开实时画面。' }}</p>
+          <ReconnectHint :connected="liveConnected" :reconnect="liveReconnect" />
+        </div>
         <img v-if="liveFrame" :src="liveFrame" :alt="liveCamera?.name || '实时监控画面'" />
       </section>
       <form class="vision-form" @submit.prevent="createCamera">
@@ -821,7 +894,7 @@ onUnmounted(() => {
         <label class="vision-field vision-field--short"><span>录制策略</span>
           <select v-model="cameraForm.recording"><option value="off">不录制</option><option value="event">事件录制</option><option value="always">持续录制</option></select>
         </label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'camera'">登记摄像头</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('camera'))">登记摄像头</button>
       </form>
 
       <div class="vision-table-wrap">
@@ -836,8 +909,8 @@ onUnmounted(() => {
               <td>{{ item.lastFrameAt ? stamp(item.lastFrameAt) : '尚无画面' }}</td>
               <td>{{ item.recording }}</td>
               <td class="vision-row-actions">
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="checkStream(item)">预览</button>
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="removeCamera(item)">删除</button>
+                <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('preview', item.id))" @click="checkStream(item)">预览</button>
+                <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('delete-camera', item.id))" @click="removeCamera(item)">删除</button>
               </td>
             </tr>
           </tbody>
@@ -859,9 +932,9 @@ onUnmounted(() => {
                 <td>{{ row.disconnectCount ?? '—' }}</td>
                 <td>{{ row.lastFrameAt ? stamp(row.lastFrameAt) : '尚无画面' }}</td>
                 <td class="vision-row-actions">
-                  <button type="button" class="vision-link" :disabled="busy === (row.id || row.cameraId)" @click="setRecording({ id: row.id || row.cameraId, name: row.name }, 'event')">事件录制</button>
-                  <button type="button" class="vision-link" :disabled="busy === (row.id || row.cameraId)" @click="setRecording({ id: row.id || row.cameraId, name: row.name }, 'always')">持续录制</button>
-                  <button type="button" class="vision-link" :disabled="busy === (row.id || row.cameraId)" @click="setRecording({ id: row.id || row.cameraId, name: row.name }, 'off')">停止</button>
+                  <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('recording', row.id || row.cameraId))" @click="setRecording({ id: row.id || row.cameraId, name: row.name }, 'event')">事件录制</button>
+                  <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('recording', row.id || row.cameraId))" @click="setRecording({ id: row.id || row.cameraId, name: row.name }, 'always')">持续录制</button>
+                  <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('recording', row.id || row.cameraId))" @click="setRecording({ id: row.id || row.cameraId, name: row.name }, 'off')">停止</button>
                 </td>
               </tr>
             </tbody>
@@ -882,7 +955,7 @@ onUnmounted(() => {
         <label class="vision-field vision-field--short"><span>部署设备</span>
           <select v-model="modelForm.device"><option value="cpu">CPU</option><option value="gpu">GPU</option><option value="edge">边缘节点</option></select>
         </label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'model'">登记模型</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('model'))">登记模型</button>
       </form>
 
       <div class="vision-table-wrap">
@@ -897,10 +970,10 @@ onUnmounted(() => {
               <td><span class="pill" :class="item.runtimeStatus === 'ready' ? 'good' : 'warn'">{{ item.runtimeStatus === 'ready' ? '已加载' : item.runtimeStatus === 'failed' ? '加载失败' : '未加载' }}</span></td>
               <td>{{ item.confidenceThreshold }} / {{ item.nmsThreshold }}</td>
               <td class="vision-row-actions">
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="runModelAction('hot-load', item.id)">热加载</button>
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="runModelAction('rollout', item.id, { rolloutState: 'canary', canaryPercent: 20 })">灰度 20%</button>
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="runModelAction('rollback', item.id)">回滚</button>
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="removeModel(item)">删除</button>
+                <button type="button" class="vision-link" :disabled="isBusy(modelActionKey('hot-load', item.id))" @click="runModelAction('hot-load', item.id)">热加载</button>
+                <button type="button" class="vision-link" :disabled="isBusy(modelActionKey('rollout', item.id))" @click="runModelAction('rollout', item.id, { rolloutState: 'canary', canaryPercent: 20 })">灰度 20%</button>
+                <button type="button" class="vision-link" :disabled="isBusy(modelActionKey('rollback', item.id))" @click="runModelAction('rollback', item.id)">回滚</button>
+                <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('delete-model', item.id))" @click="removeModel(item)">删除</button>
               </td>
             </tr>
           </tbody>
@@ -916,8 +989,8 @@ onUnmounted(() => {
           <article class="vision-metric"><span>运行中任务</span><strong>{{ metrics.runningJobs ?? jobs.length }} <em>个</em></strong></article>
         </div>
         <div class="vision-row-actions">
-          <button type="button" class="vision-link" :disabled="busy === 'degrade'" @click="toggleInference('', 'degrade')">推理降级</button>
-          <button type="button" class="vision-link" :disabled="busy === 'resume'" @click="toggleInference('', 'resume')">恢复推理</button>
+          <button type="button" class="vision-link" :disabled="isBusy(inferenceKey('degrade', ''))" @click="toggleInference('', 'degrade')">推理降级</button>
+          <button type="button" class="vision-link" :disabled="isBusy(inferenceKey('resume', ''))" @click="toggleInference('', 'resume')">恢复推理</button>
         </div>
       </section>
 
@@ -991,7 +1064,7 @@ onUnmounted(() => {
             <option value="false_positive">误报</option>
           </select>
         </label>
-        <button type="button" class="m-button" :disabled="busy === 'events'" @click="refreshEvents">刷新</button>
+        <button type="button" class="m-button" :disabled="isBusy(busyKeyFor('events'))" @click="refreshEvents">刷新</button>
       </div>
 
       <section id="vision-event-locator" class="vision-block vision-watch">
@@ -1035,9 +1108,9 @@ onUnmounted(() => {
               <td>{{ stamp(item.startedAt) }}</td>
               <td class="vision-row-actions">
                 <button type="button" class="vision-link" :aria-pressed="selectedEventId === item.id" @click="inspectEvent(item)">定位示意</button>
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="submitReview(item, 'confirmed')">确认</button>
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="submitReview(item, 'false_positive')">误报</button>
-                <button type="button" class="vision-link" :disabled="busy === item.id" @click="submitReview(item, 'missed')">漏报</button>
+                <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('review-outcome', item.id))" @click="submitReview(item, 'confirmed')">确认</button>
+                <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('review-outcome', item.id))" @click="submitReview(item, 'false_positive')">误报</button>
+                <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('review-outcome', item.id))" @click="submitReview(item, 'missed')">漏报</button>
               </td>
             </tr>
           </tbody>
@@ -1056,7 +1129,7 @@ onUnmounted(() => {
             <option value="smoke">烟雾</option>
           </select>
         </label>
-        <button type="button" class="m-button" :disabled="busy === 'queue'" @click="refreshQueue">刷新队列</button>
+        <button type="button" class="m-button" :disabled="isBusy(busyKeyFor('queue'))" @click="refreshQueue">刷新队列</button>
       </div>
 
       <section class="vision-block">
@@ -1074,10 +1147,10 @@ onUnmounted(() => {
                 <td><span class="pill" :class="row.grade === 'confirmed' ? 'bad' : (row.grade === 'sustained' ? 'warn' : '')">{{ GRADE[row.grade] || '—' }}</span></td>
                 <td><span class="pill" :class="statusPill(row.reviewState || row.status)">{{ REVIEW_OUTCOME[row.reviewOutcome || row.status] || row.reviewState || '待复核' }}</span></td>
                 <td class="vision-row-actions">
-                  <button type="button" class="vision-link" :disabled="busy === row.id" @click="submitReview(row, 'confirmed')">真实</button>
-                  <button type="button" class="vision-link" :disabled="busy === row.id" @click="submitReview(row, 'false_positive')">误报</button>
-                  <button type="button" class="vision-link" :disabled="busy === row.id" @click="submitReview(row, 'missed')">漏报</button>
-                  <button type="button" class="vision-link" :disabled="busy === row.id" @click="submitReview(row, 'observing')">待观察</button>
+                  <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('review-outcome', row.id))" @click="submitReview(row, 'confirmed')">真实</button>
+                  <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('review-outcome', row.id))" @click="submitReview(row, 'false_positive')">误报</button>
+                  <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('review-outcome', row.id))" @click="submitReview(row, 'missed')">漏报</button>
+                  <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('review-outcome', row.id))" @click="submitReview(row, 'observing')">待观察</button>
                 </td>
               </tr>
             </tbody>
@@ -1118,8 +1191,8 @@ onUnmounted(() => {
           <article class="vision-metric"><span>待清理 / 受保护</span><strong>{{ storage.cleanupPending ?? '—' }} <em>/ {{ storage.protectedCount ?? '—' }}</em></strong></article>
         </div>
         <div class="vision-row-actions">
-          <button type="button" class="vision-link" :disabled="busy === 'cleanup'" @click="storageAction('cleanup')">按保留策略清理</button>
-          <button type="button" class="vision-link" :disabled="busy === 'low-space'" @click="storageAction('low-space')">存储不足处理</button>
+          <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('storage', 'cleanup'))" @click="storageAction('cleanup')">按保留策略清理</button>
+          <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('storage', 'low-space'))" @click="storageAction('low-space')">存储不足处理</button>
         </div>
         <p v-if="storage.estimated" class="vision-hint">容量为按已登记媒体推算的估算值，未接入磁盘分区统计。</p>
       </section>
@@ -1138,7 +1211,7 @@ onUnmounted(() => {
                 <td class="vision-classes">{{ (row.sha256 || '').slice(0, 16) || '—' }}</td>
                 <td>{{ row.retentionDays != null ? row.retentionDays + ' 天' : '—' }}</td>
                 <td class="vision-row-actions">
-                  <button type="button" class="vision-link" :disabled="busy === row.id" @click="openMedia(row.id)">获取授权链接</button>
+                  <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('media', row.id))" @click="openMedia(row.id)">获取授权链接</button>
                 </td>
               </tr>
             </tbody>
@@ -1160,7 +1233,7 @@ onUnmounted(() => {
         </label>
         <label class="vision-field vision-field--short"><span>动作目标</span><input v-model.trim="ruleForm.actionTarget" placeholder="设备角色（继电器动作必填）" /></label>
         <label class="vision-field vision-field--short"><span>冷却 ms</span><input v-model.number="ruleForm.cooldownMs" type="number" step="1000" min="1000" /></label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'rule'">创建视觉规则</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('rule'))">创建视觉规则</button>
       </form>
       <p class="vision-hint">继电器规则评估要求冷却时间及设备回报。</p>
 
@@ -1176,8 +1249,8 @@ onUnmounted(() => {
               <td>{{ row.cooldownMs }} ms</td>
               <td>{{ row.firedCount ?? 0 }} 次</td>
               <td class="vision-row-actions">
-                <button type="button" class="vision-link" :disabled="busy === row.id" @click="toggleRule(row)">{{ row.enabled ? '停用' : '启用' }}</button>
-                <button type="button" class="vision-link" :disabled="busy === row.id" @click="removeRule(row)">删除</button>
+                <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('toggle-rule', row.id))" @click="toggleRule(row)">{{ row.enabled ? '停用' : '启用' }}</button>
+                <button type="button" class="vision-link" :disabled="isBusy(busyKeyFor('delete-rule', row.id))" @click="removeRule(row)">删除</button>
               </td>
             </tr>
           </tbody>
@@ -1250,6 +1323,9 @@ onUnmounted(() => {
 .vision-link { min-height: 44px; padding: 0 10px; border: 0; background: transparent; color: var(--app-accent); font-size: var(--font-xs); }
 .vision-row-actions { display: flex; gap: 4px; }
 #vision-live .vision-row-actions { flex-wrap: wrap; }
+/* 第九轮：直播状态与重连提示同行，退避等待时间对用户可见。 */
+.vision-live-status { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.vision-live-status .vision-hint { margin-bottom: 0; }
 #vision-live button[aria-pressed='true'] { background: var(--app-accent-soft); border-radius: 8px; font-weight: 600; }
 .vision-classes { white-space: normal !important; max-width: 240px; }
 @media (prefers-reduced-motion: reduce) { .vision-tabs { scroll-behavior: auto; } }

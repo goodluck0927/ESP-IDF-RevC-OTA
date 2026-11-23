@@ -3,6 +3,7 @@ import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import '../styles/system.css'
 import { computed, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
+import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api, session } from '../stores/session'
 import { can, PERMISSION_LABELS, ROLE_LABELS } from '../permissions'
 import { stamp } from '../format'
@@ -12,9 +13,28 @@ const roles = ref([])
 const grants = ref([])
 const deviceCounts = ref({})
 const loading = ref(true)
-const error = ref('')
-const notice = ref('')
 const saving = ref(false)
+
+// 第十三轮：破坏性操作按 key 登记在飞状态，不同语义、不同用户互不阻塞；
+// 提示按来源分槽存放，不同操作的结果提示不会互相覆盖。
+const busyKeys = ref([])
+const busyTracker = createBusyTracker(keys => { busyKeys.value = keys })
+const messages = ref([])
+const messageStore = createMessageStore(list => { messages.value = list })
+
+// key 命名表：不同语义的操作必须使用不同的 key，否则会互相吞掉点击。
+// 表单保存：save-user。
+// 按用户细分：toggle-active:<id> / remove-user:<id> / reset-password:<id>。
+const LOAD_KEY = 'load'
+const SAVE_KEY = busyKeyFor('save-user')
+
+// 展示策略：操作结果优先，加载失败单独占一行。
+// 删除成功后紧随其后的刷新失败写进自己的提示位，不会盖掉「用户已删除」。
+const latestMessage = computed(() => {
+  const rows = messages.value.filter(row => row.source !== LOAD_KEY)
+  return rows.length ? rows[rows.length - 1] : null
+})
+const loadMessage = computed(() => messages.value.find(row => row.source === LOAD_KEY) || null)
 
 const draft = ref({
   name: '', displayName: '', role: 'sub_user', password: '', permissions: [],
@@ -28,13 +48,55 @@ const canAssign = computed(() => session.role === 'admin')
 const defaultGrants = computed(() => roles.value.find(role => role.id === 'sub_user')?.permissions || [])
 const canSave = computed(() => can(session, draft.value.id ? 'user:update' : 'user:create'))
 
+function isBusy(key) {
+  return busyKeys.value.includes(key)
+}
+
+function setMessage(source, kind, text) {
+  messageStore.set(source, kind, text)
+}
+
+// 每个操作只复位自己那条提示位，别的操作的未读提示保留。
+function clearMessage(source) {
+  messageStore.clear(source)
+}
+
+// 入口守卫：只检查"我自己"这个 key 有没有在跑。
+// 重入 → 给出可读提示；别的操作在跑 → 不阻止，允许并行。
+function beginOperation(key, label) {
+  if (!busyTracker.start(key)) {
+    setMessage(key, 'notice', `「${label}」正在执行中，请稍候再试。`)
+    return false
+  }
+  clearMessage(key)
+  return true
+}
+
+function endOperation(key) {
+  busyTracker.finish(key)
+}
+
+// 按钮进行中文案：只有正在跑的那一个按钮切换文案，同一行的其它按钮不受影响。
+function toggleActiveText(user) {
+  if (!isBusy(busyKeyFor('toggle-active', user.id))) return user.active === false ? '启用' : '停用'
+  return user.active === false ? '启用中…' : '停用中…'
+}
+
+function removeText(user) {
+  return isBusy(busyKeyFor('remove-user', user.id)) ? '删除中…' : '删除'
+}
+
+function resetPasswordText(user) {
+  return isBusy(busyKeyFor('reset-password', user.id)) ? '重置中…' : '重置密码'
+}
+
 function selectGrants(all) {
   draft.value.permissions = all ? grants.value.map(item => item.id) : []
 }
 
 async function load() {
   loading.value = true
-  error.value = ''
+  clearMessage(LOAD_KEY)
   try {
     const reply = await api('users')
     users.value = reply.users || []
@@ -42,7 +104,7 @@ async function load() {
     grants.value = reply.grants || []
     deviceCounts.value = reply.deviceCounts || {}
   } catch (e) {
-    error.value = e.message
+    setMessage(LOAD_KEY, 'error', e.message)
   } finally {
     loading.value = false
   }
@@ -62,8 +124,7 @@ function edit(user) {
 async function save() {
   if (saving.value) return
   saving.value = true
-  error.value = ''
-  notice.value = ''
+  clearMessage(SAVE_KEY)
   try {
     const payload = {
       name: draft.value.name,
@@ -74,67 +135,91 @@ async function save() {
     if (draft.value.password) payload.password = draft.value.password
     if (draft.value.id) await api(`users/${draft.value.id}`, payload, 'PATCH')
     else await api('users', payload)
-    notice.value = draft.value.id ? '用户已更新' : '用户已创建'
+    setMessage(SAVE_KEY, 'notice', draft.value.id ? '用户已更新' : '用户已创建')
     reset()
     await load()
   } catch (e) {
-    error.value = e.message
+    setMessage(SAVE_KEY, 'error', e.message)
   } finally {
     saving.value = false
   }
 }
 
+// 停用/启用：按"停用中…/启用中…"按钮文案反馈，同一用户的重复点击会被拦下。
 async function toggleActive(user) {
-  if (!window.confirm(`确定${user.active === false ? '启用' : '停用'}用户「${user.name}」吗？`)) return
+  const key = busyKeyFor('toggle-active', user.id)
+  if (!beginOperation(key, user.active === false ? '启用用户' : '停用用户')) return
+  if (!window.confirm(`确定${user.active === false ? '启用' : '停用'}用户「${user.name}」吗？`)) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`users/${user.id}`, { active: user.active === false }, 'PATCH')
+    setMessage(key, 'notice', `用户「${user.name}」已${user.active === false ? '启用' : '停用'}。`)
     await load()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
+  } finally {
+    endOperation(key)
   }
 }
 
+// 删除用户：确认弹窗与设备处理方式（移交 / 一并删除 / 解除归属）语义不变，
+// 只多一层"进行中"保护，避免重复提交出第二次删除。
 async function remove(user) {
+  const key = busyKeyFor('remove-user', user.id)
   const count = deviceCounts.value[user.id] || 0
   const handling = count > 0 ? deviceHandling.value : 'unassign'
   const target = handling === 'transfer' ? users.value.find(item => item.id === transferTarget.value) : null
   if (count > 0 && handling === 'transfer' && !target) {
-    error.value = '请选择接收设备的子用户。'
+    setMessage(key, 'error', '请选择接收设备的子用户。')
     return
   }
   const detail = count > 0
     ? `该用户拥有 ${count} 台设备，设备将${handling === 'transfer' ? `转移给「${target.displayName || target.name}」` : handling === 'delete' ? '一并删除' : '置为未归属'}。`
     : '该用户当前没有名下设备。'
-  if (!window.confirm(`确定删除用户「${user.name}」吗？${detail}`)) return
+  if (!beginOperation(key, '删除用户')) return
+  if (!window.confirm(`确定删除用户「${user.name}」吗？${detail}`)) {
+    endOperation(key)
+    return
+  }
   try {
     const body = count > 0 ? { deviceHandling: handling } : {}
     if (handling === 'transfer') body.transferTo = target.id
     await api(`users/${user.id}`, body, 'DELETE')
-    notice.value = '用户已删除'
+    // 删除结果先落位，随后的刷新失败写进自己的提示位，不会盖掉这条结果。
+    setMessage(key, 'notice', '用户已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
+  } finally {
+    endOperation(key)
   }
 }
 
 // 管理员重置口令后强制该账户下次登录修改，服务端会同时注销其旧会话。
+// 行内"重置密码"与"确认重置"两个入口共用同一个 key，任何一个都不会重复提交。
 async function resetPassword(user) {
   if (resetDraft.value.id !== user.id) {
     resetDraft.value = { id: user.id, name: user.name, password: '' }
     return
   }
-  if (resetDraft.value.password.length < 8) {
-    error.value = '新密码至少 8 位。'
-    return
-  }
-  if (!window.confirm(`确定重置「${user.name}」的密码吗？该用户需在下次登录后立即修改密码。`)) return
+  const key = busyKeyFor('reset-password', user.id)
+  if (!beginOperation(key, '重置密码')) return
   try {
+    if (resetDraft.value.password.length < 8) {
+      setMessage(key, 'error', '新密码至少 8 位。')
+      return
+    }
+    if (!window.confirm(`确定重置「${user.name}」的密码吗？该用户需在下次登录后立即修改密码。`)) return
     await api(`users/${user.id}/password`, { password: resetDraft.value.password })
-    notice.value = `已重置「${user.name}」的密码，该账户旧会话已失效`
+    setMessage(key, 'notice', `已重置「${user.name}」的密码，该账户旧会话已失效`)
     resetDraft.value = { id: '', name: '', password: '' }
     await load()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
+  } finally {
+    endOperation(key)
   }
 }
 
@@ -152,9 +237,9 @@ onMounted(load)
     </div>
 
     <p v-if="loading" class="blank" role="status">正在加载用户…</p>
-    <p v-else-if="error" class="blank bad" role="alert">{{ error }}</p>
+    <p v-else-if="latestMessage" class="blank" :class="latestMessage.kind === 'error' ? 'bad' : 'good'">{{ latestMessage.text }}</p>
     <p v-else-if="!users.length" class="blank">尚未创建子用户。点击下方「创建用户」开始分配设备。</p>
-    <p v-else-if="notice" class="blank good">{{ notice }}</p>
+    <p v-if="loadMessage" class="blank bad" role="alert">{{ loadMessage.text }}</p>
 
     <div v-if="users.length" class="user-table-wrap">
     <table class="system-table">
@@ -182,13 +267,13 @@ onMounted(load)
           <td>
             <div class="system-row-actions">
               <button v-if="user.manageable && can(session, 'user:update')" type="button" class="system-link" @click="edit(user)">编辑</button>
-              <button v-if="user.manageable && can(session, 'user:update')" type="button" class="system-link" @click="toggleActive(user)">{{ user.active === false ? '启用' : '停用' }}</button>
-              <button v-if="user.manageable && can(session, 'user:update')" type="button" class="system-link" @click="resetPassword(user)">重置密码</button>
-              <button v-if="user.manageable && can(session, 'user:delete')" type="button" class="system-danger" @click="remove(user)">删除</button>
+              <button v-if="user.manageable && can(session, 'user:update')" type="button" class="system-link" :disabled="isBusy(busyKeyFor('toggle-active', user.id))" @click="toggleActive(user)">{{ toggleActiveText(user) }}</button>
+              <button v-if="user.manageable && can(session, 'user:update')" type="button" class="system-link" :disabled="isBusy(busyKeyFor('reset-password', user.id))" @click="resetPassword(user)">{{ resetPasswordText(user) }}</button>
+              <button v-if="user.manageable && can(session, 'user:delete')" type="button" class="system-danger" :disabled="isBusy(busyKeyFor('remove-user', user.id))" @click="remove(user)">{{ removeText(user) }}</button>
             </div>
             <div v-if="resetDraft.id === user.id" class="system-reset">
               <input v-model="resetDraft.password" type="password" autocomplete="new-password" placeholder="新密码，至少 8 位" />
-              <button type="button" class="m-button small primary" @click="resetPassword(user)">确认重置</button>
+              <button type="button" class="m-button small primary" :disabled="isBusy(busyKeyFor('reset-password', user.id))" @click="resetPassword(user)">{{ isBusy(busyKeyFor('reset-password', user.id)) ? '重置中…' : '确认重置' }}</button>
               <button type="button" class="m-button small" @click="resetDraft = { id: '', name: '', password: '' }">取消</button>
             </div>
           </td>

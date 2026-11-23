@@ -1,8 +1,10 @@
 <script setup>
 import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import '../styles/patterns.css'
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
+import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
+import { isTabNavigationKey, nextTabIndex } from '../tabs-navigation.js'
 import { api } from '../stores/session'
 import { stamp } from '../format'
 
@@ -26,9 +28,64 @@ const STRATEGY_STATUS = { draft: '草稿', published: '已发布', disabled: '�
 
 const activeTab = ref('energy')
 const loading = ref(true)
-const error = ref('')
-const notice = ref('')
-const busy = ref('')
+
+// 运营操作状态：busy 只回答"谁在跑"，提示只回答"最近发生了什么"。
+// 两者都按操作 key 分槽，因此不同操作互不阻塞、提示也不会互相覆盖。
+const busyKeys = ref([])
+const busyTracker = createBusyTracker(keys => { busyKeys.value = keys })
+const messages = ref([])
+const messageStore = createMessageStore(list => { messages.value = list })
+const latestMessage = computed(() => messages.value[messages.value.length - 1] || null)
+
+// key 命名表：不同语义的操作必须使用不同的 key，否则会互相吞掉。
+// save-profile / save-strategy / create-ticket 是全局表单操作，
+// 其余按条目 id 细分（delete-profile:<id> / simulate:<id> / conflicts:<id> / publish:<id> / ticket:<id>）。
+const LOAD_KEY = 'load'
+
+function isBusy(key) {
+  return busyKeys.value.includes(key)
+}
+
+function setMessage(source, kind, text) {
+  messageStore.set(source, kind, text)
+}
+
+// 每个操作只复位自己那条提示位，别的操作的未读提示保留。
+function clearMessage(source) {
+  messageStore.clear(source)
+}
+
+// 入口守卫：只检查"我自己"这个 key 有没有在跑。
+// 重入 → 给出可读提示；别的操作在跑 → 不阻止，允许并行。
+function beginOperation(key, label) {
+  if (!busyTracker.start(key)) {
+    setMessage(key, 'notice', `「${label}」正在执行中，请稍候再试。`)
+    return false
+  }
+  clearMessage(key)
+  return true
+}
+
+function endOperation(key) {
+  busyTracker.finish(key)
+}
+
+// tablist 的 roving tabindex 与方向键导航：只有选中的 tab 可 Tab 到达，
+// 方向键在 tablist 内切换选中项并把焦点带走。
+const tabList = ref(null)
+
+async function onTabKeydown(event) {
+  if (!isTabNavigationKey(event.key)) return
+  // 方向键不应该同时让页面横向滚动。
+  event.preventDefault()
+  const current = TABS.findIndex(item => item.id === activeTab.value)
+  const target = nextTabIndex(current, event.key, TABS.length)
+  const next = TABS[target]
+  if (!next) return
+  activeTab.value = next.id
+  await nextTick()
+  tabList.value?.querySelector(`#ops-tab-${next.id}`)?.focus()
+}
 
 const energy = ref({ items: [], total: {}, reminders: [], groups: {}, note: '' })
 const profiles = ref([])
@@ -86,142 +143,135 @@ async function loadHealth() {
 
 async function loadAll() {
   loading.value = true
-  error.value = ''
+  clearMessage(LOAD_KEY)
   try {
     await Promise.all([loadEnergy(), loadStrategies(), loadTickets(), loadHealth()])
   } catch (e) {
-    error.value = e.message
+    setMessage(LOAD_KEY, 'error', e.message)
   } finally {
     loading.value = false
   }
 }
 
 async function saveProfile() {
-  if (busy.value) return
-  busy.value = 'profile'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('save-profile')
+  if (!beginOperation(key, '保存配置')) return
   try {
     await api('r7/energy/profiles', { ...profileForm.value })
-    notice.value = '能耗配置已保存。'
+    setMessage(key, 'notice', '能耗配置已保存。')
     profileForm.value = { deviceRole: '', name: '', deviceType: 'relay', ratedPowerW: 0, energyPrice: 0, flowLpm: 0, waterPrice: 0, region: '' }
     await loadEnergy()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function removeProfile(item) {
-  if (busy.value) return
-  if (!window.confirm(`确定删除「${item.name}」的能耗配置吗？`)) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('delete-profile', item.id)
+  if (!beginOperation(key, '删除能耗配置')) return
+  if (!window.confirm(`确定删除「${item.name}」的能耗配置吗？`)) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`r7/energy/profiles/${item.id}`, {}, 'DELETE')
-    notice.value = '能耗配置已删除。'
+    setMessage(key, 'notice', '能耗配置已删除。')
     await loadEnergy()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function publishStrategy(item) {
-  if (busy.value) return
-  if (!window.confirm(`发布后策略将对真实设备生效，确定发布「${item.name}」吗？`)) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('publish', item.id)
+  if (!beginOperation(key, '发布策略')) return
+  if (!window.confirm(`发布后策略将对真实设备生效，确定发布「${item.name}」吗？`)) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`r7/strategies/${item.id}/publish`, { confirmed: true })
-    notice.value = `策略「${item.name}」已发布。`
+    setMessage(key, 'notice', `策略「${item.name}」已发布。`)
     await loadStrategies()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function simulateStrategy(item) {
-  if (busy.value) return
-  busy.value = item.id
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('simulate', item.id)
+  if (!beginOperation(key, '策略模拟')) return
   try {
     const reply = await api(`r7/strategies/${item.id}/simulate`, {})
     const actions = (reply.actions || []).length
-    notice.value = `模拟完成：命中 ${reply.matched ?? 0} 条条件，将执行 ${actions} 个动作（模拟不会下发真实命令）。`
+    setMessage(key, 'notice', `模拟完成：命中 ${reply.matched ?? 0} 条条件，将执行 ${actions} 个动作（模拟不会下发真实命令）。`)
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function checkConflicts(item) {
-  if (busy.value) return
-  busy.value = item.id
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('conflicts', item.id)
+  if (!beginOperation(key, '冲突检查')) return
   try {
     const reply = await api(`r7/strategies/${item.id}/conflicts`)
     const list = reply.items || reply.conflicts || []
-    notice.value = list.length ? `发现 ${list.length} 处冲突：${list.map(row => row.message || row.reason).join('；')}` : '未发现冲突。'
+    setMessage(key, 'notice', list.length ? `发现 ${list.length} 处冲突：${list.map(row => row.message || row.reason).join('；')}` : '未发现冲突。')
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function createStrategy() {
-  if (busy.value) return
-  busy.value = 'strategy'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('save-strategy')
+  if (!beginOperation(key, '保存策略草稿')) return
   try {
     await api('r7/strategies', JSON.parse(JSON.stringify(strategyForm.value)))
-    notice.value = '策略草稿已保存，发布后才会对真实设备生效。'
+    setMessage(key, 'notice', '策略草稿已保存，发布后才会对真实设备生效。')
     await loadStrategies()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function createTicket() {
-  if (busy.value) return
-  busy.value = 'ticket'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('create-ticket')
+  if (!beginOperation(key, '创建工单')) return
   try {
     await api('r7/tickets', { ...ticketForm.value })
-    notice.value = '工单已创建。'
+    setMessage(key, 'notice', '工单已创建。')
     ticketForm.value = { title: '', type: 'manual', priority: 'normal', deviceRole: '', assignee: '', description: '' }
     await loadTickets()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function moveTicket(item, status) {
-  if (busy.value) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('ticket', item.id)
+  if (!beginOperation(key, '更新工单')) return
   try {
     await api(`r7/tickets/${item.id}`, { status })
-    notice.value = `工单已更新为「${TICKET_STATUS[status] || status}」。`
+    setMessage(key, 'notice', `工单已更新为「${TICKET_STATUS[status] || status}」。`)
     await loadTickets()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
@@ -240,17 +290,18 @@ onMounted(loadAll)
 
     <div v-liquid-glass class="glass-local-scene glass-content-tabs">
       <span class="glass-material" aria-hidden="true"></span>
-      <nav class="ops-tabs glass-tab-scroll" role="tablist" aria-label="运营视图切换">
-        <button v-for="tab in TABS" :key="tab.id" type="button" role="tab" :aria-selected="activeTab === tab.id" :class="{ 'is-active': activeTab === tab.id }" @click="activeTab = tab.id">
+      <nav ref="tabList" class="ops-tabs glass-tab-scroll" role="tablist" aria-label="运营视图切换" @keydown="onTabKeydown">
+        <button v-for="tab in TABS" :key="tab.id" :id="`ops-tab-${tab.id}`" type="button" role="tab" :aria-selected="activeTab === tab.id" :aria-controls="`ops-panel-${tab.id}`" :tabindex="activeTab === tab.id ? 0 : -1" :class="{ 'is-active': activeTab === tab.id }" @click="activeTab = tab.id">
           {{ tab.name }}
         </button>
       </nav>
     </div>
 
-    <p v-if="error" class="m-notice warning" role="alert">{{ error }}</p>
-    <p v-else-if="notice" class="m-notice" role="status" aria-live="polite">{{ notice }}</p>
+    <p v-if="latestMessage && latestMessage.kind === 'error'" class="m-notice warning" role="alert">{{ latestMessage.text }}</p>
+    <p v-else-if="latestMessage" class="m-notice" role="status" aria-live="polite">{{ latestMessage.text }}</p>
     <p v-if="loading" class="m-notice" role="status">正在加载运营数据…</p>
 
+    <div class="ops-panels" role="tabpanel" :id="`ops-panel-${activeTab}`" :aria-labelledby="`ops-tab-${activeTab}`">
     <template v-if="activeTab === 'energy'">
       <div class="ops-metrics">
         <article class="ops-metric"><span>用电估算</span><strong>{{ numberText(energy.total?.energyKwh) }} <em>kWh</em></strong></article>
@@ -285,7 +336,7 @@ onMounted(loadAll)
         <label class="ops-field ops-field--short"><span>电价 元/kWh</span><input v-model.number="profileForm.energyPrice" type="number" min="0" step="0.01" /></label>
         <label class="ops-field ops-field--short"><span>流量 L/min</span><input v-model.number="profileForm.flowLpm" type="number" min="0" step="0.1" /></label>
         <label class="ops-field ops-field--short"><span>水价 元/L</span><input v-model.number="profileForm.waterPrice" type="number" min="0" step="0.01" /></label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'profile'">保存配置</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('save-profile'))">保存配置</button>
       </form>
 
       <div class="ops-table-wrap">
@@ -299,7 +350,7 @@ onMounted(loadAll)
               <td>{{ item.ratedPowerW }} W</td>
               <td>{{ numberText((energy.items.find(row => row.deviceRole === item.deviceRole) || {}).energyKwh) }} kWh</td>
               <td>{{ numberText((energy.items.find(row => row.deviceRole === item.deviceRole) || {}).energyCost) }} 元</td>
-              <td><button type="button" class="ops-link" :disabled="busy === item.id" @click="removeProfile(item)">删除</button></td>
+              <td><button type="button" class="ops-link" :disabled="isBusy(busyKeyFor('delete-profile', item.id))" @click="removeProfile(item)">删除</button></td>
             </tr>
           </tbody>
         </table>
@@ -329,7 +380,7 @@ onMounted(loadAll)
         <label class="ops-field ops-field--short"><span>动作状态</span>
           <select v-model="strategyForm.actions[0].state"><option value="on">开启</option><option value="off">关闭</option></select>
         </label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'strategy'">保存草稿</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('save-strategy'))">保存草稿</button>
       </form>
 
       <div class="ops-cards">
@@ -341,9 +392,9 @@ onMounted(loadAll)
           </header>
           <p class="ops-note">{{ item.crop }} · {{ item.region || '未指定区域' }} · {{ item.schedule?.start }}-{{ item.schedule?.end }} · 版本 {{ item.version }}</p>
           <div class="ops-card-actions">
-            <button type="button" class="m-button small" :disabled="busy === item.id" @click="simulateStrategy(item)">模拟</button>
-            <button type="button" class="m-button small" :disabled="busy === item.id" @click="checkConflicts(item)">冲突检查</button>
-            <button type="button" class="m-button small primary" :disabled="busy === item.id" @click="publishStrategy(item)">发布</button>
+            <button type="button" class="m-button small" :disabled="isBusy(busyKeyFor('simulate', item.id))" @click="simulateStrategy(item)">模拟</button>
+            <button type="button" class="m-button small" :disabled="isBusy(busyKeyFor('conflicts', item.id))" @click="checkConflicts(item)">冲突检查</button>
+            <button type="button" class="m-button small primary" :disabled="isBusy(busyKeyFor('publish', item.id))" @click="publishStrategy(item)">发布</button>
           </div>
         </article>
       </div>
@@ -367,7 +418,7 @@ onMounted(loadAll)
         </label>
         <label class="ops-field ops-field--short"><span>设备角色</span><input v-model.trim="ticketForm.deviceRole" placeholder="可留空" /></label>
         <label class="ops-field ops-field--short"><span>负责人</span><input v-model.trim="ticketForm.assignee" placeholder="可留空" /></label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'ticket'">创建工单</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('create-ticket'))">创建工单</button>
       </form>
 
       <div class="ops-table-wrap">
@@ -382,9 +433,9 @@ onMounted(loadAll)
               <td>{{ item.deviceRole || '—' }}</td>
               <td>{{ stamp(item.createdAt) }}</td>
               <td class="ops-row-actions">
-                <button v-if="item.status === 'pending'" type="button" class="ops-link" :disabled="busy === item.id" @click="moveTicket(item, 'processing')">开始处理</button>
-                <button v-if="item.status === 'processing'" type="button" class="ops-link" :disabled="busy === item.id" @click="moveTicket(item, 'resolved')">标记已解决</button>
-                <button v-if="item.status === 'resolved'" type="button" class="ops-link" :disabled="busy === item.id" @click="moveTicket(item, 'closed')">关闭</button>
+                <button v-if="item.status === 'pending'" type="button" class="ops-link" :disabled="isBusy(busyKeyFor('ticket', item.id))" @click="moveTicket(item, 'processing')">开始处理</button>
+                <button v-if="item.status === 'processing'" type="button" class="ops-link" :disabled="isBusy(busyKeyFor('ticket', item.id))" @click="moveTicket(item, 'resolved')">标记已解决</button>
+                <button v-if="item.status === 'resolved'" type="button" class="ops-link" :disabled="isBusy(busyKeyFor('ticket', item.id))" @click="moveTicket(item, 'closed')">关闭</button>
               </td>
             </tr>
           </tbody>
@@ -412,6 +463,7 @@ onMounted(loadAll)
       </div>
       <p v-if="badHealth.length" class="ops-note">共 {{ badHealth.length }} 项需要关注；健康度只反映连接与回执等可解释指标，不会自动下发控制命令。</p>
     </template>
+    </div>
   </section>
 </template>
 

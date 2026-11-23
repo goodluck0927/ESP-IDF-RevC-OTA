@@ -129,22 +129,32 @@ export function withTimeout(promise, ms, onTimeout) {
 
 /**
  * 防重复提交包装器。锁定期间再次调用 fn 返回 undefined，不重复执行。
+ *
+ * 采用「代际锁」语义：每次真正执行都会拿到一个新的代际号。
+ * - release() 让当前代际失效并立即放行下一次调用；
+ * - 旧任务的 finally 只释放自己仍持有的那一代，晚到的 finally 不会误解锁后来启动的新任务；
+ * - 正常完成（resolve / reject）仍释放自己持有的锁，保证失败后可重试。
  * @returns {(...args: any[]) => Promise<any> | undefined}
  */
 export function guardDuplicate(fn) {
-  let running = false
+  let generation = 0
+  let locked = false
   const guarded = async (...args) => {
-    if (running) return undefined
-    running = true
+    if (locked) return undefined
+    locked = true
+    const own = ++generation
     try {
       return await fn(...args)
     } finally {
-      running = false
+      // 只有仍持有当前代际时才解锁，避免旧任务的 finally 解锁后来启动的新任务。
+      if (generation === own) locked = false
     }
   }
   /** 手动释放锁（例如操作取消后立即允许重试）。 */
   guarded.release = () => {
-    running = false
+    // 让当前代际失效：立即允许下一次调用，同时旧任务的 finally 不再能影响新任务。
+    generation += 1
+    locked = false
   }
   return guarded
 }

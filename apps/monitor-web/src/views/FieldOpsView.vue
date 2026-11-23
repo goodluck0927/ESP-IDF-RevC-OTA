@@ -3,6 +3,7 @@ import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import '../styles/patterns.css'
 import { computed, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
+import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api } from '../stores/session'
 import { stamp } from '../format'
 
@@ -22,9 +23,49 @@ const SEVERITY = { low: '低', medium: '中', high: '高' }
 
 const activeTab = ref('qr')
 const loading = ref(true)
-const error = ref('')
-const notice = ref('')
-const busy = ref('')
+
+// 第十二轮：进行中的操作按 key 追踪，不同语义、不同条目的操作互不阻塞；
+// 提示信息按来源分槽存放，不同操作的结果提示不会互相覆盖。
+const busyKeys = ref([])
+const busyTracker = createBusyTracker(keys => { busyKeys.value = keys })
+const messages = ref([])
+const messageStore = createMessageStore(list => { messages.value = list })
+const latestMessage = computed(() => messages.value[messages.value.length - 1] || null)
+
+// key 命名表：不同语义的操作必须使用不同的 key，否则会互相吞掉点击。
+// 全局表单操作：qr / scan / photo / photo-pick / task / route / checkin。
+// 按条目细分：delete-qr:<id> / delete-photo:<id> / annotate-photo:<id> /
+// open-task:<id> / move-task:<id> / update-item:<id> / skip-item:<id> /
+// escalate-item:<id> / delete-route:<id>。
+const LOAD_KEY = 'load'
+
+function isBusy(key) {
+  return busyKeys.value.includes(key)
+}
+
+function setMessage(source, kind, text) {
+  messageStore.set(source, kind, text)
+}
+
+// 每个操作只复位自己那条提示位，别的操作的未读提示保留。
+function clearMessage(source) {
+  messageStore.clear(source)
+}
+
+// 入口守卫：只检查"我自己"这个 key 有没有在跑。
+// 重入 → 给出可读提示；别的操作在跑 → 不阻止，允许并行。
+function beginOperation(key, label) {
+  if (!busyTracker.start(key)) {
+    setMessage(key, 'notice', `「${label}」正在执行中，请稍候再试。`)
+    return false
+  }
+  clearMessage(key)
+  return true
+}
+
+function endOperation(key) {
+  busyTracker.finish(key)
+}
 
 const codes = ref([])
 const scans = ref([])
@@ -64,10 +105,8 @@ async function loadRoutes() {
 }
 
 async function createRoute() {
-  if (busy.value) return
-  busy.value = 'route'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('route')
+  if (!beginOperation(key, '创建巡检路线')) return
   try {
     const stops = routeForm.value.stops.split('\n')
       .map(line => line.trim())
@@ -83,37 +122,37 @@ async function createRoute() {
         }
       })
     await api('r8/field-ops/routes', { ...routeForm.value, stops })
-    notice.value = '巡检路线已创建。'
+    setMessage(key, 'notice', '巡检路线已创建。')
     routeForm.value = { name: '', regionId: '', siteId: '', responsible: '', stops: '' }
     await loadRoutes()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function deleteRoute(item) {
-  if (busy.value) return
-  if (!window.confirm(`确定删除巡检路线「${item.name}」吗？历史签到记录会保留。`)) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('delete-route', item.id)
+  if (!beginOperation(key, '删除巡检路线')) return
+  if (!window.confirm(`确定删除巡检路线「${item.name}」吗？历史签到记录会保留。`)) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`r8/field-ops/routes/${item.id}`, { confirmed: true }, 'DELETE')
-    notice.value = '巡检路线已删除。'
+    setMessage(key, 'notice', '巡检路线已删除。')
     await loadRoutes()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function submitCheckin() {
-  if (busy.value) return
-  busy.value = 'checkin'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('checkin')
+  if (!beginOperation(key, '扫码签到')) return
   try {
     const reply = await api('r8/field-ops/checkin', {
       payload: checkinForm.value.payload.trim(),
@@ -121,44 +160,41 @@ async function submitCheckin() {
       itemId: checkinForm.value.itemId,
       position: checkinForm.value.position,
     })
-    notice.value = `签到成功：${reply.label || reply.target}，已绑定任务 ${reply.taskId}。`
+    setMessage(key, 'notice', `签到成功：${reply.label || reply.target}，已绑定任务 ${reply.taskId}。`)
     checkinForm.value.payload = ''
     await loadScans()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function skipItem(task, item) {
-  if (busy.value) return
+  const key = busyKeyFor('skip-item', item.id)
   const reason = String(skipReason.value[item.id] || '').trim()
   if (!reason) {
-    error.value = '请填写跳过原因，便于后续复核。'
+    setMessage(key, 'error', '请填写跳过原因，便于后续复核。')
     return
   }
-  busy.value = item.id
-  error.value = ''
+  if (!beginOperation(key, '跳过巡检项')) return
   try {
     await api(`r8/field-ops/tasks/${task.id}/items/${item.id}/skip`, { reason })
-    notice.value = '巡检项已跳过并记录原因。'
+    setMessage(key, 'notice', '巡检项已跳过并记录原因。')
     skipReason.value = { ...skipReason.value, [item.id]: '' }
     openTask.value = await api(`r8/field-ops/tasks/${task.id}`)
     await loadTasks()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function annotatePhoto(photo) {
-  if (busy.value) return
+  const key = busyKeyFor('annotate-photo', photo.id)
+  if (!beginOperation(key, '保存照片标注')) return
   const form = annotateForm.value[photo.id] || {}
-  busy.value = photo.id
-  error.value = ''
-  notice.value = ''
   try {
     await api(`r8/field-ops/photos/${photo.id}/annotate`, {
       severity: form.severity || 'medium',
@@ -171,31 +207,29 @@ async function annotatePhoto(photo) {
           return { x, y, w, h, label }
         }),
     })
-    notice.value = '照片标注已保存。'
+    setMessage(key, 'notice', '照片标注已保存。')
     await loadPhotos()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function escalateItem(task, item, kind) {
-  if (busy.value) return
-  busy.value = item.id
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('escalate-item', item.id)
+  if (!beginOperation(key, '升级巡检异常')) return
   try {
     const reply = await api(`r8/field-ops/tasks/${task.id}/items/${item.id}/escalate`, {
       kind,
       note: `巡检异常：${item.label || item.id}`,
     })
-    notice.value = reply.detail || (kind === 'alert' ? '已生成告警。' : '已生成运维工单。')
+    setMessage(key, 'notice', reply.detail || (kind === 'alert' ? '已生成告警。' : '已生成运维工单。'))
     await loadReport(task)
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
@@ -248,78 +282,78 @@ async function loadTasks() {
 
 async function loadAll() {
   loading.value = true
-  error.value = ''
+  clearMessage(LOAD_KEY)
   try {
     await Promise.all([loadQr(), loadScans(), loadPhotos(), loadTasks()])
     await loadRoutes()
     await loadReports()
   } catch (e) {
-    error.value = e.message
+    setMessage(LOAD_KEY, 'error', e.message)
   } finally {
     loading.value = false
   }
 }
 
 async function createQr() {
-  if (busy.value) return
-  busy.value = 'qr'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('qr')
+  if (!beginOperation(key, '生成二维码')) return
   try {
     const created = await api('field-ops/qr', { ...qrForm.value })
     qrPending.value = created
-    notice.value = '二维码已生成，可下载矢量图后打印张贴。'
+    setMessage(key, 'notice', '二维码已生成，可下载矢量图后打印张贴。')
     qrForm.value = { kind: 'device', target: '', label: '', region: '', site: '' }
     await loadQr()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function deleteQr(item) {
-  if (busy.value) return
-  if (!window.confirm(`确定删除二维码「${item.label}」吗？`)) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('delete-qr', item.id)
+  if (!beginOperation(key, '删除二维码')) return
+  if (!window.confirm(`确定删除二维码「${item.label}」吗？`)) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`field-ops/qr/${item.id}`, {}, 'DELETE')
-    notice.value = '二维码已删除。'
+    setMessage(key, 'notice', '二维码已删除。')
     await loadQr()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function submitScan() {
-  if (busy.value) return
-  busy.value = 'scan'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('scan')
+  if (!beginOperation(key, '扫码定位')) return
   try {
     const reply = await api('field-ops/scan', { payload: scanForm.value.payload.trim() })
-    notice.value = `扫码定位成功：${reply.label || reply.target || '目标'}。已记录本次操作。`
+    setMessage(key, 'notice', `扫码定位成功：${reply.label || reply.target || '目标'}。已记录本次操作。`)
     scanForm.value.payload = ''
     await loadScans()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function onPhotoPicked(event) {
   const file = event.target.files && event.target.files[0]
   if (!file) return
+  // 选文件与上传照片是两个不同的操作，提示也分槽存放，互不覆盖。
+  const key = busyKeyFor('photo-pick')
   if (file.size > 8 * 1024 * 1024) {
-    error.value = '照片不能超过 8MB，请压缩后再上传。'
+    setMessage(key, 'error', '照片不能超过 8MB，请压缩后再上传。')
     event.target.value = ''
     return
   }
-  error.value = ''
+  clearMessage(key)
   const reader = new FileReader()
   reader.onload = () => {
     const result = String(reader.result || '')
@@ -328,57 +362,55 @@ async function onPhotoPicked(event) {
     photoForm.value.filename = file.name
     photoForm.value.contentType = file.type || 'image/jpeg'
   }
-  reader.onerror = () => { error.value = '读取照片失败，请重新选择。' }
+  reader.onerror = () => { setMessage(key, 'error', '读取照片失败，请重新选择。') }
   reader.readAsDataURL(file)
 }
 
 async function uploadPhoto() {
-  if (busy.value) return
+  const key = busyKeyFor('photo')
   if (!photoForm.value.data) {
-    error.value = '请先选择现场照片。'
+    setMessage(key, 'error', '请先选择现场照片。')
     return
   }
   if (!photoForm.value.relatedId.trim()) {
-    error.value = '请填写关联对象 ID（设备、工单或巡检项）。'
+    setMessage(key, 'error', '请填写关联对象 ID（设备、工单或巡检项）。')
     return
   }
-  busy.value = 'photo'
-  error.value = ''
-  notice.value = ''
+  if (!beginOperation(key, '上传照片')) return
   try {
     await api('field-ops/photos', { ...photoForm.value })
-    notice.value = '现场照片已上传。'
+    setMessage(key, 'notice', '现场照片已上传。')
     photoForm.value = { relatedType: 'device', relatedId: '', note: '', data: '', filename: '', contentType: '' }
     if (photoInput.value) photoInput.value.value = ''
     await loadPhotos()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function deletePhoto(item) {
-  if (busy.value) return
-  if (!window.confirm('删除后照片进入软删除状态，操作会写入审计日志。确定删除吗？')) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('delete-photo', item.id)
+  if (!beginOperation(key, '删除现场照片')) return
+  if (!window.confirm('删除后照片进入软删除状态，操作会写入审计日志。确定删除吗？')) {
+    endOperation(key)
+    return
+  }
   try {
     await api(`field-ops/photos/${item.id}`, {}, 'DELETE')
-    notice.value = '照片已删除。'
+    setMessage(key, 'notice', '照片已删除。')
     await loadPhotos()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function createTask() {
-  if (busy.value) return
-  busy.value = 'task'
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('task')
+  if (!beginOperation(key, '创建巡检任务')) return
   try {
     const payload = {
       name: taskForm.value.name,
@@ -398,20 +430,19 @@ async function createTask() {
       ],
     }
     await api('field-ops/inspection/tasks', payload)
-    notice.value = '巡检任务已创建。'
+    setMessage(key, 'notice', '巡检任务已创建。')
     taskForm.value = { name: '', region: '', site: '', assignee: '', period: 'daily', targets: '', routeId: '' }
     await loadTasks()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function openTaskDetail(task) {
-  if (busy.value) return
-  busy.value = task.id
-  error.value = ''
+  const key = busyKeyFor('open-task', task.id)
+  if (!beginOperation(key, '查看巡检任务明细')) return
   try {
     try {
       openTask.value = await api(`r8/field-ops/tasks/${task.id}`)
@@ -419,41 +450,38 @@ async function openTaskDetail(task) {
       openTask.value = await api(`field-ops/inspection/tasks/${task.id}`)
     }
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function moveTask(task, action) {
-  if (busy.value) return
-  busy.value = task.id
-  error.value = ''
-  notice.value = ''
+  const key = busyKeyFor('move-task', task.id)
+  if (!beginOperation(key, '更新巡检任务状态')) return
   try {
     await api(`field-ops/inspection/tasks/${task.id}/state`, { action })
-    notice.value = `任务状态已更新为「${TASK_STATUS[action] || action}」。`
+    setMessage(key, 'notice', `任务状态已更新为「${TASK_STATUS[action] || action}」。`)
     openTask.value = null
     await loadTasks()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
 async function updateItem(task, item, status) {
-  if (busy.value) return
-  busy.value = item.id
-  error.value = ''
+  const key = busyKeyFor('update-item', item.id)
+  if (!beginOperation(key, '更新巡检项')) return
   try {
     await api(`field-ops/inspection/tasks/${task.id}/items/${item.id}`, { status })
     openTask.value = await api(`field-ops/inspection/tasks/${task.id}`)
     await loadTasks()
   } catch (e) {
-    error.value = e.message
+    setMessage(key, 'error', e.message)
   } finally {
-    busy.value = ''
+    endOperation(key)
   }
 }
 
@@ -483,8 +511,8 @@ onMounted(loadAll)
       </nav>
     </div>
 
-    <p v-if="error" class="m-notice warning" role="alert">{{ error }}</p>
-    <p v-else-if="notice" class="m-notice" role="status" aria-live="polite">{{ notice }}</p>
+    <p v-if="latestMessage && latestMessage.kind === 'error'" class="m-notice warning" role="alert">{{ latestMessage.text }}</p>
+    <p v-else-if="latestMessage" class="m-notice" role="status" aria-live="polite">{{ latestMessage.text }}</p>
     <p v-if="r8Notice" class="m-notice warning" role="status">{{ r8Notice }}</p>
     <p v-if="loading" class="m-notice" role="status">正在加载现场作业数据…</p>
 
@@ -501,7 +529,7 @@ onMounted(loadAll)
         <label class="field-input"><span>目标</span><input v-model.trim="qrForm.target" required placeholder="设备角色 / 摄像头 ID" /></label>
         <label class="field-input"><span>标签</span><input v-model.trim="qrForm.label" placeholder="打印在标签上的文字" /></label>
         <label class="field-input field-input--short"><span>区域</span><input v-model.trim="qrForm.region" placeholder="可留空" /></label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'qr'">生成二维码</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('qr'))">生成二维码</button>
       </form>
 
       <div v-if="qrPending" class="field-preview">
@@ -526,7 +554,7 @@ onMounted(loadAll)
               <td>{{ item.lastScanAt ? stamp(item.lastScanAt) : '从未扫码' }}</td>
               <td class="field-row-actions">
                 <button type="button" class="field-link" @click="downloadQr(item)">下载</button>
-                <button type="button" class="field-link" :disabled="busy === item.id" @click="deleteQr(item)">删除</button>
+                <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('delete-qr', item.id))" @click="deleteQr(item)">删除</button>
               </td>
             </tr>
           </tbody>
@@ -537,7 +565,7 @@ onMounted(loadAll)
     <template v-else-if="activeTab === 'scan'">
       <form class="field-form" @submit.prevent="submitScan">
         <label class="field-input field-input--wide"><span>扫码内容</span><input v-model.trim="scanForm.payload" required placeholder="粘贴二维码载荷或 field-ops:// 链接" /></label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'scan'">解析并记录</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('scan'))">解析并记录</button>
       </form>
       <div class="field-table-wrap">
         <table class="field-table">
@@ -571,7 +599,7 @@ onMounted(loadAll)
         <label class="field-input"><span>关联对象 ID</span><input v-model.trim="photoForm.relatedId" required placeholder="例如 relay-1" /></label>
         <label class="field-input"><span>备注</span><input v-model.trim="photoForm.note" placeholder="可留空" /></label>
         <label class="field-input field-input--short"><span>选择照片</span><input ref="photoInput" type="file" accept="image/jpeg,image/png,image/webp" @change="onPhotoPicked" /></label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'photo'">上传照片</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('photo'))">上传照片</button>
       </form>
       <p class="field-note field-note--block">仅支持 JPEG、PNG、WebP，单张不超过 8MB。删除为软删除并写入审计日志，子用户只能访问自己的现场资料。</p>
 
@@ -589,9 +617,9 @@ onMounted(loadAll)
             <label><span>问题标签</span><input v-model="annotateForm[item.id].tags" placeholder="标签用逗号分隔" /></label>
             <label><span>区域框</span><textarea v-model="annotateForm[item.id].regionsText" rows="2" placeholder="x,y,宽,高,标签；每行一个"></textarea></label>
             <label><span>标注备注</span><input v-model="annotateForm[item.id].note" placeholder="记录问题与处理建议" /></label>
-            <button type="button" class="field-link" :disabled="busy === item.id" @click="annotatePhoto(item)">保存标注</button>
+            <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('annotate-photo', item.id))" @click="annotatePhoto(item)">保存标注</button>
           </div>
-          <button type="button" class="field-link" :disabled="busy === item.id" @click="deletePhoto(item)">删除</button>
+          <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('delete-photo', item.id))" @click="deletePhoto(item)">删除</button>
         </figure>
       </div>
     </template>
@@ -606,7 +634,7 @@ onMounted(loadAll)
         </label>
         <label class="field-input"><span>巡检目标</span><input v-model.trim="taskForm.targets" placeholder="设备角色，逗号分隔" /></label>
         <label class="field-input"><span>关联路线</span><select v-model="taskForm.routeId"><option value="">自动匹配路线</option><option v-for="route in routes" :key="route.id" :value="route.id">{{ route.name }}</option></select></label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'task'">创建任务</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('task'))">创建任务</button>
       </form>
 
       <p class="field-note field-note--block">共 {{ tasks.length }} 个任务，其中 {{ pendingTasks.length }} 个待开始或进行中。</p>
@@ -623,9 +651,9 @@ onMounted(loadAll)
               <td><span class="pill" :class="statusPill(item.status)">{{ TASK_STATUS[item.status] || item.status }}</span></td>
               <td>{{ stamp(item.createdAt) }}</td>
               <td class="field-row-actions">
-                <button type="button" class="field-link" :disabled="busy === item.id" @click="openTaskDetail(item)">明细</button>
-                <button v-if="item.status === 'pending'" type="button" class="field-link" :disabled="busy === item.id" @click="moveTask(item, 'start')">开始</button>
-                <button v-if="item.status === 'in_progress'" type="button" class="field-link" :disabled="busy === item.id" @click="moveTask(item, 'complete')">完成</button>
+                <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('open-task', item.id))" @click="openTaskDetail(item)">明细</button>
+                <button v-if="item.status === 'pending'" type="button" class="field-link" :disabled="isBusy(busyKeyFor('move-task', item.id))" @click="moveTask(item, 'start')">开始</button>
+                <button v-if="item.status === 'in_progress'" type="button" class="field-link" :disabled="isBusy(busyKeyFor('move-task', item.id))" @click="moveTask(item, 'complete')">完成</button>
               </td>
             </tr>
           </tbody>
@@ -652,14 +680,14 @@ onMounted(loadAll)
             </div>
             <span class="pill" :class="statusPill(entry.status)">{{ ITEM_STATUS[entry.status] || entry.status }}</span>
             <div class="field-item-actions">
-              <button type="button" class="field-link" :disabled="busy === entry.id" @click="updateItem(openTask, entry, 'ok')">正常</button>
-              <button type="button" class="field-link" :disabled="busy === entry.id" @click="updateItem(openTask, entry, 'abnormal')">异常</button>
-              <button type="button" class="field-link" :disabled="busy === entry.id" @click="escalateItem(openTask, entry, 'alert')">转告警</button>
-              <button type="button" class="field-link" :disabled="busy === entry.id" @click="escalateItem(openTask, entry, 'ticket')">转工单</button>
+              <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('update-item', entry.id))" @click="updateItem(openTask, entry, 'ok')">正常</button>
+              <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('update-item', entry.id))" @click="updateItem(openTask, entry, 'abnormal')">异常</button>
+              <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('escalate-item', entry.id))" @click="escalateItem(openTask, entry, 'alert')">转告警</button>
+              <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('escalate-item', entry.id))" @click="escalateItem(openTask, entry, 'ticket')">转工单</button>
             </div>
             <div class="field-skip">
               <input v-model="skipReason[entry.id]" placeholder="跳过原因（必检项必填）" />
-              <button type="button" class="field-link" :disabled="busy === entry.id" @click="skipItem(openTask, entry)">跳过</button>
+              <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('skip-item', entry.id))" @click="skipItem(openTask, entry)">跳过</button>
             </div>
           </li>
         </ul>
@@ -680,7 +708,7 @@ onMounted(loadAll)
         <label class="field-input field-input--wide"><span>路线节点（每行：目标ID | 名称 | 开始 | 结束）</span>
           <textarea v-model="routeForm.stops" rows="4" placeholder="light-1 | 补光灯 | 08:00 | 08:20"></textarea>
         </label>
-        <button type="submit" class="m-button primary" :disabled="busy === 'route'">创建巡检路线</button>
+        <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('route'))">创建巡检路线</button>
       </form>
       <p class="field-note field-note--block">路线节点按顺序执行；时间窗格式为 HH:MM，开始时间必须早于结束时间。路线节点为必检项，跳过时必须填写原因。</p>
 
@@ -695,7 +723,7 @@ onMounted(loadAll)
               <td>{{ row.responsible || '—' }}</td>
               <td><span class="pill" :class="row.enabled ? 'good' : 'warn'">{{ row.enabled ? '已启用' : '已停用' }}</span></td>
               <td class="field-row-actions">
-                <button type="button" class="field-link" :disabled="busy === row.id" @click="deleteRoute(row)">删除</button>
+                <button type="button" class="field-link" :disabled="isBusy(busyKeyFor('delete-route', row.id))" @click="deleteRoute(row)">删除</button>
               </td>
             </tr>
           </tbody>
@@ -712,7 +740,7 @@ onMounted(loadAll)
           <label class="field-input field-input--short"><span>巡检任务 ID</span><input v-model.trim="checkinForm.taskId" required placeholder="任务 ID" /></label>
           <label class="field-input field-input--short"><span>巡检项 ID</span><input v-model.trim="checkinForm.itemId" placeholder="可留空自动匹配" /></label>
           <label class="field-input field-input--short"><span>位置</span><input v-model.trim="checkinForm.position" placeholder="位置描述" /></label>
-          <button type="submit" class="m-button primary" :disabled="busy === 'checkin'">扫码签到</button>
+          <button type="submit" class="m-button primary" :disabled="isBusy(busyKeyFor('checkin'))">扫码签到</button>
         </form>
       </section>
 

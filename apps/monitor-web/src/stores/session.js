@@ -76,7 +76,8 @@ function isReplayed(response) {
   }
 }
 
-export async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
+export async function api(path, body, method = body === undefined ? 'GET' : 'POST', { signal } = {}) {
+  if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
   const requestEpoch = sessionEpoch
   const command = path.startsWith('devices/')
   const dangerous = isDangerousPath(path, method)
@@ -89,6 +90,11 @@ export async function api(path, body, method = body === undefined ? 'GET' : 'POS
   }
   const started = Date.now()
   const controller = new AbortController()
+  const abortFromCaller = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', abortFromCaller)
+  }
   const timer = setTimeout(() => controller.abort(), upload ? 120_000 : command ? 50_000 : 5_000)
   const options = { credentials: 'same-origin', cache: 'no-store', signal: controller.signal, headers: {} }
   if (session.version) options.headers['X-Console-Version'] = session.version
@@ -130,6 +136,8 @@ export async function api(path, body, method = body === undefined ? 'GET' : 'POS
       ? { ...result, replayed: true }
       : result
   } catch (error) {
+    // 外部 signal 的取消属于调用方主动中止：保留原始 AbortError，不伪装成接口失败。
+    if (signal?.aborted && !(error instanceof ApiError)) throw error
     if (error instanceof ApiError) {
       if (error.category === 'network' || error.category === 'timeout') {
         recordRequest(path, Date.now() - started, false, error.category)
@@ -154,6 +162,7 @@ export async function api(path, body, method = body === undefined ? 'GET' : 'POS
     throw error
   } finally {
     clearTimeout(timer)
+    if (signal) signal.removeEventListener('abort', abortFromCaller)
   }
 }
 

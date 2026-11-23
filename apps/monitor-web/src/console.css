@@ -171,3 +171,18 @@ small {
     animation-delay: 0s !important;
   }
 }
+
+/* 切换内容和状态反馈采用一次性动效，首帧保持可读。 */
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell > :is(.workspace-view, .panel, .analysis-view) {
+    animation: content-appear 160ms ease-out;
+  }
+
+  .m-notice[role], .theme-toast:not(:empty) {
+    animation: content-appear 180ms ease-out;
+  }
+
+  @keyframes content-appear {
+    from { opacity: .92; }
+  }
+}

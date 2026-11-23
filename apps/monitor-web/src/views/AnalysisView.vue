@@ -1,6 +1,7 @@
 <script setup>
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
+import { isTabNavigationKey, nextTabIndex } from '../tabs-navigation.js'
 const EnvironmentTrend = defineAsyncComponent(() => import('../components/EnvironmentTrend.vue'))
 const ReconnectHint = defineAsyncComponent(() => import('../components/ui/ReconnectHint.vue'))
 const ReportView = defineAsyncComponent(() => import('./ReportView.vue'))
@@ -55,6 +56,23 @@ const TABS = [
   { id: 'trend', name: '趋势与异常', icon: 'trend' },
   { id: 'report', name: '报表中心', icon: 'file' },
 ]
+
+// tablist 的 roving tabindex 与方向键导航：只有选中的 tab 可 Tab 到达，
+// 方向键在 tablist 内切换选中项并把焦点带走。
+const tabList = ref(null)
+
+async function onTabKeydown(event) {
+  if (!isTabNavigationKey(event.key)) return
+  // 方向键不应该同时让页面横向滚动。
+  event.preventDefault()
+  const current = TABS.findIndex(item => item.id === tab.value)
+  const target = nextTabIndex(current, event.key, TABS.length)
+  const next = TABS[target]
+  if (!next) return
+  tab.value = next.id
+  await nextTick()
+  tabList.value?.querySelector(`#analysis-tab-${next.id}`)?.focus()
+}
 
 const RANGES = [
   { key: '10m', label: '最近 10 分钟', ms: 10 * 60_000 },
@@ -234,15 +252,18 @@ onMounted(async () => {
 
 <template>
   <div class="analysis-view">
-    <nav class="analysis-tabs" role="tablist" aria-label="数据分析子视图">
+    <nav ref="tabList" class="analysis-tabs" role="tablist" aria-label="数据分析子视图" @keydown="onTabKeydown">
       <button
         v-for="item in TABS"
         :key="item.id"
+        :id="`analysis-tab-${item.id}`"
         type="button"
         role="tab"
         class="analysis-tab"
         :class="{ selected: tab === item.id }"
         :aria-selected="tab === item.id"
+        :aria-controls="`analysis-panel-${item.id}`"
+        :tabindex="tab === item.id ? 0 : -1"
         @click="tab = item.id"
       >
         <UiIcon :name="item.icon" :size="16" />
@@ -258,6 +279,7 @@ onMounted(async () => {
       </span>
     </nav>
 
+    <div class="analysis-panels" role="tabpanel" :id="`analysis-panel-${tab}`" :aria-labelledby="`analysis-tab-${tab}`">
     <template v-if="tab === 'trend'">
     <section class="panel">
       <div class="panelhead">
@@ -437,6 +459,7 @@ onMounted(async () => {
       :devices="devices"
       :now="now"
     />
+    </div>
   </div>
 </template>
 
@@ -444,6 +467,12 @@ onMounted(async () => {
 .analysis-view {
   display: grid;
   gap: 16px;
+}
+/* tabpanel 包裹层：保持原先「多个面板之间 16px 间距」的排布。 */
+.analysis-panels {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
 }
 .analysis-tabs {
   display: flex;

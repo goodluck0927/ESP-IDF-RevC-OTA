@@ -6,6 +6,8 @@ import { api } from '../stores/session'
 import { deviceStatus, endpoint, fields, number, stamp } from '../format'
 import { describeCoverage, detectAnomalies, summarizeSeries } from '../analysis/summary.js'
 import { useDashboardSource } from '../analysis/source.js'
+// 导出层的转义逻辑独立成纯函数：CSV 负责引用与公式注入防护，HTML 负责文本节点转义。
+import { buildCsvDocument, buildHtmlTable as renderHtmlTable } from '../report-export.js'
 
 const props = defineProps({
   dashboard: { type: Object, default: () => ({}) },
@@ -93,11 +95,6 @@ const coveredDevices = computed(() => devices.value.map((item) => ({
   status: deviceStatus(item),
 })))
 
-function csvCell(value) {
-  const text = value === null || value === undefined ? '' : String(value)
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-}
-
 function buildCsv() {
   const rows = [
     ['接收时间 (UTC)', '本地时间', '采集端点', '设备', '指标', '数值', '单位', '阈值下限', '阈值上限'],
@@ -134,7 +131,7 @@ function buildCsv() {
   rows.push(['时间范围', summary.value.range?.text || ''])
   rows.push(['数据来源', summary.value.source || ''])
   rows.push(['覆盖设备数', coveredDevices.value.length])
-  return '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n')
+  return buildCsvDocument(rows)
 }
 
 function triggerDownload(blob, filename) {
@@ -202,11 +199,14 @@ function exportCsv() {
 
 function buildHtmlTable() {
   const head = ['接收时间 (UTC)', '本地时间', '指标', '数值', '单位']
-  const body = series.value.map(([time, value]) => {
-    const row = [new Date(time).toISOString(), stamp(time), metricInfo.value[0], Number.isFinite(value) ? value : '', metricInfo.value[1]]
-    return `<tr>${row.map((cell) => `<td>${csvCell(cell)}</td>`).join('')}</tr>`
-  }).join('')
-  return `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body><table><thead><tr>${head.map((cell) => `<th>${cell}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></body></html>`
+  const rows = series.value.map(([time, value]) => [
+    new Date(time).toISOString(),
+    stamp(time),
+    metricInfo.value[0],
+    Number.isFinite(value) ? value : '',
+    metricInfo.value[1],
+  ])
+  return renderHtmlTable(head, rows)
 }
 
 function exportExcel() {

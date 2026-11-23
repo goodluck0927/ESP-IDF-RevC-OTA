@@ -2,29 +2,68 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { liquidGlass as vLiquidGlass } from '../../liquid-glass'
 import { BASE_COMMANDS, filterCommands } from '../../command-palette.js'
+import { captureFocus, restoreFocus } from '../../focus-restore.js'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
+  // 会话内的动态目标命令（设备、场景）：与静态导航命令合并后统一过滤。
+  dynamicCommands: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['close', 'select'])
 
 const query = ref('')
 const activeIndex = ref(0)
 const inputRef = ref(null)
+const listRef = ref(null)
+// 打开面板前的活动元素：面板关闭后把焦点还回去。
+let trigger = null
 
-const commands = computed(() => filterCommands(BASE_COMMANDS, query.value))
+// 结果条数上限：静态导航之外还要留出设备与场景的展示空间。
+const RESULT_LIMIT = 24
+
+// 静态导航与动态目标合并后按 id 去重；静态在前，动态目标不会覆盖静态条目。
+const mergedCommands = computed(() => {
+  const seen = new Set()
+  const merged = []
+  for (const command of [...BASE_COMMANDS, ...props.dynamicCommands]) {
+    if (!command?.id || seen.has(command.id)) continue
+    seen.add(command.id)
+    merged.push(command)
+  }
+  return merged
+})
+
+const commands = computed(() => filterCommands(mergedCommands.value, query.value, RESULT_LIMIT))
 
 watch(() => props.open, async open => {
   if (open) {
     query.value = ''
     activeIndex.value = 0
+    // 先记住打开前的活动元素，再把焦点移进搜索框。
+    trigger = captureFocus()
     await nextTick()
     inputRef.value?.focus()
   }
 })
 
+// 关闭后归还焦点：Esc、点击遮罩、执行命令三条路径都收敛到 props.open 变为 false，这里只恢复一次。
+// 用 post 刷新，等 DOM 补丁完成再判断元素是否已被卸载（执行命令切换工作区后原触发控件可能已不在文档中）。
+watch(() => props.open, open => {
+  if (open) return
+  const previous = trigger
+  trigger = null
+  restoreFocus(previous)
+}, { flush: 'post' })
+
 watch(commands, () => {
   activeIndex.value = 0
+})
+
+// 结果变长时列表可滚动：键盘长按 ↓ 时把当前选中项滚进可视区，
+// 避免选中看不见的那一项。
+watch(activeIndex, async () => {
+  await nextTick()
+  listRef.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
 })
 
 function choose(command) {
@@ -57,7 +96,12 @@ function onBackdropKeydown(event) {
 }
 
 onMounted(() => window.addEventListener('keydown', onGlobalKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKey)
+  // 面板被整体卸载时（例如功能开关被关掉）同样把焦点还回去，避免焦点掉到页面根部。
+  restoreFocus(trigger)
+  trigger = null
+})
 
 function onGlobalKey(event) {
   if (!props.open) return
@@ -79,7 +123,7 @@ function onGlobalKey(event) {
         aria-label="搜索命令"
         @keydown="onKeydown"
       />
-      <ul role="listbox" aria-label="命令结果">
+      <ul ref="listRef" role="listbox" aria-label="命令结果">
         <li
           v-for="(command, index) in commands"
           :key="command.id"

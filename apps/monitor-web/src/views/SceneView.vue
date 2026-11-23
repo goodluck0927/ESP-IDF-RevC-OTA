@@ -1,7 +1,8 @@
 <script setup>
 import { liquidGlass as vLiquidGlass } from '../liquid-glass'
-import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
+import { isTabNavigationKey, nextTabIndex } from '../tabs-navigation.js'
 const RuleChain = defineAsyncComponent(() => import('./RuleChain.vue'))
 const NotifyView = defineAsyncComponent(() => import('./NotifyView.vue'))
 const SceneEditor = defineAsyncComponent(() => import('../components/scene/scene-editor.vue'))
@@ -53,8 +54,26 @@ const sections = [
   { id: 'notify', name: '通知与值班', description: '告警生命周期、通知策略与值班记录' },
 ]
 
+// tablist 的 roving tabindex 与方向键导航：只有选中的 tab 可 Tab 到达，
+// 方向键在 tablist 内切换选中项并把焦点带走。
+const tabList = ref(null)
+
+async function onTabKeydown(event) {
+  if (!isTabNavigationKey(event.key)) return
+  // 方向键不应该同时让页面横向滚动。
+  event.preventDefault()
+  const current = sections.findIndex(item => item.id === section.value)
+  const target = nextTabIndex(current, event.key, sections.length)
+  const next = sections[target]
+  if (!next) return
+  section.value = next.id
+  await nextTick()
+  tabList.value?.querySelector(`#automation-tab-${next.id}`)?.focus()
+}
+
 watch(() => props.context.metric, metric => {
-  if (metric) section.value = 'rules'
+  // 深链同时指向场景时以场景为准：场景页优先，避免被 metric 切到规则链。
+  if (metric && !props.context?.scene) section.value = 'rules'
 }, { immediate: true })
 
 const selected = computed(() => scenes.value.find(scene => scene.id === selectedId.value) || null)
@@ -117,6 +136,7 @@ async function loadScenes() {
   try {
     const reply = await api('scenes')
     applyPayload(reply)
+    applyRouteScene()
   } catch (e) {
     backendError.value = e.message
     scenes.value = []
@@ -154,6 +174,28 @@ function selectScene(scene) {
   error.value = ''
   notice.value = ''
 }
+
+// 深链场景落地：URL 里的 scene 命中已有场景时自动选中；未命中则保持原有默认状态。
+// 只在第一次命中时应用，避免后续刷新把用户手动改选的场景改回去。
+let routeSceneApplied = false
+function applyRouteScene() {
+  if (routeSceneApplied) return
+  const id = props.context?.scene
+  if (!id) return
+  const scene = scenes.value.find(item => item.id === id)
+  if (!scene) return
+  routeSceneApplied = true
+  selectScene(scene)
+  // 深链场景可能落在搜索结果之外：清掉搜索词并停在场景页，保证它可见。
+  section.value = 'scenes'
+  sceneSearch.value = ''
+}
+
+// 深链场景随 URL 变化（含浏览器前进/后退）时重新落地一次。
+watch(() => props.context?.scene, id => {
+  routeSceneApplied = false
+  if (id) applyRouteScene()
+})
 
 function newScene() {
   selectedId.value = ''
@@ -313,13 +355,16 @@ onMounted(async () => {
 <template>
   <div v-liquid-glass class="glass-local-scene glass-content-tabs">
     <span class="glass-material" aria-hidden="true"></span>
-    <nav class="automation-tabs glass-tab-scroll" role="tablist" aria-label="自动化中心子功能">
+    <nav ref="tabList" class="automation-tabs glass-tab-scroll" role="tablist" aria-label="自动化中心子功能" @keydown="onTabKeydown">
       <button
         v-for="item in sections"
         :key="item.id"
+        :id="`automation-tab-${item.id}`"
         type="button"
         role="tab"
         :aria-selected="section === item.id"
+        :aria-controls="`automation-panel-${item.id}`"
+        :tabindex="section === item.id ? 0 : -1"
         :class="{ 'is-active': section === item.id }"
         @click="section = item.id"
       >
@@ -329,7 +374,13 @@ onMounted(async () => {
     </nav>
   </div>
 
-  <section class="panel glass-scene-panel" v-if="section === 'scenes'">
+  <section
+    class="panel glass-scene-panel"
+    v-if="section === 'scenes'"
+    role="tabpanel"
+    :id="`automation-panel-${section}`"
+    :aria-labelledby="`automation-tab-${section}`"
+  >
     <div class="panelhead">
       <div>
         <h2>自动化场景中心</h2>
@@ -476,8 +527,20 @@ onMounted(async () => {
     </div>
   </section>
 
-  <RuleChain v-else-if="section === 'rules'" :metric="context.metric" :source-device="context.device" />
-  <NotifyView v-else />
+  <RuleChain
+    v-else-if="section === 'rules'"
+    :metric="context.metric"
+    :source-device="context.device"
+    role="tabpanel"
+    :id="`automation-panel-${section}`"
+    :aria-labelledby="`automation-tab-${section}`"
+  />
+  <NotifyView
+    v-else
+    role="tabpanel"
+    :id="`automation-panel-${section}`"
+    :aria-labelledby="`automation-tab-${section}`"
+  />
 </template>
 
 <style scoped>
