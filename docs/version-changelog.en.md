@@ -20,7 +20,7 @@ Record one line per version upgrade using the fields below. **Always append new 
 | Changes | Key changes in this version vs. the previous one | Added CO2 threshold alarm, etc. |
 | Compatibility target | Chip / board / partition layout | `esp32c3 / revc-v1 / legacy-c3-4m-v1` |
 | Status | `published` / `activated` / `applied` / `rolled_back` | `activated` |
-| Operator | Person who performed the publish/activation | `goodluck` |
+| Operator | Person who performed the publish/activation | `authorized operator` |
 
 > **Status values:**
 > - published: firmware uploaded to OTA server storage, device has not received it yet
@@ -62,16 +62,16 @@ The following is the release history actually recorded by the platform (data com
 | 0.1.32 | revc-m1-0.1.32-r1 | 2026-11-19 | 10:19 | official | TBD | published | TBD |
 | **0.1.33** | **revc-m1-0.1.33-r1** | **2026-11-20** | **13:17** | **official** | **Real OTA upgrade loop closed: device reported applied; telemetry recovered** | **applied** | **TBD** |
 
-## 4. Current Active Version
+## 4. Last Recorded Active Version
 
 | Item | Value |
 | --- | --- |
-| Current active version | **0.1.33** |
-| Current active release ID | revc-m1-0.1.33-r1 |
+| Active version at verification | **0.1.33** |
+| Active release ID at verification | revc-m1-0.1.33-r1 |
 | Activation time | 2026-11-20 13:17 |
 | Compatibility target | esp32c3 / revc-v1 / legacy-c3-4m-v1 |
 
-> This version completed a real upgrade on 2026-11-20; the device reported `applied`, platform telemetry recovered, and it is the current online running version.
+> This version completed a real upgrade on 2026-11-20; the device reported `applied`, platform telemetry recovered. This is a historical observation. Query active and the actual running firmware again before an update. A local 0.1.34 candidate was prepared and device verification is pending.
 
 ## 5. How to Use
 
@@ -85,6 +85,5 @@ The following is the release history actually recorded by the platform (data com
 
 - The version number must be **exactly consistent** with the app descriptor version inside the firmware image and the `version` in the manifest.
 - Under the same compatibility target, **version numbers must not repeat** (the database enforces a unique constraint on `chip + board_id + partition_layout + artifact_type + version`).
-- Historical records are **append-only**; corrections are reflected by adding a note row or a rollback status.
+- Append new versions in order. Fill in verified milestones in the existing row and add a note when correcting historical data.
 - This document contains no real credentials, device IDs, or firmware bytes; it records version and change information only.
-

@@ -2,6 +2,8 @@
 
 Language / 语言：**English** · [简体中文](项目设计文档.md)
 
+Start with the [Project User Guide](project-user-guide.en.md) for everyday operations. In this engineering baseline, see section 3 for system connections, sections 4–5 for hardware and acquisition, sections 7–8 for messaging and acknowledgments, and sections 16–17 for OTA and settings security. See the overview and changelogs for deployment and verification status.
+
 | Attribute | Convention |
 | --- | --- |
 | Document purpose | Project design baseline combining product requirements, architecture, detailed contracts, and acceptance criteria |

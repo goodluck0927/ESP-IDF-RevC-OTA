@@ -6,6 +6,8 @@ Languages: [中文](./README.md) | **English**
 
 Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
 
+See the [Web Changelog](../../docs/web-changelog.en.md) for releases and remaining verification.
+
 ## Scope
 
 - `Dashboard.vue`: latest readings, relay acknowledgements, link state, and time trends.

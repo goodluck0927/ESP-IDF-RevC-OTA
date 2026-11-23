@@ -1,308 +1,76 @@
 # Project User Guide
 
-Language / 语言：**English** · [简体中文](项目使用说明书.md)
+[简体中文](项目使用说明书.md)
 
-This guide is for operators and maintainers. It explains how to use the monitoring web page to view devices, operate relays, configure rules, and perform an OTA upgrade. All addresses, accounts, credentials, device identifiers, and release information are placeholders or synthetic examples; real values must stay in restricted configuration in the deployment environment.
+Start by signing in and checking a reading in Live Monitoring. Device control, rule editing, and firmware updates require the appropriate permissions. The bold Chinese labels below match the repository UI. An older deployment may use different labels.
 
-## 1. Scope
+## 1. Sign in and find a device
 
-This project includes:
+1. Ask your administrator for the console's HTTPS address, account, and initial password. Open that address in your browser.
+2. Sign in. If the console asks you to change your password, follow the prompt and sign in again.
+3. Open **实时监控 → 设备总览** (Live Monitoring → Device Overview). Find the device or sensor by name. Check its reading, last update time, and connection status.
+4. A changing timestamp means the platform is receiving updates. If the data is stale, timed out, missing, or disconnected, note the device name, reading, and last update time. Treat missing data as unknown.
+5. Visit **实时监控 → 运行提醒** for connection, reading, and control warnings. The bell opens notifications. Sign out from the account menu when finished.
 
-- Five RS485 acquisition endpoints.
-- Three independent relay targets: lamp 1, lamp 2, and the fan.
-- The monitoring web page, backend APIs, OTA adapter layer, and OTA release service.
+The sidebar shows enabled features you have permission to use. Ask an administrator to check your permissions, device ownership, and feature settings if a menu or device is missing. The OTA menu is for administrators only.
 
-“Online” in the web page means a valid status has been received recently. It does not mean device power, load, or physical action has been confirmed on site.
+## 2. Switch a lamp or fan
 
-## 2. Getting Started
+1. Confirm that operating the load is safe. Open **实时监控 → 设备总览**, select the intended lamp or fan by name, and make sure it has a fresh online reading.
+2. Use that device's toggle. Keep the same target selected and wait for a result before operating it again.
+3. On success, check the reported state. If someone is on site, ask them to verify that the physical load changed. The acknowledgment comes from the device. The attached load can still lose power or fail.
+4. On timeout or failure, open **实时监控 → 操作记录**. Check the target, time, acknowledgment, and current state before retrying. Check power, networking, and the messaging connection if the device is offline.
 
-### 2.1 Open the Page
+To register a relay, a maintainer opens **实时监控 → 设备管理 → 登记新设备**. Use the approved installation details for the device ID, display name, MQTT broker address and port, dedicated channel, device identifier, client ID, board MAC, login, GPIO pin, and active level. Confirm GPIO and active level with the hardware owner. Set the region and position from the installation record. Click **添加设备** and wait for a valid report before testing controls. Keep operational records redacted and enter credentials only in the authorized form.
 
-Use the entry provided by operations:
+## 3. Inspect trends and export reports
 
-```text
-http(s)://<frontend-host>/
-```
+1. Open **实时监控 → 历史曲线** for roughly the last ten minutes of readings collected during the current service run.
+2. Open **数据分析 → 趋势与异常** to select a longer time range, device, or metric. The available history depends on saved data. Gaps indicate missing readings.
+3. For an anomaly, check the source endpoint and time. If the page links to rules for that metric, follow the link and verify the threshold, target, and previous acknowledgments.
+4. Open **数据分析 → 报表中心**, choose a time range and report contents, and export using an available format. Open the downloaded file and check the range, columns, and sample coverage.
 
-Use HTTPS in production. Sign in with the management account provided by the deployment. The password is generated during deployment and stored in a restricted file; it is not passed in documentation, screenshots, or tickets.
+## 4. Create an automation rule
 
-### 2.2 Sign-in State
+This example demonstrates the form with “turn on lamp 1 when one light sensor reads under 200 lx.” Use an approved threshold for your installation.
 
-- After refreshing the page, a valid session can continue viewing.
-- After signing out, the page returns to the login page and protected APIs return `401`.
-- The browser does not store the service token and does not display OTA service credentials.
+1. Open **自动化中心** (Automation) and select **规则链**. In the new rule form, choose **条件字段** (condition field). If two light endpoints are available, select the intended endpoint and verify the source shown below the form.
+2. Choose `<`, enter the threshold in the unit shown, select **目标设备** (target), and pick **执行动作** (action). Read the resulting sentence back before proceeding.
+3. Click **加入待应用更改** to stage the rule. Review the pending additions, removals, changes to enabled status, and order. Click **应用更改** to save. Resolve conflicts before applying changes, especially when overlapping thresholds can switch the same device both on and off.
+4. Use **模拟测试** on a controlled test target and review the simulation timeline. Once the rule is enabled, check **自动触发记录** and the relay acknowledgment. To pause a rule, toggle its enabled state and apply the change.
 
-## 3. Device Overview
+Scenes group several actions. Check each target and action before the first test. For schedules and notifications, check the saved configuration and subsequent records in the relevant screen.
 
-The device overview shows per device:
+## 5. Find other everyday features
 
-- The latest reading or switch state.
-- Online, stale, reporting timeout, or not connected.
-- Arrival interval, `p95GapMs`, session changes, and clock rollbacks.
-- The latest operation acknowledgement and operation record.
+| Task | Where to go and what to check |
+| --- | --- |
+| Review sites and regions | **平台总览**. Select a site or region you can access and verify the scope of the comparison and device list. |
+| Review energy, water, and health | **运营与维护 → 能耗与用水 / 设备健康度**. Usage figures are estimates based on runtime and configured ratings. Check coverage. Health reflects signals such as connectivity and acknowledgments. Calibration records save references and factors while ingestion continues to use raw readings. |
+| Test a greenhouse strategy or track a ticket | **运营与维护 → 温室策略 / 运维工单**. Check conflicts, then simulate, publish, or roll back. Simulation sends no commands. The greenhouse strategy has no background scheduler in this implementation. Track tickets by assignee and status. |
+| Scan, take photos, and inspect a site | **现场作业**. Open the intended task or route, use **扫码记录** to check in against it, follow the required checkpoints, and enter a reason for skips. Attach evidence in **现场照片**, then review **巡检报告**. |
+| Check live video and detection events | **视觉智能 → 摄像头链路 / 视觉事件**. Check for a recent live frame, then check inference separately. A paused or unavailable model, occlusion, or low confidence leaves a device state unknown. Review the original frame and timestamp before confirming an event or marking a false or missed detection. |
+| Manage users and permissions | **用户管理** shows subordinate users, roles, and device ownership. **我的账户** lets you change your password or revoke a session. |
+| Check logs, settings, and themes | **系统管理** opens settings, role, and audit tabs according to your privileges. Confirm the save message when changing a theme. Operators coordinate recovery drills, actual recovery, and bulk control with the site lead. |
+| Update C3 firmware | Administrators use **系统管理 → OTA 升级**. Follow the dedicated manual to prepare the application image and manifest, verify the target, and check device reports. [OTA Upgrade Manual](ota-upgrade-manual.en.md) |
 
-### 3.1 Relay Operation
+## 6. Change your password and set up two-step verification
 
-1. In Device Management, select lamp 1, lamp 2, or the fan.
-2. Confirm the device is online and its reporting is fresh.
-3. Click “On” or “Off”.
-4. Wait for the board acknowledgement; only an acknowledgement matching the current command ID counts as confirmation.
-5. Physical load still requires on-site verification; the web acknowledgement only confirms the logical output path.
+- In **我的账户** (My Account), enter your current password and the new password twice. The new password must have at least eight characters and both entries must match. Follow the prompt to sign in again after the change succeeds.
+- Administrators set up two-step verification before writing settings, controlling devices, or running OTA. Open **我的账户 → 两步验证** and click **开启两步验证**. Add the displayed secret to your phone authenticator and store your one-time recovery codes offline. Enter the six-digit code and click **确认并开启**. Once enabled, the next sign-in asks for a code.
+- In **我的账户 → 登录会话**, distinguish the current session from other sessions, then revoke the session for a device you no longer trust. Revoking your current session signs you out.
 
-If the device has no valid status beyond the freshness threshold, the switch button is disabled and the card shows “reporting timeout” or “awaiting confirmation”. Do not click repeatedly.
+## 7. Troubleshoot common problems
 
-### 3.2 History Charts
-
-- Select an endpoint and metric.
-- Select a 1-, 5-, or 10-minute range.
-- Review value, unit, receive time, and quality.
-- After exporting CSV, reconcile by receive time, endpoint, metric, value, and unit.
-
-The history window is a short rolling window of the monitoring service; it re-accumulates after a service restart. Long-term history is based on records in the database.
-
-## 4. Device Management
-
-Device management is used to search and view registered devices. Do not paste device passwords, MQTT passwords, or private keys into the web page.
-
-When maintaining device bindings, confirm:
-
-- Device ID, client ID, and topics do not overlap.
-- Roles match the physical devices.
-- Recent acknowledgements from the target board match the operation target.
-- For any board replacement, complete backup, independent binding, and no-load verification first.
-
-## 5. Rule Chain
-
-The rule chain can save simple sensor threshold rules, for example:
-
-```text
-When CO2 > <threshold>, set <relay role> to on
-```
-
-After a rule is saved, the server persists it. Only samples with `quality=good` and valid values participate in evaluation. Before triggering an action, the system still checks:
-
-- Rule source and target permissions.
-- Target binding.
-- Target device online status and recent acknowledgements.
-- Per-device command lock.
-
-Rule action success, timeout, and failure are all recorded as acknowledgements. Physical rule triggering, mode leases, cooldown, and conflict arbitration have not all been accepted yet, so do not treat the rule chain as a closed-loop safety interlock.
-
-### 5.1 Shadow Rule Validation
-
-The rule shadow evaluator calculates leases, held conditions, cooldowns, and conflict outcomes only; it sends no relay or firmware commands. Use it for tests and rehearsals, and never treat synthetic actions as device acknowledgements. Real automation acceptance still requires device protocols, mode leases, and field safety conditions.
-
-## 6. OTA Web Operations
-
-For the full OTA upgrade procedure, troubleshooting, and CLI publishing, see the [OTA Upgrade Operation Manual](ota-upgrade-manual.en.md).
-
-OTA has four stages:
-
-1. **Local preflight**: inspect `app.bin` and the manifest in browser memory.
-2. **Publish and store**: upload the candidate artifact to the OTA backend without changing the device target.
-3. **Activate pointer**: move the `active` pointer of a compatible target to the candidate version.
-4. **Device application**: the device downloads, verifies, restarts, and reports `applied`.
-
-`publish` succeeding does not mean the device received the file; `activate` succeeding does not mean the device is running the new version.
-
-### 6.1 Prepare Artifacts
-
-Prepare:
-
-- Application image `app.bin`.
-- A manifest generated from the same build as the image.
-- The current `active` version or confirmation that it was never activated.
-- A known rollback version with its `app.bin` and manifest.
-
-Confirm `chip`, `board_id`, and `partition_layout` match exactly. App OTA across partition layouts is not allowed.
-
-### 6.2 Manifest Requirements
-
-The manifest is strict JSON and only allows:
-
-```text
-schema_version, release_id, artifact_type, version,
-chip, board_id, partition_layout,
-config_schema_min, config_schema_max,
-min_bootstrap_version, files
-```
-
-`files` may contain only one `app.bin`, and its `size` and `sha256` must match the real image. Generate it with `revc-ota pack` to avoid manual entry.
-
-### 6.3 Local Preflight
-
-1. On the OTA page, select `app.bin`.
-2. Select the matching manifest.
-3. Wait for all checks to pass.
-
-Preflight checks at least:
-
-- Strict manifest fields and types.
-- Chip, board type, partition layout, and version.
-- ESP application image header and application descriptor.
-- Whether the image descriptor version equals the manifest version.
-- Image size, manifest size, and SHA-256.
-- Hash markers required for application OTA.
-
-Stop if any check fails; do not upload.
-
-### 6.4 Query Active
-
-1. Enter a pure service origin.
-2. Query the current active version.
-3. Use the returned version as `expected_active_version`.
-4. Only mark first activation after confirming the compatible target has never been activated.
-
-Do not fill in the active version from memory. It prevents concurrent operations from overwriting another operator's activation.
-
-### 6.5 Canary and Rollback Checks
-
-Fill in the upgrade window, first-batch ratio, observation time, and rollback version, and confirm:
-
-- Configuration and device inventory have been saved.
-- First-batch devices have stable power and can tolerate a restart.
-- Network and MQTT links are stable.
-- Old version artifacts can be republished.
-- CAS, conflict, and stop conditions have been confirmed.
-
-### 6.6 Publish
-
-Click “Publish to OTA backend” and record it as “stored, not activated”. Different content under the same `release_id` must conflict and must not be silently overwritten.
-
-### 6.7 Activate
-
-Keep `activation_id` unchanged, confirm `expected_active_version`, then activate. Activation only moves the active pointer.
-
-### 6.8 Query Activation and Device Reports
-
-Query the activation record and confirm:
-
-- `activation_id` matches this operation.
-- Compatibility target, release ID, and version match.
-- Status is `activated` or `already_active`.
-
-Device status meanings:
-
-| Status | Meaning | Complete |
+| Symptom | First check | When to escalate |
 | --- | --- | --- |
-| `downloading` | Downloading | No |
-| `pending_verify` | Waiting for verification or restart | No |
-| `applied` | New firmware is actually running | Yes |
-| `failed` | Upgrade failed | No |
-| `rolled_back` | Rolled back to the old version | No |
+| Page or sign-in fails | Check the console address, network, and account. Sign in again if your session expired. | The correct address still produces a certificate or connection error, or the account is disabled. |
+| A menu, device, or control is missing | Check your account, site filter, and intended device. Reload once. | Ask an administrator to check permissions, ownership, and feature settings if it is still missing. |
+| A reading or chart stopped updating | Check the last update, warnings, and other endpoints on the same gateway. | Several endpoints fail or valid updates do not resume. |
+| Control timed out and state is unknown | Stop clicking, review the operation record, and confirm the physical state. | Acknowledgments keep failing, the device is offline, or its report disagrees with the physical load. |
+| Live video works but detections are absent | Check the latest live frame, inference state, and whether the camera moved. | The model is stopped, the camera moved, or repeated occlusions and misdetections need review. |
+| A workspace fails to load | Check the network and use the on-screen retry control. | Record the screen, time, and error, then ask an operator to check the deployed frontend and backend. |
 
-An upgrade can only be recorded as complete after the same target device reports `applied`.
+A useful incident report includes the time and timezone, screen, redacted device label, expected result, and actual result. Redact addresses, account details, QR codes, and device identifiers in screenshots.
 
-### 6.1 Four-Stage Safety State
-
-- Local preflight is offline; a failure stops upload.
-- Successful publishing means only that the candidate artifact is stored; verify that the response `release_id` matches the current artifact.
-- Activation freezes the `activation_id` once started. Timeout, disconnection, and conflicts may only query the same ID; change it only after explicitly starting a new attempt.
-- Query active before entering or confirming `expected_active_version`; activation is disabled when that lookup fails.
-- Reports use an explicit `latest` or verifiable timestamps. Only `applied` means the device applied the release. An empty report list only means no report yet.
-
-## 7. Conflicts and Exceptions
-
-### `ACTIVATION_VERSION_CONFLICT`
-
-- The current active version does not match `expected_active_version`.
-- The pointer did not move.
-- Query the latest active version and re-evaluate the canary.
-- To continue, start a new attempt and generate a new `activation_id`.
-
-### `ACTIVATION_ID_CONFLICT`
-
-- The same ID was used for different content.
-- Stop immediately and audit.
-- Do not silently change the ID or overwrite the original record.
-
-### Timeout or Disconnection
-
-- Mark the result as unknown.
-- Query using the same `activation_id`.
-- Do not resubmit activation before the result is known.
-
-### `failed` or `rolled_back`
-
-- Treat them as terminal states.
-- Stop expanding the canary.
-- Check power, network, image compatibility, slot space, and device logs.
-- Start a new release attempt after fixing the cause.
-
-## 8. Rollback
-
-1. Stop subsequent batches.
-2. Confirm the current active version and device status.
-3. Select a verified old version artifact.
-4. If the old version is not stored, publish it first.
-5. Create a new `activation_id`.
-6. Set `expected_active_version` to the current failed version.
-7. Activate the old version.
-8. Query the activation record and wait for device reports.
-9. Confirm rollback completion after the device reports `applied`.
-
-Rollback also requires canary rollout and observation.
-
-## 9. Command-Line Fallback
-
-The page can generate audit or fallback commands. Commands only use placeholders:
-
-```text
-<service-origin>
-<token-file>
-<release-id>
-<version>
-<activation-id>
-<current-version>
-<chip>
-<board-id>
-<partition-layout>
-```
-
-Standard order:
-
-```text
-revc-ota pack
-revc-ota publish
-revc-ota activate
-revc-ota status activation
-revc-ota status active
-```
-
-`<token-file>` may only be a service credential file path, never the token itself. Executing the command cannot replace the device `applied` report.
-
-## 10. Troubleshooting
-
-| Symptom | Check first | Action |
-| --- | --- | --- |
-| Page cannot sign in | Entry, HTTPS, account status, backend service | Use the operations entry; do not bypass login |
-| API returns 401 | Whether the session expired | Sign in again |
-| API returns 403 | Origin, CSRF, or permissions | Operate from the proper page; do not forge requests |
-| Relay cannot operate | Freshness, binding, online status | Wait for valid reporting or check the device |
-| OTA preflight fails | Image, manifest, layout, size, hash | Rebuild matching artifacts |
-| Publish conflict | Whether the release ID matches the content | Do not overwrite; start a new release attempt |
-| Activation result unknown | Whether the activation ID is kept consistent | Only query; do not resubmit |
-| Device not upgraded | Whether `applied` was received | Wait for the report; check device download and verification |
-
-## 11. Security Boundaries
-
-- Do not paste passwords, tokens, private keys, or complete firmware into pages, commands, screenshots, audit files, or tickets.
-- Do not embed accounts or passwords in URLs.
-- Do not describe “uploaded” as a successful device upgrade.
-- Do not describe “activated” as a completed device upgrade.
-- Do not automatically retry after a CAS conflict.
-- Do not repeatedly submit activation while the result is unknown.
-- Do not expand the canary after `failed` or `rolled_back`.
-
-## 12. Completion Checklist
-
-- [ ] Chip, board type, and partition layout are confirmed.
-- [ ] An application image is selected, not a merged full-chip image.
-- [ ] The manifest and image come from the same build.
-- [ ] The current active version is recorded.
-- [ ] A rollback version is saved.
-- [ ] First-batch ratio and observation time are set.
-- [ ] Activation is performed separately after publishing.
-- [ ] On timeout, only the same `activation_id` is queried.
-- [ ] Only `applied` records upgrade completion.
-- [ ] The audit summary contains no token, password, private key, or firmware bytes.
+For a local demo or service installation, see the [Deployment Guide](deployment-guide.en.md).

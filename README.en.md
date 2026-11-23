@@ -2,18 +2,19 @@
 
 [简体中文](README.md)
 
-The RevC ESP32-C3 smart-agriculture monitoring and control system includes C3 firmware, MQTT/RS485 telemetry, a monitoring web application, an OTA backend, a release CLI, and virtual-machine deployment tooling. The web frontend and backend are deployed on two Ubuntu virtual machines. The OTA web workflow supports preflight, publishing, activation, status queries, canary rollout, and rollback.
+The RevC ESP32-C3 smart-agriculture monitoring and control system includes C3 firmware, MQTT/RS485 telemetry, a monitoring web application, an OTA backend, a release CLI, and virtual-machine deployment tooling. The web frontend and backend are deployed on two Ubuntu virtual machines. In the console, administrators can preflight files, store a release, activate it for a compatibility target, and query activation records and device reports.
 
-## Core Documentation
+## Start here
 
-| Document | Purpose |
+| What you need to do | Read |
 | --- | --- |
-| [Project Overview](docs/project-overview.en.md) | Capabilities, architecture, milestones, acceptance status, risks, and future direction |
-| [Project User Guide](docs/project-user-guide.en.md) | Sign-in, device monitoring, relays, history, rule chains, and OTA web operations |
-| [Deployment Guide](docs/deployment-guide.en.md) | Frontend, backend, OTA services, backups, upgrades, and rollback on two Ubuntu VMs |
-| [Project Design Document](docs/project-design.en.md) | Architecture, module boundaries, data flow, protocols, OTA, and security design |
-| [OTA Upgrade Operation Manual](docs/ota-upgrade-manual.en.md) | How to perform C3 OTA upgrades via the web page and CLI, plus troubleshooting and rollback |
-| [Version Changelog](docs/version-changelog.en.md) | Recording, history, and current active version of each version upgrade |
+| Sign in, read sensors, switch a device, or create a rule | [Project User Guide](docs/project-user-guide.en.md) |
+| Try the console locally or deploy and update the two VMs | [Deployment Guide](docs/deployment-guide.en.md) |
+| Update ESP32-C3 firmware remotely | [OTA Upgrade Manual](docs/ota-upgrade-manual.en.md) |
+| Review components, verified behavior, and remaining work | [Project Overview](docs/project-overview.en.md) |
+| Look up hardware, protocols, and engineering acceptance criteria | [Project Design](docs/project-design.en.md) |
+| Review the planned SQLite-to-PostgreSQL migration | [PostgreSQL Migration Plan](docs/postgresql-migration-plan.en.md) |
+| Look up versions and deployment records | [C3 Firmware Changelog](docs/version-changelog.en.md) · [Web Changelog](docs/web-changelog.en.md) |
 
 ## Module Documentation
 
