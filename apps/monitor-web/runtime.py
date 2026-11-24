@@ -650,7 +650,7 @@ class ConsoleRuntime:
             registered = self.sensor_endpoints.get(sensor_id, {})
             if field in observed.get('readings', {}) or field in registered.get('fields', []):
                 return None
-        return f'???????{sensor_id} ??????????????'
+        return f'采集端点无效：{sensor_id} 不存在或不提供当前条件字段'
 
     @staticmethod
     def sensor_endpoint_format_error(sensor_id):

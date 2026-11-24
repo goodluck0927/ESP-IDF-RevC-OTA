@@ -832,7 +832,7 @@ class RuleChainViewTest(unittest.TestCase):
         # 规则编辑改为“待提交暂存 + PATCH”模式，调用带变更 ID 与启用状态。
         self.assertIn("await api(`rules/${change.id}`", component)
         self.assertIn("id: 'rules'", automation)
-        self.assertIn('<RuleChain v-else-if="section === \'rules\'"', automation)
+        self.assertRegex(automation, r'<RuleChain\s+v-else-if="section === \'rules\'"')
 
 
 class RuleApiTest(unittest.TestCase):

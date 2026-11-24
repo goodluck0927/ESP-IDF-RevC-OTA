@@ -702,7 +702,9 @@ onMounted(async () => {
           <input v-model="settings.sound" type="checkbox" />
         </label>
       </div>
-      <button type="button" class="m-button primary" @click="saveSettings">保存系统设置</button>
+      <div class="system-form-actions">
+        <button type="button" class="m-button primary" @click="saveSettings">保存系统设置</button>
+      </div>
       <p class="system-hint">
         平台设置保存在本机，只保存业务配置，不包含密码、令牌或证书私钥。大屏默认主题供新值守会话选用；个人主题仍保存在各自账户中，不会被其他用户覆盖。控制台版本：{{ session.version || 'dev' }}。
       </p>
