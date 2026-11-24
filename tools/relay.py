@@ -1,7 +1,7 @@
 """Read or switch a commissioned ESP8266 on its own local MQTT route."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ipaddress
 import json
 import os
@@ -122,11 +122,27 @@ def read_report(message, profile):
     return report
 
 
-def wait_report(events, after, *, state=None, manual=False, match=None, timeout=15):
+def wait_item(queue, end, permit):
+    if permit is None:
+        return queue.get(timeout=max(0, end - time.monotonic()))
+    while True:
+        permit.check()
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise Empty
+        try:
+            value = queue.get(timeout=min(remaining, 0.1))
+        except Empty:
+            continue
+        permit.check()
+        return value
+
+
+def wait_report(events, after, *, state=None, manual=False, match=None, timeout=15, permit=None):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         try:
-            received, report = events.get(timeout=max(0, end - time.monotonic()))
+            received, report = wait_item(events, end, permit)
         except Empty:
             break
         if received < after or (state is not None and report['state'] != state) or (manual and report['mode'] != 'manual'):
@@ -137,7 +153,7 @@ def wait_report(events, after, *, state=None, manual=False, match=None, timeout=
 
 
 @contextmanager
-def connection(profile, password):
+def connection(profile, password, *, permit=None):
     events = Queue()
     ready = Queue()
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='relay-maint-' + uuid4().hex[:12], reconnect_on_failure=False)
@@ -159,11 +175,13 @@ def connection(profile, password):
     client.on_connect = on_connect
     client.on_subscribe = on_subscribe
     client.on_message = on_message
+    if permit is not None:
+        permit.check()
     client.connect(profile['host'], profile['port'], keepalive=20)
     client.loop_start()
     try:
         try:
-            subscribed = ready.get(timeout=5)
+            subscribed = wait_item(ready, time.monotonic() + 5, permit)
         except Empty:
             raise TimeoutError('subscription timed out') from None
         if not subscribed:
@@ -174,23 +192,32 @@ def connection(profile, password):
         client.loop_stop()
 
 
-def send(client, profile, route, fields):
+def send(client, profile, route, fields, *, permit=None):
     require_dedicated_route(profile)
     payload = json.dumps({**fields, 'target_device_id': profile['device_id']})
-    receipt = client.publish(profile[route], payload, qos=1, retain=False)
-    receipt.wait_for_publish(timeout=4)
+    with permit.publishing() if permit is not None else nullcontext():
+        receipt = client.publish(profile[route], payload, qos=1, retain=False)
+    if permit is None:
+        receipt.wait_for_publish(timeout=4)
+    else:
+        end = time.monotonic() + 4
+        while not receipt.is_published() and (remaining := end - time.monotonic()) > 0:
+            permit.check()
+            receipt.wait_for_publish(timeout=min(remaining, 0.1))
+        permit.check()
     if not receipt.is_published():
         raise TimeoutError('broker confirmation timed out')
     return time.monotonic()
 
 
-def operate(profile, password, action):
+def operate(profile, password, action, *, permit=None):
     if action not in ('status', 'on', 'off'):
         raise ValueError('unknown action')
     if action != 'status':
         require_dedicated_route(profile)
-    with connection(profile, password) as (client, events):
-        current = wait_report(events, time.monotonic())
+    options = {'permit': permit} if permit is not None else {}
+    with connection(profile, password, **options) as (client, events):
+        current = wait_report(events, time.monotonic(), **options)
         if action == 'status':
             return current
         if profile.get('protocol') == SINGLE:
@@ -199,13 +226,13 @@ def operate(profile, password, action):
             match = dict(reply_to=command_id, seq=seq, session=current['session'])
             start = time.monotonic()
             send(client, profile, 'control_topic', dict(kind='command', command=action, command_id=command_id,
-                                                       seq=seq, session=current['session']))
-            return wait_report(events, start, state=action, manual=True, match=match)
+                                                       seq=seq, session=current['session']), **options)
+            return wait_report(events, start, state=action, manual=True, match=match, **options)
         if current['mode'] != 'manual':
-            after = send(client, profile, 'auto_topic', {'auto_mode': False})
-            wait_report(events, after, manual=True)
-        after = send(client, profile, 'control_topic', {'command': action})
-        return wait_report(events, after, state=action, manual=True)
+            after = send(client, profile, 'auto_topic', {'auto_mode': False}, **options)
+            wait_report(events, after, manual=True, **options)
+        after = send(client, profile, 'control_topic', {'command': action}, **options)
+        return wait_report(events, after, state=action, manual=True, **options)
 
 
 def format_report(role, report, *, shared=False):

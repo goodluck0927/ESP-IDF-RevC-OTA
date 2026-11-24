@@ -851,8 +851,8 @@ class ConsoleRuntime:
                 if self.automation_control is None:
                     event = self.command(rule['target'], rule['action'])
                 else:
-                    with self.automation_control.admit(automatic=True, generation=generation):
-                        event = self.command(rule['target'], rule['action'])
+                    permit = self.automation_control.admit(automatic=True, generation=generation)
+                    event = self.command(rule['target'], rule['action'], permit=permit)
             except ControlModeConflict:
                 # A mode change intentionally skips rule actions without recording a device failure.
                 return
@@ -967,7 +967,7 @@ class ConsoleRuntime:
                 '>=': value >= threshold, '<=': value <= threshold,
                 '=': value == threshold}[operator]
 
-    def command(self, role, action):
+    def command(self, role, action, *, permit=None):
         if role not in self.profiles or action not in ('on', 'off'):
             raise ValueError('设备或操作无效')
         lock = self.command_locks[role]
@@ -983,7 +983,10 @@ class ConsoleRuntime:
                     raise RuntimeError('设备近期没有上报，请等它上线后再操作')
             start = time.monotonic()
             try:
-                report = relay.operate(profile, password, action)
+                options = {'permit': permit} if permit is not None else {}
+                report = relay.operate(profile, password, action, **options)
+            except ControlModeConflict:
+                raise
             except ValueError:
                 with self.lock:
                     self.events.appendleft(dict(role=role, action=action, at=now_ms(), ok=False,

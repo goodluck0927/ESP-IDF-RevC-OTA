@@ -15,7 +15,6 @@ class AutomationControl:
     def __init__(self, directory, default=False):
         self.path = Path(directory) / 'automation-control.json'
         self.lock = Lock()
-        self.in_flight = 0
         self.generation = 0
         try:
             value = json.loads(self.path.read_text(encoding='utf-8'))
@@ -39,8 +38,6 @@ class AutomationControl:
         if type(enabled) is not bool:
             raise ValueError('请选择有效的自动化控制状态')
         with self.lock:
-            if self.in_flight and self.enabled is not enabled:
-                raise ControlModeConflict('请等设备指令处理完毕后再切换控制方式', 'CONTROL_MODE_BUSY')
             if self.enabled is enabled and self.path.is_file():
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +52,6 @@ class AutomationControl:
         with self.lock:
             return self.generation if self.enabled is True else None
 
-    @contextmanager
     def admit(self, *, automatic, generation=None):
         with self.lock:
             if self.enabled is None:
@@ -64,9 +60,24 @@ class AutomationControl:
             if self.enabled is not automatic or stale_sample:
                 raise ControlModeConflict('自动化控制已暂停' if automatic else '自动化控制已开启，请到自动化中心配置设备规则',
                                           'AUTOMATION_PAUSED' if automatic else 'AUTOMATION_CONTROL_ENABLED')
-            self.in_flight += 1
-        try:
+            return CommandPermit(self, self.generation)
+
+
+class CommandPermit:
+    def __init__(self, control, generation):
+        self.control = control
+        self.generation = generation
+
+    def check(self):
+        with self.publishing():
+            pass
+
+    @contextmanager
+    def publishing(self):
+        # Only the handoff to MQTT is serialized with a mode change. Broker and
+        # device acknowledgments must never hold this lock.
+        with self.control.lock:
+            if self.generation != self.control.generation:
+                raise ControlModeConflict('控制方式已切换，已停止等待旧指令，请查看设备回报',
+                                          'CONTROL_MODE_CHANGED')
             yield
-        finally:
-            with self.lock:
-                self.in_flight -= 1
