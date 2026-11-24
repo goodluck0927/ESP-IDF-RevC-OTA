@@ -112,6 +112,8 @@ Real-time coverage includes all five sensors, the C3's own health, and the outpu
 
 ## 3 Overall Architecture and Technology Choices
 
+The diagram and table describe the version 3.0 design baseline. The current implementation uses EMQX, ESP-IDF 6.1, and a Vue web application. The Python `revc-console` service handles web control. The Node `monitor-server` handles OTA and optional gateway telemetry ingestion. Use the deployment and component guides to select production settings, database backends, and software versions. [Deployment Guide](deployment-guide.en.md) · [C3 Firmware](../firmware/c3/README.en.md) · [Monitor Server](../apps/monitor-server/README.en.md)
+
 ```mermaid
 flowchart TB
     S[Five RS485 sensors] <-->|Modbus RTU| G[ESP32-C3 RevC]
@@ -378,6 +380,8 @@ The server may resend at most once, using the same ID and content before expiry.
 The device validation order is fixed: authentication/Topic and target identity → command_id and command-content hash → for a first command, boot, clock, deadline, mode, configuration, and parameters. The same ID/content directly returns the original result without re-execution, does not report a stale configuration merely because the version has already incremented, and does not extend the lease again. The same ID with different content returns BAD_PARAMS and records a protocol conflict. A restart may clear the deduplication table, but actions from an old boot must still be rejected by first-time validation.
 
 ### 8.3 Control Arbitration
+
+The console backend stores the current Automation Control setting. When it is off, authorized users can control relays manually. When it is on, only automation rules can issue relay commands. Switching modes cancels commands from the previous mode that have yet to be handed to MQTT and stops waiting for their acknowledgments. Commands already handed to MQTT may still execute. Check a fresh device report for the actual output. The table below describes the device-lease design baseline. [Project User Guide](project-user-guide.en.md)
 
 | Mode | Controller | Constraints |
 | --- | --- | --- |
@@ -797,7 +801,7 @@ The web host serves the frontend and the console host runs the backend. EMQX and
 | --- | --- | --- |
 | Static frontend | nginx on the web host | Serves `apps/monitor-web/dist` and reverse-proxies `/api/` to the backend |
 | Control backend | `revc-console.service` on the console host | Login, device API, rules, operation records, and the OTA web proxy |
-| OTA service | Restricted backend or a separate service | Artifact publication, active pointer, activation records, device reports, and SQLite |
+| OTA service | Restricted backend or a separate service | Artifact publication, active pointer, activation records, and device reports, backed by SQLite or PostgreSQL |
 | EMQX | MQTT host | Authentication, exact-topic authorization, and device message forwarding. See [EMQX MQTT deployment](deployment-guide.en.md#emqx-mqtt-deployment) for listeners. |
 | Operator computer | Browser, USB tools, and CLI | Uses only authorized entry points and never handles service tokens directly |
 
@@ -805,7 +809,7 @@ systemd manages automatic restart and startup; nginx must forward `Host`, `X-For
 
 ```text
 apps/monitor-web/       Monitoring web UI, control API, and OTA proxy
-apps/monitor-server/    OTA API, device API, SQLite, and optional MQTT ingestion
+apps/monitor-server/    OTA API, device API, SQLite/PostgreSQL, and optional MQTT ingestion
 packages/contracts/     MQTT/HTTP types, validators, and error codes
 firmware/c3/            ESP-IDF C/C++, CMake, partitions, NVS, collection, and application OTA
 firmware/esp8266-relay/ Single-board, single-topic relay firmware

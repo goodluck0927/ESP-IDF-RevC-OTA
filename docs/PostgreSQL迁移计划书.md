@@ -37,13 +37,13 @@ try {
 }
 ```
 
-本机已有控制台配套的 OTA 启动命令为 `node --import tsx .dev/start-local-ota-web.mjs`。启动器读取已保存的存储后端设置，按需启动本机 PostgreSQL。原 SQLite 快照、制品备份、PostgreSQL 备份和校验报告均保存在 `.dev/local-web-runtime/postgres-migration/`。
+原 Windows 演练用到 `.dev/` 下的私有启动器。干净检出请使用上面的开发启动命令。原 SQLite 快照、制品备份、PostgreSQL 备份和校验报告均保存在 `.dev/local-web-runtime/postgres-migration/`。
 
 在 PostgreSQL 接收新写入之前，回退时先停止 OTA 后端，再恢复 SQLite 启动配置。接收新写入后按第 5 节保全数据，并使用 PostgreSQL 备份恢复。
 
 ## 一分钟读懂迁移计划
 
-SQLite 是现有服务本机的数据库文件。PostgreSQL 是计划引入的数据库服务。迁移沿用原有的网页和设备操作。运维人员先用备份演练，按演练结果确定维护窗口，再停写、搬数据、核对和切换。真实上线前要确认旧固件仍可下载、OTA 状态一致、实时和历史数据正常，并演练从 PostgreSQL 备份恢复服务。只有确认 PostgreSQL 尚未接收新写入时，才可恢复旧 SQLite 快照。
+本机开发服务已切换到 PostgreSQL。仍使用 SQLite 的生产实例可按本计划切换到 PostgreSQL。迁移沿用原有的网页和设备操作。运维人员先用备份演练，按演练结果确定维护窗口，再停写、搬数据、核对和切换。真实上线前要确认旧固件仍可下载、OTA 状态一致、实时和历史数据正常，并演练从 PostgreSQL 备份恢复服务。只有确认 PostgreSQL 尚未接收新写入时，才可恢复旧 SQLite 快照。
 
 ## 1. 迁移范围
 
@@ -235,13 +235,14 @@ tar -C "$(dirname "$revc_artifacts")" -czf "$revc_backup/artifacts.tar.gz" "$(ba
 (cd "$revc_backup" && sha256sum ota.pgcustom ota.contents artifacts.tar.gz reconcile.sql source-check.txt > SHA256SUMS)
 ```
 
-确认 `revc-restore-owner` 指向第 5.1 节新建的 `revc_ota_recovery` 空库，且数据库主版本兼容。将 `revc_backup` 改为实际备份目录，由有权限在 `/var/lib/revc-ota` 下创建新目录的操作账户执行。恢复到隔离的新制品目录并保留原库和原制品。
+确认 `revc-restore-owner` 指向第 5.1 节新建的 `revc_ota_recovery` 空库，且数据库主版本兼容。将 `revc_backup` 改为实际备份目录，由有权限在 `/var/lib/revc-ota` 下创建新目录的操作账户执行。恢复到隔离的新制品目录并保留原库和原制品。若原 `artifact_dir` 的末级目录名不是 `artifacts`，先用 `tar -tzf` 核对归档，再把 `revc_artifact_leaf` 改成对应的末级目录名。
 
 ```sh
 set -eu
 umask 077
 revc_backup=/var/backups/revc-ota/postgres.REPLACE_ME
 (cd "$revc_backup" && sha256sum -c SHA256SUMS)
+revc_artifact_leaf=artifacts
 revc_restore_root=$(mktemp -d /var/lib/revc-ota/recovery.XXXXXXXX)
 pg_restore --dbname='service=revc-restore-owner' --no-owner --no-acl \
   --exit-on-error --single-transaction "$revc_backup/ota.pgcustom"
@@ -249,24 +250,18 @@ psql --dbname='service=revc-restore-owner' -X -v ON_ERROR_STOP=1 -At \
   -f "$revc_backup/reconcile.sql" > "$revc_restore_root/restored-check.txt"
 cmp "$revc_backup/source-check.txt" "$revc_restore_root/restored-check.txt"
 tar --no-same-owner -xzf "$revc_backup/artifacts.tar.gz" -C "$revc_restore_root"
-printf 'Recovered artifacts: %s/artifacts\n' "$revc_restore_root"
+test -d "$revc_restore_root/$revc_artifact_leaf"
+printf '已恢复制品： %s/%s\n' "$revc_restore_root" "$revc_artifact_leaf"
 ```
 
 `cmp` 应无输出并返回 0，确认 schema 版本、七张表行数、最大审计 ID、序列的 `last_value` 及 `is_called` 一致。保持序列状态以支持下一条审计写入。再核对每个 active 目标与发布 ID、近期设备报告、逐设备 latest 和历史样本。按 manifest 检查 `artifact_dir/<release_id>/<filename>` 的实际大小及 SHA-256，并将恢复位置授予 OTA 服务账户所需的目录遍历及制品读写权限。通过后按第 5.3 节重新授权，并将应用连接文件和 `artifact_dir` 一并切换到恢复目标。若冻结源库无法访问，使用最后一组通过恢复演练且恢复点获认可的数据库与制品备份，记录恢复点、缺口及实际可重放的数据。
 
-### 5.6 恢复后的读写闸门
+### 5.6 切换或恢复后的读写闸门
 
 1. **只读检查。** 保持网页代理和 OTA 直连链路的所有写方法封锁，包括发布、激活和 `POST /device/v1/ota/reports`。保持常规设备轮询封锁，避免在回执入口关闭时触发升级。保存完整的私有配置副本，从 unit 实际读取的 `server.json` 中暂时移除 `mqtt_config_file`，再用 `sudo systemctl start revc-ota.service` 启动唯一的实例。由获准的验收客户端验证 TLS、`GET /healthz` 返回 `200`、授权与拒绝行为、每个兼容目标的 active、manifest、实际下载哈希和既有报告、最新遥测及历史查询。按对应服务的现有入口检查遥测。读检查失败时保持写入冻结，按第 5.4 节处理。
 2. **受控开写。** 记录 UTC 首次放行时间，确认只有一个实例可写。先仅放行隔离测试目标的 HTTP 写入，验证发布、激活、回执持久化与重试去重。恢复 `mqtt_config_file` 后执行 `sudo systemctl restart revc-ota.service` 重启同一实例，使用原批准的 MQTT 客户端 ID，验证新消息或授权补发在数据库提交后才被确认。检查最早积压和最新样本，记录无法补回的缺口。测试写入也计入回退决策。
 3. **恢复正常流量。** 受控写入与应用指标均通过后，开放常规设备读取、报告和管理员写入口。在窗口内持续核对错误率、ACK 延迟、积压、active 和最新样本。任何关键异常立即重新封锁相关写入口，保全证据并按第 5.4 节恢复。
 
-## 6. 里程碑与工期
+## 6. 生产待验收项
 
-| 里程碑 | 交付物 | 初步估算 |
-| --- | --- | --- |
-| 盘点与设计 | 数据量、性能基线、拓扑及切换窗口假设 | 0.5 天 |
-| 后端和 Schema | PostgreSQL 适配、配置、版本化 DDL、核心事务测试 | 1.5–2.5 天 |
-| 数据工具与恢复 | 正向导入、跨库校验、PostgreSQL 备份恢复及演练报告 | 1–2 天 |
-| 上线与验收 | 切换记录、验收结果、备份恢复说明和观察记录 | 1–2 天 |
-
-初步估算约 **4–7 个工作日**，以库大小、写入峰值、演练结果和设备测试安排调整。维护窗口按最终快照、导入、核对、恢复服务和回退预留时间另行测算。本机开发库已完成导入与切换。生产容量、真实 MQTT 链路、恢复耗时和切换窗口待验收。
+安排生产维护窗口前，用有代表性的数据测量最终快照、导入、核对、服务恢复和回退的耗时。生产容量、真实 MQTT 链路、恢复耗时和跨主机 TLS 仍待验收。

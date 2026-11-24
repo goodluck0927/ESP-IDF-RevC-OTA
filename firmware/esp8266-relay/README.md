@@ -2,52 +2,28 @@
 
 语言：**中文** | [English](./README.en.md)
 
-本模块为单板单主题 MQTT 手动继电器固件。每块板订阅自己的精确主题，接收 JSON 命令，驱动 GPIO0 继电器，并发布包含 GPIO 电平、网络和 MQTT 诊断信息的状态。
-
-相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md)
-
-## 硬件边界
-
-- 目标板为 ESP8266/ESP-01 类 GPIO0 继电器模块。
-- 固件静态断言 `RELAY_PIN == 0`，不要用于其他引脚板。
-- 默认低电平吸合；通过 `RELAY_ACTIVE_LOW` 保持当前板卡语义。
-- 上电初始状态为关闭。命令只能在明确确认接线、负载和供电后操作真实负载。
-
-## 配置
-
-复制 `src/config.example.h` 为构建机上的本地配置并替换占位符：
-
-- Wi-Fi SSID 和密码。
-- MQTT 主机、端口、用户名和密码。
-- 唯一 MQTT client ID、device ID 和精确 `DEVICE_CHANNEL`。
-- 继电器 GPIO 与有效电平。
-
-真实配置和密码不得提交到仓库。每块板必须使用独立 client ID、device ID 和主题。
+本模块适用于 ESP-01 类 GPIO0 继电器板。GPIO0 固定为低电平吸合，固件初始化为关闭。只有确认板卡、接线和供电后才可接入负载。
 
 ## 构建与刷写
 
-```sh
-pio run -d firmware/esp8266-relay
-pio run -d firmware/esp8266-relay -t upload
+在仓库根目录使用 PlatformIO。首次配置时执行下方复制命令，填好本地 `src/config.h` 再编译。Wi-Fi 和 MQTT 凭据只保存在本地，每块板使用独立的 `MQTT_CLIENT_ID`、`DEVICE_ID` 和精确的 `DEVICE_CHANNEL`。保持 `RELAY_PIN 0` 和 `RELAY_ACTIVE_LOW` 定义。`config.h` 已被 Git 忽略。刷写前断开负载，将 `COMx` 换成已确认的下载串口。
+
+```powershell
+if (-not (Test-Path firmware/esp8266-relay/src/config.h)) {
+    Copy-Item firmware/esp8266-relay/src/config.example.h firmware/esp8266-relay/src/config.h
+}
+pio run -d firmware/esp8266-relay -e esp01_1m
+pio run -d firmware/esp8266-relay -e esp01_1m -t upload --upload-port COMx
 ```
 
-刷写前断开负载，确认供电和串口适配器支持目标板。固件包含 `platformio.ini`、`src/main.cpp` 和配置模板，不提供真实配置。
+构建目标、依赖版本及串口波特率见 [platformio.ini](./platformio.ini)，配置字段见 [config.example.h](./src/config.example.h)。固件使用明文 MQTT，仅接入为旧设备隔离的监听器。监听器和主题权限见 [部署说明书](../../docs/部署说明书.md)。
 
-## MQTT 行为
+## 操作与验收
 
-- 订阅并发布到同一个 `DEVICE_CHANNEL`。
-- 命令必须是 JSON `kind=command`，并匹配 `target_device_id` 和当前 `session`。
-- 支持 `on`、`off`、`status` 命令；状态包含 `kind=status`、设备 ID、GPIO 电平、on/off 状态和诊断计数。
-- MQTT `publish()` 返回 true 只表示本地 socket 写入成功，不代表 Broker ACK 或物理继电器已动作。
-
-## 验证与限制
-
-1. 使用隔离低压负载完成上电关闭、on/off、重复状态和断网重连测试。
-2. 核对目标主题不与其他板重叠。
-3. 记录本地回执和物理输出，不把状态消息直接等同于负载真实状态。
-
-本模块没有主机单元测试；验证由 PlatformIO 编译、空载开关测试和带载验收组成。不要把实验性结果写成批量设备验收。
+- MQTT 收发共用板卡的精确主题。只接受 `on` 和 `off` 命令。命令必须匹配 `kind=command`、`target_device_id` 和当前 `session`，携带 32 位小写十六进制 `command_id` 和下一序号。重复提交最近一次完全相同的命令只重发带 `reply_to` 的状态。重连后会话和序号重置。
+- 连接后立即发送状态，在线时约每秒上报一次。`kind=status` 带设备、会话、序号、状态及 GPIO 电平。串口以 115200 波特率接收换行分隔的 `status`、`on`、`off`。`status` 为只读，诊断计数在串口输出。`publish()` 成功只证明本地写入成功。
+- 先用隔离低压负载验收上电关闭、开关、重复命令、断网重连和主题隔离。对照设备回报与物理输出，分别记录编译、串口与 MQTT 验证、现场带载结果。实现依据见 [main.cpp](./src/main.cpp)。
 
 ## 许可证
 
-版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。
+版权所有 (c) 2026 不知名网友。保留所有权利。[LICENSE](../../LICENSE)。

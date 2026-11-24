@@ -2,77 +2,22 @@
 
 Languages: [中文](./README.md) | **English**
 
-Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
+Shared TypeScript types and runtime validators for C3 application OTA, gateway telemetry, inventory, and status snapshots. Validators have no runtime dependencies or I/O and return normalized, frozen copies. OTA manifests and activation requests reject unknown fields. Device reports allow extension fields. See the [Project Design](../../docs/project-design.en.md) for the protocol.
 
-Shared TypeScript (ESM) data contracts and pure runtime validators for the RevC
-M0 application-OTA pipeline. Implements the manifest, activation, and device
-report structures from the [Project Design](../../docs/project-design.en.md) §16.2–16.4 with the validation rules of
-§17 and the rejection matrix of §20.2 (O05).
+## Entry Points
 
-- **Zero runtime dependencies.** Only `typescript` + `@types/node` as
-  devDependencies for typechecking.
-- **Pure validators.** No firmware-runtime imports, no server framework, no
-  I/O. Every parse function accepts the raw JSON text or an already-parsed
-  object and returns a deeply frozen, normalized copy; the input is never
-  mutated.
-- **Strict by default, lenient where the design says so.** Manifest and
-  activation requests reject unknown fields; device reports ignore unknown
-  fields (design §6.2: device-originated messages may carry extra optional
-  fields).
-- **No firmware binaries.** All hashes in tests are synthetic; nothing here
-  claims to be genuine ESP-IDF firmware.
+| Area | Common exports |
+| --- | --- |
+| OTA | `parseApplicationManifest`, `parseActivationRequest`, `parseOtaReport` |
+| Compatibility and version comparison | `parseCompatibilityTarget`, `compatibilityKey`, `PARTITION_LAYOUTS`, `parseSemVer`, `compareSemVer` |
+| MQTT | `parseGatewayEnvelope`, `gatewayMqttRoute`, `parseGatewayTelemetryAtTopic`, `parseGatewayInventoryAtTopic`, `parseGatewayStatusAtTopic` |
 
-## Exports
-
-Types: `ApplicationManifest`, `ApplicationManifestFile`, `ActivationRequest`,
-`CompatibilityTarget`, `PartitionLayout`, `PartitionLayoutInfo`, `Chip`,
-`ArtifactType`, `OtaReport`, `OtaReportStatus`, `OtaSlot`, `SemVer`,
-`ContractErrorCode`.
-
-Functions:
-
-- `parseApplicationManifest(input: unknown): ApplicationManifest` — design
-  §16.2 release manifest (schema_version 1).
-- `parseActivationRequest(input: unknown): ActivationRequest` — design §16.3
-  activate body.
-- `parseOtaReport(input: unknown): OtaReport` — design §16.4 device report.
-- `parseCompatibilityTarget(value: unknown, field?, context?): CompatibilityTarget`
-  — the structured chip/board_id/partition_layout tuple (strict: unknown
-  fields are rejected).
-- `compatibilityKey(target: CompatibilityTargetSource, artifactType: ArtifactType): string`
-  — canonical active-pointer key, e.g.
-  `"application:esp32c3:revc-v1:legacy-c3-4m-v1"`. Reads **only**
-  `chip` / `board_id` / `partition_layout` from `target` (extra properties such
-  as the remaining manifest fields are ignored) and still validates those
-  three values exactly like `parseCompatibilityTarget`. A parsed
-  `ApplicationManifest` can therefore be keyed directly.
-- `compareSemVer(a: string, b: string): -1 | 0 | 1` and
-  `parseSemVer(value: string, field?): SemVer` — SemVer 2.0.0 precedence.
-
-Constants: `PARTITION_LAYOUTS`, `PARTITION_LAYOUT_APP_SLOT_MARGIN_BYTES`,
-`SUPPORTED_CHIPS`, `SUPPORTED_ARTIFACT_TYPES`, `OTA_REPORT_STATUSES`, and the
-`ContractError` class (`code` + optional `field`).
-
-## Error model
-
-```ts
-class ContractError extends Error {
-  readonly code: ContractErrorCode; // machine-readable
-  readonly field: string | undefined; // offending field, dotted paths for nested
-}
-```
-
-Codes: `invalid_input` (wrong top-level shape / oversized JSON),
-`invalid_json`, `missing_field`, `unknown_field` (strict objects),
-`invalid_field`, `invalid_semver`, `invalid_uuid`,
-`unsupported_artifact_type`, `unsupported_schema_version`, `file_too_large`,
-`invalid_file_url`.
+Parsing failures throw `ContractError`. See [src/index.ts](./src/index.ts) for all exports and types.
 
 ## Key validation rules (M0 scope)
 
 - **Artifact type.** `application` only. `profile_bundle` is explicitly
-  rejected (`unsupported_artifact_type`) — it arrives after the collection
-  framework (design §16.5).
+  rejected (`unsupported_artifact_type`).
 - **Partition layouts.** Exactly two, never interchangeable:
   - `legacy-c3-4m-v1` — baseline layout for compatible app updates (ota_0
     0x20000/0x1f0000, ota_1 0x210000/0x1f0000). No storage partition is
@@ -133,26 +78,17 @@ const key = compatibilityKey(manifest, manifest.artifact_type);
 ```
 
 The package is consumed from TypeScript source (`exports` → `./src/index.ts`);
-run consumers with `tsx` (or Node ≥ 23 type stripping).
+run consumers with `tsx` (or use built-in type stripping in Node.js 22.20 or later).
 
-## Commands
+## Verification
+
+Use Node.js 22.20 or later from the repository root. Type checking requires installed workspace dependencies. Tests use synthetic artifact metadata and messages.
 
 ```sh
-# from packages/contracts (or: npm test -w @revc/contracts)
-node --test "test/*.test.ts"     # 89 tests
-npm run typecheck                # tsc --noEmit -p tsconfig.json (needs devDependencies installed)
+npm test -w @revc/contracts
+npm run typecheck -w @revc/contracts
 ```
-
-Tests use `node:test` on Node ≥ 22.20 via built-in TypeScript type stripping
-(verified on Node 24.19.0). All fixtures use synthetic hashes/ids; no real
-credentials, no firmware images.
-
-## Dependency policy
-
-No runtime dependencies. `typescript@^5.9` and `@types/node@^24` are
-devDependencies only; the root workspace install is owned by the apps worker
-(OpenCode) — this package never runs `npm install` at the repo root.
 
 ## License
 
-Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).
+Copyright (c) 2026 不知名网友. All rights reserved. [LICENSE](../../LICENSE).

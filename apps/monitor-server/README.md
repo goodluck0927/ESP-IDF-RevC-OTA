@@ -2,7 +2,7 @@
 
 语言：**中文** | [English](./README.en.md)
 
-`@revc/monitor-server` 是基于 Fastify 和 SQLite 的 OTA 权威服务，负责应用镜像存储、发布、active 指针、激活记录、设备 manifest/文件下载和 OTA 报告，并可接入 MQTT 5 网关状态与遥测。
+`@revc/monitor-server` 是基于 Fastify 的 OTA 权威服务，元数据可使用 SQLite 或 PostgreSQL，制品存于独立目录。服务负责应用镜像存储、发布、active 指针、激活记录、设备 manifest/文件下载和 OTA 报告，并可接入 MQTT 5 网关状态与遥测。
 
 相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md)
 
@@ -12,7 +12,7 @@
 - 同一 `release_id` 的相同内容可幂等重发；不同内容返回冲突，不静默覆盖。
 - 使用 CAS 防止并发激活覆盖当前 active 版本。
 - 保存设备 `downloading`、`pending_verify`、`applied`、`failed`、`rolled_back` 报告。
-- 支持 TLS、service token、设备 token、设备登记、SQLite 和可选 MQTT 5 运行时。
+- 支持 TLS、service token、设备 token、设备登记和可选 MQTT 5 遥测接入。
 
 ## 目录
 
@@ -36,13 +36,19 @@
 
 ## 运行
 
+在仓库根目录用 `npm ci` 安装依赖。按运行环境选择一条启动命令。
+
 ```sh
-npm ci
+# 本机开发，仅监听回环
 npm run dev:ota
+```
+
+```sh
+# 在 OTA 服务主机按配置启动
 npm run start:ota -- --config /absolute/path/to/monitor-server.json
 ```
 
-开发模式只用于本地回环。生产模式要求 TLS，并按配置启用或禁用回环反向代理。
+生产模式要求 TLS。systemd 单元、回退与配置 `mqtt_config_file` 前所需的 MQTT.js 安装见[部署说明书](../../docs/部署说明书.md)。
 
 ## HTTP 接口
 
@@ -72,4 +78,4 @@ npm run test:dist -w @revc/monitor-server
 
 ## 许可证
 
-版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。
+版权所有 (c) 2026 不知名网友。保留所有权利。[LICENSE](../../LICENSE)。
