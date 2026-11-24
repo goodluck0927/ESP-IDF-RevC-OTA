@@ -304,7 +304,7 @@ function isAckTimeout(error) {
 }
 
 async function saveAutomation(enabled) {
-  if (!canManageAutomation.value || !connected.value || automationSaving.value || pending.value) return
+  if (!canManageAutomation.value || !connected.value || automationSaving.value) return
   automationRevision += 1
   automationSaving.value = true
   automationError.value = ''
@@ -312,6 +312,10 @@ async function saveAutomation(enabled) {
     const result = await api('automation-control', { enabled }, 'PUT')
     if (typeof result.enabled !== 'boolean') throw new Error('无法确认控制方式')
     automationEnabled.value = result.enabled
+    if (pending.value) {
+      onTargetChange()
+      feedback.value = '已停止等待旧指令，请以设备回报为准。'
+    }
   } catch (cause) {
     automationEnabled.value = undefined
     automationError.value = cause.message || '保存控制方式失败'
@@ -370,6 +374,11 @@ const submitCommand = guardDuplicate(async (action) => {
     if (isAckTimeout(error)) {
       relayState.transition(STATUS.TIMEOUT)
       feedback.value = `等候 ${label} 的回执超时，无法确认是否执行，请到「操作记录」核对。`
+    } else if (error?.code === 'CONTROL_MODE_CHANGED') {
+      relayState.reset()
+      feedback.value = error.message
+      refresh()
+      return
     } else if (error?.code === 'AUTOMATION_CONTROL_ENABLED' || error?.code === 'CONTROL_MODE_UNAVAILABLE') {
       automationRevision += 1
       automationEnabled.value = error.code === 'AUTOMATION_CONTROL_ENABLED' ? true : null
@@ -805,14 +814,49 @@ onUnmounted(() => {
               <h2>继电器控制</h2>
               <UiIcon name="power" :size="18"/>
             </div>
-            <div class="automation-control">
-              <button v-if="automationEnabled !== null" type="button" role="switch" class="relay-switch"
-                aria-label="自动化控制" :aria-checked="automationEnabled === true" aria-describedby="automation-info"
-                :disabled="!canManageAutomation || !connected || automationSaving || pending || automationEnabled === undefined"
-                @click="saveAutomation(!automationEnabled)">
-                <span class="relay-track" aria-hidden="true"></span>
-                <span>{{ automationSaving ? '保存中…' : '自动化控制' }}</span>
-              </button>
+            <div class="controlbody">
+              <template v-if="configuredDevices.length">
+                <label class="m-field">
+                  目标设备
+                  <select v-model="selected" :disabled="pending" aria-label="目标设备" @change="onTargetChange">
+                    <option v-for="device in configuredDevices" :key="device.role" :value="device.role">{{ roleName(device) }}</option>
+                  </select>
+                </label>
+                <div class="output" :class="`control-${controlState}`">
+                  <div>
+                    <small>{{ stale ? '最近回报' : '设备回报' }}</small>
+                    <strong>{{ relayReport.state === 'on' ? '已开启' : relayReport.state === 'off' ? '已关闭' : '等待上报' }}</strong>
+                    <small v-if="targetTiming" class="paceline">{{ targetTiming }}</small>
+                  </div>
+                  <span class="pill status-pill" :class="{ good: target?.fresh && connected, neutral: !target?.fresh }">
+                    <i class="dot" :class="{ ok: target?.fresh && connected }"/>{{ target ? telemetryStatus(target, { stale }) : '连接中' }}
+                  </span>
+                </div>
+              </template>
+              <div class="relay-actions">
+                <button v-if="configuredDevices.length" type="button" role="switch" class="relay-switch" aria-label="继电器电源"
+                  :aria-checked="relayReport.state === 'on'" :disabled="!relayReady" :aria-disabled="pending"
+                  aria-describedby="relay-feedback" @click="toggleRelay" @pointerdown="startRelayGesture"
+                  @pointerup="endRelayGesture" @pointercancel="endRelayGesture" @lostpointercapture="endRelayGesture">
+                  <span class="relay-track" aria-hidden="true"></span>
+                  <span>{{ pending ? '等待设备确认…' : '继电器电源' }}</span>
+                </button>
+                <button v-if="automationEnabled !== null" type="button" role="switch" class="relay-switch"
+                  aria-label="自动化控制" :aria-checked="automationEnabled === true" aria-describedby="automation-info"
+                  :disabled="!canManageAutomation || !connected || automationSaving || automationEnabled === undefined"
+                  @click="saveAutomation(!automationEnabled)">
+                  <span class="relay-track" aria-hidden="true"></span>
+                  <span>{{ automationSaving ? '保存中…' : '自动化控制' }}</span>
+                </button>
+                <button v-if="automationEnabled === null && canManageAutomation" type="button" class="relay-switch"
+                  :disabled="!connected || automationSaving" @click="saveAutomation(false)">
+                  {{ automationSaving ? '保存中…' : '恢复手动控制' }}
+                </button>
+              </div>
+              <p v-if="configuredDevices.length" id="relay-feedback" class="feedback" :class="{ bad: failure, waiting: pending, success: controlState === 'confirmed' }" :role="failure ? 'alert' : 'status'" aria-live="polite">
+                <span class="statechip" :class="`chip-${relayState.status}`">{{ relayState.label }}</span>
+                {{ feedback || (relayReport.at ? (stale ? '上次回报 ' : '最新回报 ') + stamp(relayReport.at) : '等待设备回报后可控制') }}
+              </p>
               <p id="automation-info" class="feedback" aria-live="polite">
                 <template v-if="automationEnabled === true">
                   继电器由自动化规则控制。
@@ -822,42 +866,9 @@ onUnmounted(() => {
                 <template v-else-if="automationEnabled === null">控制方式不可用，两种控制均已暂停。</template>
                 <template v-else>正在确认控制方式。</template>
               </p>
-              <button v-if="automationEnabled === null && canManageAutomation" type="button" class="relay-switch"
-                :disabled="!connected || automationSaving || pending" @click="saveAutomation(false)">
-                {{ automationSaving ? '保存中…' : '恢复手动控制' }}
-              </button>
               <p v-if="automationError" class="feedback bad" role="alert">{{ automationError }}</p>
             </div>
-            <div v-if="configuredDevices.length" class="controlbody">
-              <label class="m-field">
-                目标设备
-                <select v-model="selected" :disabled="pending" aria-label="目标设备" @change="onTargetChange">
-                  <option v-for="device in configuredDevices" :key="device.role" :value="device.role">{{ roleName(device) }}</option>
-                </select>
-              </label>
-              <div class="output" :class="`control-${controlState}`">
-                <div>
-                  <small>{{ stale ? '最近回报' : '设备回报' }}</small>
-                  <strong>{{ relayReport.state === 'on' ? '已开启' : relayReport.state === 'off' ? '已关闭' : '等待上报' }}</strong>
-                  <small v-if="targetTiming" class="paceline">{{ targetTiming }}</small>
-                </div>
-                <span class="pill status-pill" :class="{ good: target?.fresh && connected, neutral: !target?.fresh }">
-                  <i class="dot" :class="{ ok: target?.fresh && connected }"/>{{ target ? telemetryStatus(target, { stale }) : '连接中' }}
-                </span>
-              </div>
-              <button type="button" role="switch" class="relay-switch" aria-label="继电器电源"
-                :aria-checked="relayReport.state === 'on'" :disabled="!relayReady" :aria-disabled="pending"
-                aria-describedby="relay-feedback" @click="toggleRelay" @pointerdown="startRelayGesture"
-                @pointerup="endRelayGesture" @pointercancel="endRelayGesture" @lostpointercapture="endRelayGesture">
-                <span class="relay-track" aria-hidden="true"></span>
-                <span>{{ pending ? '等待设备确认…' : '继电器电源' }}</span>
-              </button>
-              <p id="relay-feedback" class="feedback" :class="{ bad: failure, waiting: pending, success: controlState === 'confirmed' }" :role="failure ? 'alert' : 'status'" aria-live="polite">
-                <span class="statechip" :class="`chip-${relayState.status}`">{{ relayState.label }}</span>
-                {{ feedback || (relayReport.at ? (stale ? '上次回报 ' : '最新回报 ') + stamp(relayReport.at) : '等待设备回报后可控制') }}
-              </p>
-            </div>
-            <div v-else class="empty-control">
+            <div v-if="!configuredDevices.length" class="empty-control">
               <UiIcon name="chip" :size="24"/>
               <strong>暂无可控制设备</strong>
               <span>请先在设备管理中登记继电器设备。</span>
@@ -994,8 +1005,8 @@ onUnmounted(() => {
 .quality-pill .dot { width: 6px; height: 6px; }
 .quality-pill.quality-warning { color: var(--warning); border-color: var(--warning-border); background: var(--warning-soft); }
 .quality-pill.quality-error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
-.automation-control { display: grid; justify-items: start; gap: 6px; margin-block-end: 10px; }
-.automation-control a { color: var(--color-focus); text-decoration: underline; }
+.relay-actions { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: 8px; container-type: inline-size; }
+#automation-info a { color: var(--color-focus); text-decoration: underline; }
 .relay-switch {
   display: flex;
   align-items: center;
@@ -1035,6 +1046,12 @@ onUnmounted(() => {
 .relay-switch[aria-checked='true'] .relay-track { background: #35745f; }
 .relay-switch[aria-checked='true'] .relay-track::before { transform: translateX(20px); }
 .relay-switch:is(:disabled, [aria-disabled='true']) .relay-track { opacity: .65; }
+@container (max-width: 275px) {
+  .relay-actions .relay-switch { gap: 4px; padding-inline: 4px 6px; }
+  .relay-actions .relay-track { flex-basis: 32px; height: 20px; }
+  .relay-actions .relay-track::before { width: 14px; height: 14px; }
+  .relay-actions .relay-switch[aria-checked='true'] .relay-track::before { transform: translateX(12px); }
+}
 @media (prefers-reduced-motion: reduce) { .relay-track::before { transition: none; } }
 @media (forced-colors: active) {
   .relay-track { border: 1px solid ButtonText; }
@@ -1104,7 +1121,7 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
   .controlbody { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: 8px; }
   .controlbody .output { margin: 0; padding: 4px 8px; }
   .output strong { font-size: 15px; margin: 0; }
-  .controlbody .relay-switch { grid-column: 1 / -1; justify-self: start; }
+  .controlbody .relay-actions { grid-column: 1 / -1; }
   .controlbody .feedback { grid-column: 1 / -1; margin: 0; }
   .datebox .datetext { display: none; }
   .content { padding-inline: 12px; }

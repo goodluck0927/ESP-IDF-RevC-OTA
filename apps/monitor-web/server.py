@@ -681,12 +681,13 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             return jsonify(error='请选择设备与开关操作'), 400
         request_id = request.headers.get('X-Console-Request-ID', '')
         try:
-            with automation_control.admit(automatic=False):
-                value, replayed = request_ledger.result(
-                    request_id,
-                    lambda: runtime.command(role, data['action']),
-                    precheck=rate_limit_guard('device_command'),
-                )
+            permit = automation_control.admit(automatic=False)
+            command_options = {'permit': permit} if isinstance(runtime, ConsoleRuntime) else {}
+            value, replayed = request_ledger.result(
+                request_id,
+                lambda: runtime.command(role, data['action'], **command_options),
+                precheck=rate_limit_guard('device_command'),
+            )
             return apply_replay_headers(jsonify(value), replayed, request_id)
         except ControlModeConflict as error:
             return jsonify(error=str(error), code=error.code), 409

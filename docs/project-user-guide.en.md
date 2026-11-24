@@ -16,7 +16,7 @@ The sidebar shows enabled features you have permission to use. Ask an administra
 
 ## 2. Switch a lamp or fan
 
-**自动化控制** (Automation control) sits at the top of **实时监控 → 继电器控制** and applies to all relays in the console. An account with system management permission can change the setting, which persists across restarts. Changing modes does not immediately change device state.
+**自动化控制** (Automation control) sits to the right of **继电器电源** in **实时监控 → 继电器控制** and applies to all relays in the console. An account with system management permission can change the setting, which persists across restarts. Changing modes takes effect immediately. It cancels unsent commands from the previous mode and stops waiting for their acknowledgments. Commands already handed to MQTT may still execute. Check the device report to confirm the actual state.
 
 - **Off** allows manual control of devices you have permission to operate that have reported recently. Automation rules pause relay commands, and sensor readings continue to update.
 - **On** disables all manual device switches. Open **自动化中心 → 规则链** to configure and enable relay rules. Commands are sent when a new sensor reading meets a rule’s conditions.

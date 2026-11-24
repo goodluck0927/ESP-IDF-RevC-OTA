@@ -1,6 +1,8 @@
 """Web console regression: auth gates around the API, command delegation, and sensor ingest rules."""
 from pathlib import Path
+from contextlib import nullcontext
 from io import BytesIO
+from queue import Queue
 import os
 import ssl
 import sys
@@ -8,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / 'tools'))
@@ -17,7 +19,7 @@ sys.path.insert(0, str(PROJECT / 'tests'))
 import relay
 import runtime as console
 import server
-from automation_control import AutomationControl
+from automation_control import AutomationControl, ControlModeConflict
 import platform_store as console_platform
 from ota_proxy import OtaGateway, OtaProxyError, build_multipart
 from legacy_admin import login_admin
@@ -334,16 +336,89 @@ class AutomationControlApiTest(unittest.TestCase):
         self.assertEqual(refused.status_code, 403)
         self.assertIs(AutomationControl(self.platform.directory).get(), False)
 
-    def test_mode_change_is_rejected_while_a_command_is_in_flight(self):
+    def test_mode_change_succeeds_while_a_command_is_in_flight(self):
         def command_in_progress(role, action):
             response = self.set_mode(True)
-            self.assertEqual(response.status_code, 409)
-            self.assertEqual(response.get_json()['code'], 'CONTROL_MODE_BUSY')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json(), {'enabled': True})
             return {'ok': True}
 
         with patch.object(self.runtime, 'command', side_effect=command_in_progress):
             self.assertEqual(self.command('lamp1').status_code, 200)
-        self.assertEqual(self.set_mode(True).status_code, 200)
+        self.assertEqual(self.command('lamp1').get_json()['code'], 'AUTOMATION_CONTROL_ENABLED')
+
+    def test_cancelled_manual_operation_ends_without_waiting_for_initial_report(self):
+        profile = {'role': 'lamp1'}
+        runtime = console.ConsoleRuntime({'lamp1': (profile, 'fixture')})
+        runtime.devices['lamp1'].update(connected=True, state='off', seen=console.now_ms())
+        app = server.create_app(runtime, PASSWORD, platform=self.platform,
+                                state_dir=self.platform.directory.parent / 'state')
+        self.client = app.test_client()
+        self.headers['X-Console-CSRF'] = login_admin(self.client, PASSWORD, self.platform).get_json()['csrf']
+        waiting = threading.Event()
+        result = Queue()
+        client = Mock()
+
+        class ReportQueue(Queue):
+            def get(self, *args, **kwargs):
+                waiting.set()
+                return super().get(*args, **kwargs)
+
+        with patch.object(relay, 'connection', return_value=nullcontext((client, ReportQueue()))), \
+                patch.object(relay, 'require_dedicated_route'), \
+                patch.object(console, 'read_profiles', return_value=runtime.profiles):
+            def request_command():
+                with app.test_client(use_cookies=False) as control_client:
+                    cookie = self.client.get_cookie(server.COOKIE)
+                    headers = {**self.headers, 'Cookie': f'{cookie.key}={cookie.value}'}
+                    result.put(control_client.post('/api/devices/lamp1/command', json={'action': 'on'}, headers=headers))
+
+            worker = threading.Thread(target=request_command, daemon=True)
+            worker.start()
+            self.assertTrue(waiting.wait(2))
+            self.assertEqual(self.set_mode(True).status_code, 200)
+            response = result.get(timeout=2)
+            worker.join(timeout=2)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.get_json()['code'], 'CONTROL_MODE_CHANGED')
+            client.publish.assert_not_called()
+            self.assertEqual(list(runtime.events), [])
+
+    def test_legacy_second_publish_is_cancelled_after_first_handoff(self):
+        mode = AutomationControl(self.platform.directory)
+        mode.set(True)
+        permit = mode.admit(automatic=True)
+        client = Mock()
+        profile = {'device_id': 'fixture', 'auto_topic': 'fixture/auto', 'control_topic': 'fixture/control'}
+        reports = Queue()
+        reports.put((time.monotonic() + 1, {'mode': 'auto'}))
+        receipt_wait = threading.Event()
+        done = Queue()
+
+        def publish(*_args, **_kwargs):
+            receipt_wait.set()
+            return client.receipt
+
+        client.receipt.is_published.return_value = True
+        client.publish.side_effect = publish
+
+        def operate():
+            try:
+                relay.operate(profile, 'fixture', 'on', permit=permit)
+            except ControlModeConflict as error:
+                done.put(error.code)
+
+        with patch.object(relay, 'connection', return_value=nullcontext((client, reports))), \
+                patch.object(relay, 'require_dedicated_route'):
+            worker = threading.Thread(target=operate, daemon=True)
+            worker.start()
+            self.assertTrue(receipt_wait.wait(2))
+            mode.set(False)
+            mode.set(True)
+            self.assertEqual(done.get(timeout=2), 'CONTROL_MODE_CHANGED')
+            worker.join(timeout=2)
+        client.publish.assert_called_once()
+        self.assertEqual(client.publish.call_args.args[0], profile['auto_topic'])
 
     def test_corrupt_mode_pauses_manual_controls_until_repaired(self):
         AutomationControl(self.platform.directory).path.write_text('invalid', encoding='utf-8')
