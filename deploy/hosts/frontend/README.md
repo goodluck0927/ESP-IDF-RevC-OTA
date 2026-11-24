@@ -25,14 +25,14 @@
 
 ```sh
 python3 deploy/hosts/frontend/serve.py \
-  --listen <frontend-bind-address> \
+  --listen 127.0.0.1 \
   --port 8080 \
-  --backend-host <backend-host> \
+  --backend-host ota.example.invalid \
   --backend-port 8433 \
-  --ca /secure/path/ca.crt
+  --ca /secure/path/ota-ca.crt
 ```
 
-所有参数均为占位符。服务只向指定后端的 HTTPS `/healthz` 发起请求，使用显式 CA 验证 TLS，超时为 2 秒。
+从仓库根目录执行。将 `ota.example.invalid` 替换成 OTA 服务证书覆盖的主机名，填写实际端口和 CA 文件路径。在网页主机访问 `http://127.0.0.1:8080/`。代理以 HTTPS 请求 OTA 服务的 `/healthz`，预期返回 `200` 且 `data.status` 为 `ok`，超时为 2 秒。
 
 ## 响应
 
@@ -48,8 +48,8 @@ python3 deploy/hosts/frontend/serve.py \
 - 在网页主机上使用 systemd 或其他受控进程管理器运行 `serve.py`。
 - 监听地址只开放到需要的网络接口，防火墙仅放行前端端口。
 - CA 文件放在受限权限目录，不提交仓库。
-- 验证后端停止时返回 503、后端恢复时返回 200，并检查页面资源均返回 200。
+- 用 `curl -i http://127.0.0.1:8080/api/backend-health` 核对代理响应。在隔离的状态页实例中使用不可达的测试端点验证 `503`。
 
 ## 许可证
 
-版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../../LICENSE)。
+版权所有 (c) 2026 不知名网友。保留所有权利。[LICENSE](../../../LICENSE)。

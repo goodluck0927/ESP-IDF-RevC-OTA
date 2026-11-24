@@ -2,7 +2,7 @@
 
 Language / 语言 · [简体中文](部署说明书.md) · **English**
 
-Choose the **Windows local demo** to build and sign in to the console on one computer without devices. For shared access, choose the **Ubuntu team deployment**. The web host serves the web app over HTTPS and the console host runs the console backend. Connect an existing OTA authority or install one on the console host. Acceptance checks are read-only. For device updates, see the [OTA Upgrade Manual](ota-upgrade-manual.en.md).
+Choose the **Windows local demo** to build and sign in to the console on one computer without devices. For shared access, choose the **Ubuntu team deployment**. The web host serves the web app over HTTPS and the monitoring service host runs the console backend. Connect an existing OTA authority or install one on the monitoring service host. Acceptance checks are read-only. For device updates, see the [OTA Upgrade Manual](ota-upgrade-manual.en.md).
 
 ## 1. Prerequisites
 
@@ -51,15 +51,18 @@ Write-Host (Join-Path $env:CONSOLE_STATE_DIR 'admin.password')
 | From → To | Example address | Purpose |
 | --- | --- | --- |
 | Browser → Web host | `https://<web-host>/` | nginx redirects `80` to `443`, serves static files, and proxies `/api/`. The browser uses the web certificate's trust chain. |
-| Web host → Console host | `http://<console-private-ip>:5173` | Python console backend. This example uses an isolated network and a firewall rule allowing only the web host to reach the port. |
-| Console host → OTA | `https://<ota-host>:8433` | Optional. Verify using the OTA CA. Allow the actual listening port from authorized clients. |
+| Web host → Monitoring service host | `http://<monitor-private-ip>:5173` | Python console backend. This example uses an isolated network and a firewall rule allowing only the web host to reach the port. |
+| Monitoring service host → OTA service host | `https://<ota-host>:8433` | Optional. Verify using the OTA CA. Allow the actual listening port from authorized clients. |
+| OTA service host → Database host | `<db-host>:5432` | Optional PostgreSQL storage. Cross-host connections verify TLS and the server name. See the [migration and recovery runbook](postgresql-migration-plan.en.md). |
+| Monitoring service host → GPU inference host | `https://<gpu-host>:8765/predict` | Optional lamp detection over mutual TLS. Camera RTSP settings reside on the monitoring service host. |
 | C3 gateway and telemetry receivers → EMQX | `mqtts://<mqtt-host>:8883` | Telemetry and status requests. For relay connections on an isolated network, see [EMQX MQTT deployment](#emqx-mqtt-deployment). |
 
-`server.py` serves HTTP. When the connection between the hosts requires encryption, deploy a trusted TLS reverse proxy on the console host and bind Python to loopback. Use the repository nginx template's HTTPS upstream on the web host. Set `proxy_ssl_name` to match the certificate, enable `proxy_ssl_server_name on` for DNS hostnames, and configure the CA file and `proxy_ssl_verify on`. The OTA service uses its own HTTPS trust chain.
+`server.py` serves HTTP. When the connection between the hosts requires encryption, deploy a trusted TLS reverse proxy on the monitoring service host and bind Python to loopback. Use the repository nginx template's HTTPS upstream on the web host. Set `proxy_ssl_name` to match the certificate, enable `proxy_ssl_server_name on` for DNS hostnames, and configure the CA file and `proxy_ssl_verify on`. The OTA service uses its own HTTPS trust chain. The example colocates the monitoring and OTA services. For separate hosts, follow Section 4.2 on the OTA service host and the other steps in Section 4 on the monitoring service host. Create `/opt/revc-app/current` separately on the OTA service host from the source archive and install its Node dependencies there. The OTA service only needs the source archive. Run the OTA and monitoring systemd commands in Section 4.3 on their respective hosts.
 
-Run the following in a clean checkout on the build machine. Package the source and `dist` from the same Git commit. Record the commit, release ID, and both SHA-256 hashes.
+Run the following from the repository root in a fresh shell on the Ubuntu build host. The nginx template generated below replaces site-specific hosts in the checkout copy with reserved example names. Package the source and `dist` from the same Git commit. Record the commit, release ID, and both SHA-256 hashes.
 
 ```sh
+set -eu
 npm ci
 npm run typecheck
 npm test
@@ -68,14 +71,28 @@ npm run test:dist -w @revc/monitor-server
 
 PACKAGE_DIR=$(mktemp -d)
 git rev-parse HEAD
-git archive --format=tar.gz --output="$PACKAGE_DIR/revc-code.tar.gz" HEAD LICENSE package.json package-lock.json tsconfig.base.json apps packages tools config-templates deploy/hosts
+git archive --format=tar.gz --output="$PACKAGE_DIR/revc-code.tar.gz" HEAD -- \
+  LICENSE package.json package-lock.json tsconfig.base.json apps packages tools config-templates deploy/hosts \
+  ':(exclude)deploy/hosts/frontend/nginx-revc-web.conf'
+git show HEAD:deploy/hosts/frontend/nginx-revc-web.conf > "$PACKAGE_DIR/nginx-original.conf"
+sed -E \
+  -e 's@^([[:space:]]*(server_name|proxy_set_header Host) )[[:alnum:].:-]+;@\1web.example.invalid;@' \
+  -e 's@^( +return 308 https://)[^/;$]+@\1web.example.invalid@' \
+  -e 's@^( +proxy_pass https://)[^/;]+;@\1monitor.example.invalid:5173;@' \
+  -e 's@^( +proxy_ssl_name )[^;]+;@\1monitor.example.invalid;@' \
+  -e 's@^( +root )[^;]+;@\1/opt/revc-web/current/dist;@' \
+  "$PACKAGE_DIR/nginx-original.conf" > "$PACKAGE_DIR/nginx-revc-web.conf"
+rm "$PACKAGE_DIR/nginx-original.conf"
+if grep -Eq '([0-9]{1,3}\.){3}[0-9]{1,3}' "$PACKAGE_DIR/nginx-revc-web.conf"; then
+  exit 1
+fi
 install -m 0644 LICENSE apps/monitor-web/dist/LICENSE
-tar -czf "$PACKAGE_DIR/revc-web-dist.tar.gz" -C apps/monitor-web dist \
-  -C ../../deploy/hosts/frontend nginx-revc-web.conf
+tar -czf "$PACKAGE_DIR/revc-web-dist.tar.gz" -C "$PWD/apps/monitor-web" dist \
+  -C "$PACKAGE_DIR" nginx-revc-web.conf
 (
   tar -tzf "$PACKAGE_DIR/revc-code.tar.gz" > "$PACKAGE_DIR/revc-code.contents" || exit 1
   tar -tzf "$PACKAGE_DIR/revc-web-dist.tar.gz" > "$PACKAGE_DIR/revc-web-dist.contents" || exit 1
-  for member in LICENSE config-templates/monitor-server.json config-templates/devices.json deploy/hosts/frontend/nginx-revc-web.conf; do
+  for member in LICENSE config-templates/monitor-server.json config-templates/devices.json; do
     grep -Fx "$member" "$PACKAGE_DIR/revc-code.contents" || exit 1
   done
   for member in dist/index.html dist/LICENSE nginx-revc-web.conf; do
@@ -86,11 +103,11 @@ sha256sum "$PACKAGE_DIR/revc-code.tar.gz" "$PACKAGE_DIR/revc-web-dist.tar.gz"
 printf 'Packages: %s\n' "$PACKAGE_DIR"
 ```
 
-Transfer both archives to the console host and the static archive to the web host with SCP or an equivalent tool. On each receiving host, use a directory writable only by the deployment account. Check hashes and list archive contents first, then run the extraction commands from that directory. The static archive contains `dist/` and `nginx-revc-web.conf`. The source archive includes the OTA and device registry templates under `config-templates/`. Stop if verification fails.
+Transfer both archives to the monitoring service host, the static archive to the web host, and the source archive to a separate OTA service host if used with SCP or an equivalent tool. On each receiving host, use a directory writable only by the deployment account. Check hashes and list archive contents first, then run the extraction commands from that directory. The static archive contains `dist/` and `nginx-revc-web.conf`. The source archive includes the OTA and device registry templates under `config-templates/`. Stop if verification fails.
 
-The source archive includes the bilingual license at its root. The static archive includes it at `dist/LICENSE`. Include the project license with standalone distributions of project firmware, tools, or YOLO deployment materials. Keep the license notices supplied with third-party components. [Project license](../LICENSE)
+The source archive includes the bilingual license at its root. The static archive includes it at `dist/LICENSE`. Include the project license with standalone distributions of project firmware, tools, or YOLO deployment materials. Keep the license notices supplied with third-party components. [LICENSE](../LICENSE)
 
-## 4. Install the console backend and optional OTA service on the console host
+## 4. Install the monitoring service and optional OTA service
 
 ### 4.1 Install the code and Python environment
 
@@ -112,7 +129,7 @@ sudo ln -s "$APP_RELEASE" /opt/revc-app/current
 Create `/etc/revc-console/console.env`, owned by root with mode `0600`. systemd loads it before Python starts. Set the first four lines and add the remaining ones to connect OTA. For `CONSOLE_HOSTS`, use the browser-facing hostname forwarded by nginx without the scheme or port.
 
 ```ini
-CONSOLE_BIND=<console-private-ip>
+CONSOLE_BIND=<monitor-private-ip>
 CONSOLE_PORT=5173
 CONSOLE_HOSTS=<web-host>
 CONSOLE_STATE_DIR=/var/lib/revc-console
@@ -124,7 +141,7 @@ OTA_TIMEOUT_SECONDS=30
 
 Use just the scheme, hostname, and port in `OTA_BASE_URL`. Grant `revc-console` read access to the token and CA files, including permission to traverse their parent directories. For site integration, store `sensors.json`, `devices.json`, and `rules.json` in the state directory. Relay profiles default to its `actuators/` subdirectory. Back up and preserve the state directory and permissions when reusing an existing deployment. Verify targets and actions before enabling rules against real devices.
 
-### 4.2 Install the OTA authority on the console host (optional)
+### 4.2 Install the OTA service (optional)
 
 If you have an OTA service, use its HTTPS address, CA, and authorized service token, then follow the read-only checks in Section 6. On first install, run `sudo adduser --system --group --no-create-home revc-ota` to create the system user and group. Create the configuration and data directories to match the templates.
 
@@ -135,9 +152,9 @@ sudo install -d -m 0750 -o revc-ota -g revc-ota /var/lib/revc-ota /var/lib/revc-
 
 Copy the templates to `/etc/revc-ota/` as `server.json` and `devices.json`. Remove `_comment` from both JSON files and use absolute paths. With SQLite, the service account needs write access to the parent of `db_path`. For a migrated PostgreSQL database, replace `db_path` with `postgres_url_file` and follow the [PostgreSQL migration plan](postgresql-migration-plan.en.md). Both backends require write access to `artifact_dir` and read access to service configuration, tokens, registry, and TLS files. The service token needs at least 32 characters. Give each device a unique device token of at least 24 characters. Register the actual compatibility targets and partition layouts. [OTA service template](../config-templates/monitor-server.json) · [Device registry template](../config-templates/devices.json)
 
-For direct TLS, set `listen_host` to an address on the console host reachable by authorized clients, `listen_port` to `8433`, and `public_url` to `https://<ota-host>:8433` with a hostname covered by the certificate and reachable by devices. Set `tls_cert_file` and `tls_key_file`. The template ports are examples. Match them to the actual endpoint. You can omit the optional `mqtt_config_file` for a first install.
+For direct TLS, set `listen_host` to an address on the OTA service host reachable by authorized clients, `listen_port` to `8433`, and `public_url` to `https://<ota-host>:8433` with a hostname covered by the certificate and reachable by devices. Set `tls_cert_file` and `tls_key_file`. The template ports are examples. Match them to the actual endpoint. You can omit the optional `mqtt_config_file` for a first install.
 
-Run `npm ci` from the full release directory on the console host. Keep development dependencies because the entry point below uses `tsx`. Use an authorized install account with write access to the directory. Install `node_modules` on the target host. Save this unit as `/etc/systemd/system/revc-ota.service` and replace `<absolute-node-path>`. Use `command -v node` to find the executable and verify that the service account can run it.
+Run `npm ci` from the full release directory on the OTA service host. Keep development dependencies because the entry point below uses `tsx`. Use an authorized install account with write access to the directory. Install `node_modules` on the target host. Save this unit as `/etc/systemd/system/revc-ota.service` and replace `<absolute-node-path>`. Use `command -v node` to find the executable and verify that the service account can run it.
 
 ```ini
 [Unit]
@@ -197,15 +214,15 @@ sudo tar -xzf revc-web-dist.tar.gz -C "$WEB_RELEASE" --no-same-owner
 sudo ln -s "$WEB_RELEASE" /opt/revc-web/current
 ```
 
-Use `$WEB_RELEASE/nginx-revc-web.conf` from the static archive as a starting point. The same [template](../deploy/hosts/frontend/nginx-revc-web.conf) is in the repository. Save it to `/etc/nginx/sites-available/revc-web.conf`.
+Use `$WEB_RELEASE/nginx-revc-web.conf` from the static archive as a starting point. The [repository configuration](../deploy/hosts/frontend/nginx-revc-web.conf) is the input to the packaging step. Use the generated template in the archive. Save it to `/etc/nginx/sites-available/revc-web.conf`.
 
-1. Replace the web hostname throughout the template with `<web-host>`, including `server_name`, the `308` redirect destination, and the forwarded `Host`. Set `root` to `/opt/revc-web/current/dist` and point the SSL directives to your certificate chain and private key.
-2. For HTTP over the isolated network, replace the entire `location /api/` with the block below. If the console host has an HTTPS reverse proxy, keep the template's HTTPS upstream and verification directives. Replace the upstream address, certificate name, and CA as described in Section 3.
+1. Replace `web.example.invalid` throughout the template with the web hostname, including `server_name`, the `308` redirect destination, and the forwarded `Host`. Set `root` to `/opt/revc-web/current/dist` and point the SSL directives to your certificate chain and private key.
+2. For HTTP over the isolated network, replace the entire `location /api/` with the block below. If the monitoring service host has an HTTPS reverse proxy, keep the template's HTTPS upstream and verification directives. Replace `monitor.example.invalid` with the approved upstream hostname. Set the certificate name and CA as described in Section 3.
 3. Retain `404` for missing `/assets/` files, `no-store` for HTML, and the template's security headers. Enable the site on first install and resolve any duplicate `default_server` declarations. Run `nginx -t` before enabling or reloading the service.
 
 ```nginx
 location /api/ {
-    proxy_pass http://<console-private-ip>:5173;
+    proxy_pass http://<monitor-private-ip>:5173;
     proxy_set_header Host <web-host>;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-For $remote_addr;
@@ -235,7 +252,7 @@ curl --cacert /path/to/web-ca.pem -si 'https://<web-host>/api/dashboard'
 - [ ] Expect `308`, `200`, `200` with `{"user":null}`, and `401`, in that order. Pick a JS and CSS URL from the actual home page and verify that each returns `200` and the expected content type.
 - [ ] Check `systemctl is-active` and `systemctl is-enabled` on the corresponding host for `nginx`, `revc-console.service`, and `revc-ota.service` if installed here. Direct connections to the console port from unauthorized sources should fail.
 - [ ] Sign in and switch among overview, live monitoring, analytics, and system management. Check at phone width, refresh, use browser Back and Forward, and check new and already-open tabs. For empty state, verify that no devices are shown. With authorized test data, check readings and device status. Use a signed-out browser to check that protected views prompt for login.
-- [ ] If OTA is connected, use its CA on the console host to check `200` for health and `401` for the device manifest without a token. As an administrator in the browser, query `/api/ota/active` for a valid compatibility target. Use known IDs for read-only checks of `/api/ota/activations/<activation_id>` and `/api/ota/releases/<release_id>/reports`. On a new install, perform the checks for which records are available. An empty list or active result is valid when there is no matching record.
+- [ ] If OTA is connected, use its CA on the monitoring service host to check `200` for health and `401` for the device manifest without a token. As an administrator in the browser, query `/api/ota/active` for a valid compatibility target. Use known IDs for read-only checks of `/api/ota/activations/<activation_id>` and `/api/ota/releases/<release_id>/reports`. On a new install, perform the checks for which records are available. An empty list or active result is valid when there is no matching record.
 
 ```sh
 curl --cacert /path/to/ota-ca.pem -si 'https://<ota-host>:8433/healthz'
@@ -246,25 +263,25 @@ curl --cacert /path/to/ota-ca.pem -si 'https://<ota-host>:8433/device/v1/ota/man
 
 1. Record the live `current` targets, release hashes, and service settings. Back up the console state, private configuration, and systemd and nginx settings. If OTA is installed, also back up SQLite and the artifacts directory. Stop the relevant writers in a maintenance window and take a consistent snapshot of the database and artifacts. For PostgreSQL, follow the [migration and restore plan](postgresql-migration-plan.en.md). Copying an open SQLite main file can miss data from the WAL. Check that the backup restores in an isolated environment.
 2. Extract the release, install dependencies, and run preliminary checks in a new release directory. Keep the previous release and the separate state directories. For a frontend-only update, switch `current` on the web host. For an update to both hosts, check the compatibility of the old and new APIs and state formats before switching both during the maintenance window. Retain applicable old hashed `assets/` for already-open tabs.
-3. Switch `current` atomically via a temporary symlink in the same directory. This example is for the web host. Verify that the target contains `dist/index.html` and that the temporary link name is free. Use the same approach for `/opt/revc-app/current` on the console host and restart affected backend services. Reload systemd configuration when unit files change.
+3. Switch `current` atomically via a temporary symlink in the same directory. This example is for the web host. Verify that the target contains `dist/index.html` and that the temporary link name is free. Use the same approach for `/opt/revc-app/current` on the monitoring service host and restart affected backend services. Reload systemd configuration when unit files change.
 
    ```sh
    RELEASE_ID='replace-with-release-id'
    sudo ln -s "/opt/revc-web/releases/$RELEASE_ID" "/opt/revc-web/.next-$RELEASE_ID" &&
-   sudo mv -Tf "/opt/revc-web/.next-$RELEASE_ID" /opt/revc-web/current
+   sudo mv -Tf "/opt/revc-web/.next-$RELEASE_ID" /opt/revc-web/current &&
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
-4. Rerun the checks in Section 6. If the home page, sign-in, or APIs fail, pause the rollout and repoint each affected `current` link to its recorded target. Restore affected nginx or service settings, restart affected services, and retest. For a static-file failure, roll back the web host only. If state formats are incompatible, stop writers and preserve the failed state before restoring related data from the same snapshot. Check the device impact separately because restoring OTA data can revert active pointers and reports.
+4. Rerun the checks in Section 6. If the home page, sign-in, or APIs fail, pause the rollout and repoint each affected `current` link to its recorded target. Restore affected nginx or service settings, restart affected services, and retest. For a static-file failure, roll back the web host only. If state formats are incompatible, stop writers and preserve the failed state before restoring related data from the same snapshot. A database restore can revert active pointers and reports. Follow the PostgreSQL runbook for the write gate and keep the failed database and artifacts available for reconciliation.
 
 ## 8. Troubleshooting
 
 | Symptom | First checks |
 | --- | --- |
 | `npm ci` fails at `better-sqlite3` | Check Node architecture and version, prebuilt binary download, the C++ toolchain, and Windows SDK. Reinstall for the target host. |
-| Python exits during startup | Check the venv, `tools/relay.py`, `dist/index.html`, port availability, state-directory write access, and JSON format. On the console host check `sudo journalctl -u revc-console.service -n 50 --no-pager`. |
+| Python exits during startup | Check the venv, `tools/relay.py`, `dist/index.html`, port availability, state-directory write access, and JSON format. On the monitoring service host check `sudo journalctl -u revc-console.service -n 50 --no-pager`. |
 | Home page works but switching views shows a blank page | Check the browser Network panel for missing hashed JS and CSS. Check `current` and caching. Confirm missing `/assets/` paths return `404`. Restore the matching static files from the previous release and retest. |
-| `/api/session` returns `400` or the proxy returns `502/504` | For `400`, check `Host` and `CONSOLE_HOSTS`. For gateway errors, check the listener on the console host, firewall rules, upstream protocol, and certificate. |
+| `/api/session` returns `400` or the proxy returns `502/504` | For `400`, check `Host` and `CONSOLE_HOSTS`. For gateway errors, check the listener on the monitoring service host, firewall rules, upstream protocol, and certificate. |
 | `401` or `403` | Check sign-in, cookies, permissions, same-origin Origin, write requests' `X-Console-CSRF` header, and admin two-step verification. |
 | OTA `503` or TLS validation failure | Check the address, port, certificate SAN, CA, system clock, token file permissions, and OTA service logs. Repair the trust chain and retest. |
 | No live readings or device controls are unavailable | This is expected with an empty configuration. For connected devices, check broker TLS, authorized topics, bindings, data freshness, and device reports. |
@@ -275,7 +292,7 @@ EMQX routes C3 gateway telemetry, status requests, and relay messages. Devices d
 
 ### 1. Install EMQX and configure listeners
 
-1. Download the Ubuntu package for the MQTT host's operating system and architecture. Record the installed version and check its license. Verify the package and place it in the current directory as `emqx.deb` for this example. For an existing installation, start with the listener checks.
+1. Download the Ubuntu package for the MQTT broker host's operating system and architecture. Record the installed version and check its license. Verify the package and place it in the current directory as `emqx.deb` for this example. For an existing installation, start with the listener checks.
 
 ```sh
 sudo apt install ./emqx.deb
@@ -285,7 +302,7 @@ systemctl is-active emqx
 
 2. Open the Dashboard from the management network. Its default port is `18083`. Follow the first-login prompt to set the administrator password. Use firewall rules to limit Dashboard access to administrators. Configure authentication and authorization before onboarding clients.
 3. Open Management → Listeners in the Dashboard. Edit the default SSL listener or add one. The example uses `8883`. Install the server certificate chain and private key. Use a hostname covered by the certificate SAN. Clients verify the server using the issuing CA and authenticate using their own MQTT usernames and passwords. Install the CA on the C3 gateway and telemetry clients, and synchronize the clocks.
-4. Disable unused listeners. Current ESP8266 relay firmware and the console relay connection use plaintext TCP. For these clients, restrict the TCP listener, such as `1883`, to an isolated device network and allow only enrolled relays and the console host. Give these connections dedicated accounts and topics. Switching the relay path to TLS requires support on both sides.
+4. Disable unused listeners. Current ESP8266 relay firmware and the console relay connection use plaintext TCP. For these clients, bind the TCP listener, such as `1883`, to its isolated device-network address and allow only enrolled relays and the monitoring service host through the firewall. Give these connections dedicated accounts and topics. Switching the relay path to TLS requires support on both sides.
 
 ### 2. Create accounts and authorize exact topics
 
@@ -359,7 +376,7 @@ Environment=NODE_PATH=/opt/revc-ota-mqtt/node_modules
 }
 ```
 
-3. **Console host.** For a standalone sensor publisher, configure `sensors.json` in the console state directory with `host`, `port`, `topic`, `source`, `username`, `password_file` and `ca_file`. Restart `revc-console.service`. Check the publisher's payload format and source identity before onboarding it.
+3. **Monitoring service host.** For a standalone sensor publisher, configure `sensors.json` in the console state directory with `host`, `port`, `topic`, `source`, `username`, `password_file` and `ca_file`. Restart `revc-console.service`. Check the publisher's payload format and source identity before onboarding it.
 4. **ESP8266 relays.** Authorize the exact `DEVICE_CHANNEL` from each firmware configuration. Sign in to the console and open 「实时监控 → 设备管理 → 登记新设备」 (Live Monitoring → Device Management → Register New Device). Enter the MQTT address, port, dedicated channel, and board details. Use a dedicated console account and separate board credentials. For legacy profiles, authorize their separate status, automatic mode, and control topics according to the site's existing configuration.
 
 ### 4. Verify and roll back
@@ -372,7 +389,7 @@ openssl s_client -connect mqtt.example.invalid:8883 \
   -verify_return_error -CAfile /path/to/mqtt-ca.pem </dev/null
 ```
 
-- In an isolated environment, create publisher and subscriber connections in MQTTX. Give each its own test account and unique client ID. Enter the hostname and `8883`, enable TLS, and import the CA. Subscribe to the authorized exact test topic, publish one QoS 1 test message, and check that it arrives. Test password rejection, cross-device topic denial, and wildcard subscription denial.
+- In an isolated environment, create publisher and subscriber connections in MQTTX. Give each its own test account and unique client ID. Enter the hostname and `8883`, enable TLS, and import the CA. Subscribe to the authorized exact test topic, publish one QoS 1 test message, and check that it arrives. Test absent and invalid credentials, cross-device publish and subscribe denial, and wildcard subscription denial on the relevant listeners.
 - Use the EMQX Dashboard to verify client connections. Check the project's telemetry query or console for new device samples. For relays, first confirm fresh reports, then compare the authorized control test with the target device and its physical state.
 - If authentication works and messages are missing, check authorization, root, device ID, duplicate client IDs, and publisher and subscriber roles. After MQTT acknowledgment, verify the new telemetry or device response.
 - Before changing the broker, back up its version, configuration, and authentication and authorization data. To roll back, restore the previous working listener, access rules, and application settings. Recheck TLS, exact topics, and fresh messages after clients reconnect.
@@ -381,7 +398,7 @@ openssl s_client -connect mqtt.example.invalid:8883 \
 
 ## YOLO lamp detection
 
-The console host takes frames from the camera substream and calls the YOLO gateway over mutual TLS. The GPU host performs detection. The console host combines the detections with the configured lamp regions and displays both lamp states.
+The monitoring service host takes frames from the camera selected in `lamp-inference.json` and calls the YOLO gateway over mutual TLS. Install `ffmpeg` on the monitoring service host and confirm `ffmpeg -version` under the console service account. The first-installation example uses the substream. The field trial below used the main stream. The GPU inference host performs detection. The monitoring service host combines the detections with the configured lamp regions and displays both lamp states.
 
 ### 1. Check the local deployment bundle
 
@@ -389,20 +406,21 @@ Open `artifacts/yolo-server/2026-11-24/` from the project root. The bundle is ba
 
 | File | Purpose |
 | --- | --- |
-| `gateway.py` | Production entry point, matching the [repository source](../deploy/hosts/vision_yolo_gateway.py) |
+| `gateway.py` | Entry point captured from the GPU service on November 24, 2026 |
 | `yolo11n-revc-38646f5f.pt` | Original production checkpoint, 14,475,749 bytes |
 | `requirements-linux-x86_64-cu128.txt` | Pinned production inference dependencies |
 | `revc-vision-yolo.service`, `gateway.env.example` | Redacted systemd user service and network settings templates |
-| `lamp-inference.json.example`, `preview-sources.json.example` | Console host configuration examples |
+| `lamp-inference.json.example`, `preview-sources.json.example` | Monitoring service host configuration examples |
 | `SHA256SUMS` | Bundle integrity manifest |
 
-The checkpoint SHA-256 is `38646f5f461e86c369c84c659046d52e91f8dfd73cd903fcd580b7aa736022e4`. Use the same digest in the GPU service, the console configuration and file verification. Load the checkpoint only after verifying its source and digest. The recorded runtime uses Ubuntu 24.04 x86_64, Python 3.12 and PyTorch CUDA 12.8, with an RTX 3090 on the verified host.
+The checkpoint SHA-256 is `38646f5f461e86c369c84c659046d52e91f8dfd73cd903fcd580b7aa736022e4`. Use the same digest in the GPU service, the console configuration and file verification. Load the checkpoint only after verifying its source and digest. The bundle pins the captured entry point. The main-stream trial uses the newer [repository entry point](../deploy/hosts/vision_yolo_gateway.py), which adds `--imgsz` and `--verify-emission`. The recorded runtime uses Ubuntu 24.04 x86_64, Python 3.12 and PyTorch CUDA 12.8, with an RTX 3090 on the verified host.
 
 ### 2. Install the GPU service
 
-Copy the bundle into a private directory on the GPU host. Run the commands from that directory as the intended service user. On an existing installation, back up the GPU unit, configuration, entry point and checkpoint before copying files. Keep the previous release available for rollback. An administrator can perform the apt and linger steps.
+Copy the bundle into a private directory on the GPU inference host. Run the commands from that directory as the intended service user. On an existing installation, back up the GPU unit, configuration, entry point and checkpoint before copying files. Keep the previous release available for rollback. An administrator can perform the apt and linger steps.
 
 ```bash
+set -eu
 sha256sum -c SHA256SUMS
 nvidia-smi
 sudo apt-get install python3.12-venv libgl1 libglib2.0-0t64
@@ -418,8 +436,8 @@ pyp="$base/.venv/bin/python"
 "$pyp" "$base/gateway.py" --help
 ```
 
-1. Install the GPU-side `ca.pem`, `server.pem` and `server.key` in `$base/tls/`. On the console host, install the CA and the client certificate and key as `ca.pem`, `client.pem` and `client.key`. Both peers verify certificates. The server certificate SAN must match the endpoint hostname or IP used on the console host. Restrict each private key to its service account.
-2. Copy `gateway.env.example` to `$base/gateway.env` with mode `0600`. Set `YOLO_BIND` to the GPU host's private IPv4 and `YOLO_PEER` to the source IPv4 the GPU host sees from the console host. Limit firewall access to private TCP port 8765 to the console host.
+1. Install the GPU-side `ca.pem`, `server.pem` and `server.key` in `$base/tls/`. On the monitoring service host, install the CA and the client certificate and key as `ca.pem`, `client.pem` and `client.key`. Both peers verify certificates. The server certificate SAN must match the endpoint hostname or IP used on the monitoring service host. Restrict each private key to its service account.
+2. Copy `gateway.env.example` to `$base/gateway.env` with mode `0600`. Set `YOLO_BIND` to the GPU inference host's private IPv4 and `YOLO_PEER` to the source IPv4 the GPU inference host sees from the monitoring service host. Limit firewall access to private TCP port 8765 to the monitoring service host.
 3. Install and start the user service.
 
 ```bash
@@ -431,13 +449,13 @@ systemctl --user is-active revc-vision-yolo.service
 journalctl --user -u revc-vision-yolo.service -n 50 --no-pager
 ```
 
-Expect `active` and `Pinned YOLO detector ready on CUDA` in the journal. To update a running service, prepare the matching endpoint and digest on the console host, then run `systemctl --user restart revc-vision-yolo.service`.
+Expect `active` and `Pinned YOLO detector ready on CUDA` in the journal. To update a running service, prepare the matching endpoint and digest on the monitoring service host, then run `systemctl --user restart revc-vision-yolo.service`.
 
-### 3. Connect the console host and calibrate the lamps
+### 3. Connect the monitoring service host and calibrate the lamps
 
-1. Open `r7/vision/` under the console state directory on the console host. The example deployment uses `/var/lib/revc-console/r7/vision/`. Back up existing settings. Merge the sample into `preview-sources.json`, using the registered substream camera ID as the key. Fill in the RTSP URL privately on the console host and keep existing mappings and restrictive permissions.
-2. Create `lamp-inference.json` from the sample. Use the same substream ID for `cameraId`. Set `endpoint` to `https://<host>:8765/predict` with a host covered by the server certificate SAN. Use the bundle's checkpoint digest for `sha256`. Put the console host certificates and key in `lamp-inference-tls/` and make them readable by the console service account.
-3. From the vision state directory on the console host, send a test JPEG and replace the example endpoint. Keep certificate verification enabled. Expect the checkpoint digest, image dimensions, inference time and a `detections` array.
+1. Open `r7/vision/` under the console state directory on the monitoring service host. The example deployment uses `/var/lib/revc-console/r7/vision/`. Back up existing settings. Merge the sample into `preview-sources.json`, using the registered substream camera ID as the key. Fill in the RTSP URL privately on the monitoring service host and keep existing mappings and restrictive permissions.
+2. Create `lamp-inference.json` from the sample. Use the same substream ID for `cameraId`. Set `endpoint` to `https://<host>:8765/predict` with a host covered by the server certificate SAN. Use the bundle's checkpoint digest for `sha256`. Put the monitoring service host certificates and key in `lamp-inference-tls/` and make them readable by the console service account.
+3. From the vision state directory on the monitoring service host, send a test JPEG and replace the example endpoint. Keep certificate verification enabled. Expect the checkpoint digest, image dimensions, inference time and a `detections` array.
 
 ```bash
 curl --fail-with-body --max-time 10 \
@@ -451,7 +469,7 @@ curl --fail-with-body --max-time 10 \
 
 ### Main-stream lamp detection trial
 
-If the substream plays while both lamps stay unknown, try the registered main stream 101 with inference input size 1280 in an isolated trial. Back up the GPU entry point, systemd unit and console lamp configuration. Install the updated gateway from this repository, append `--imgsz 1280` to the existing `ExecStart` arguments, reload the unit and restart the GPU service. Use the JPEG request above to confirm that the response reports `inputSize` as 1280.
+For the documented Hikvision camera, stream 101 is H.264 at 1920×1080 and 25 FPS. Stream 102 is H.264 at 704×576 and 25 FPS. If the substream plays while both lamps stay unknown, try the registered main stream 101 with inference input size 1280 in an isolated trial. Back up the GPU entry point, systemd unit and console lamp configuration. Install the updated gateway from this repository in the trial release and record its SHA-256 separately. Append `--imgsz 1280` to the existing `ExecStart` arguments, reload the unit and restart the GPU service. Keep the captured bundle unchanged so its manifest remains verifiable. Use the JPEG request above to confirm that the response reports `inputSize` as 1280.
 
 Set `cameraId` in `lamp-inference.json` to the registered main stream. Set `"inputSize": 1280` and `"frameSize": [1920, 1080]`. Recalibrate both regions using a main-stream frame. Switch on one lamp at a time to confirm its physical ID. The model searches the entire image, and the regions assign detections to device IDs. Reusing substream coordinates can assign detections to the wrong lamp. Restart the console service and check all four lamp combinations. If the frame dimensions change, the page reports a calibration mismatch and both states become unknown.
 
@@ -463,7 +481,7 @@ The console accepts the higher-scoring box when on and off detections overlap cl
 
 Check 「实时识别」 (Live inference), 「最近画面」 (Latest frame) and both lamp states in the lamp detection panel. Review connection health under 「连接诊断与录像策略」. Recording buttons change policy. A state requires three consecutive matching detections. Occlusion, missed detections, low confidence, conflicting results and stale frames yield an unknown state.
 
-At the site, check both off, lamp 1 only, lamp 2 only and both on. Record the frame timestamp, physical state and web state for each condition. If operating the relays, open 「实时监控 → 继电器控制」, select 「目标设备」, use 「继电器电源」 and wait for a fresh 「设备回报」 before checking the lamp and its detected state. Restore the initial state afterward. Verify that occlusion and stream loss produce unknown states.
+At the site, check both off, lamp 1 only, lamp 2 only and both on. Record the frame timestamp, physical state and web state for each condition. For an authorized manual relay test, open 「实时监控 → 继电器控制」. Confirm 「自动化控制」 is off and 「目标设备」 has a fresh report. Use 「继电器电源」 and wait for a fresh 「设备回报」 before checking the lamp and its detected state. Restore the initial state afterward. Verify that occlusion and stream loss produce unknown states.
 
 | Symptom | Check |
 | --- | --- |

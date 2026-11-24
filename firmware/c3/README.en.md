@@ -8,21 +8,21 @@ Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · 
 
 ## First Build
 
-Install and activate **ESP-IDF 6.1** with the ESP32-C3 toolchain. On Windows, use the ESP-IDF PowerShell environment provided by the installer. Switch to the repository root in that shell and run the following commands. If your shell exposes only `Invoke-idfpy`, use it in place of `idf.py`.
+Install and activate **ESP-IDF 6.1** with the ESP32-C3 toolchain. On Windows, use the ESP-IDF PowerShell environment provided by the installer. Prepare an ESP-MQTT source directory compatible with ESP-IDF 6.1 and check for `include/mqtt_client.h` inside it. In that shell, switch to the repository root and replace the placeholder with the component’s absolute path. If your shell exposes only `Invoke-idfpy`, use it in place of `idf.py`.
 
 ```powershell
 idf.py --version
 idf.py -C firmware/c3 set-target esp32c3
-idf.py -C firmware/c3 build
+idf.py -C firmware/c3 -D "REVC_MQTT_COMPONENT_DIR=C:/path/to/esp-mqtt" build
 python -m esptool --chip esp32c3 image-info .\firmware\c3\build\esp32c3_ota.bin
 Get-FileHash -Algorithm SHA256 .\firmware\c3\build\esp32c3_ota.bin
 ```
 
 On Linux, run `. ./export.sh` from the ESP-IDF installation directory, then return to the repository root and run the same `idf.py` commands. `set-target` initializes the target, clears the build directory, and regenerates `sdkconfig`. Preserve any build settings you need before running it on an existing project. For an incremental build on the same target, run `build` directly.
 
-A fresh configuration uses 4 MiB flash, `partitions.csv` (`legacy-c3-4m-v1`), and app version `0.1.21`. After a successful build, use the image information to verify ESP32-C3 and the actual embedded app version, record the SHA-256, and check that `build/flasher_args.json` belongs to the build. The app OTA artifact is `build/esp32c3_ota.bin`. See the partition and version defaults in [sdkconfig.defaults](./sdkconfig.defaults).
+The checked-in `sdkconfig` specifies `0.1.32`, while a configuration generated from `sdkconfig.defaults` specifies `0.1.21`. Both use 4 MiB flash and `partitions.csv` (`legacy-c3-4m-v1`). Before packaging, verify `CONFIG_APP_PROJECT_VER`, the partition table, and rollback support in the build configuration. Check the image for the actual chip and embedded app version, record its SHA-256, and verify that `build/flasher_args.json` belongs to that build. See [sdkconfig](./sdkconfig) and [sdkconfig.defaults](./sdkconfig.defaults).
 
-The default build includes USB maintenance. MQTT runtime support requires a local ESP-MQTT component compatible with ESP-IDF 6.1 and containing `include/mqtt_client.h`. Pass its path explicitly, for example `idf.py -C firmware/c3 -D "REVC_MQTT_COMPONENT_DIR=<absolute-path-to-ESP-MQTT>" build`. A successful default build does not verify MQTT runtime behavior. See the build options in [CMakeLists.txt](./CMakeLists.txt) and [main/CMakeLists.txt](./main/CMakeLists.txt).
+The current configuration enables `CONFIG_FW_M1_ACQUISITION`. With ESP-MQTT omitted, the local ESP-IDF v6.1 build fails in `main.c` with `unknown type name 'atomic_uint'`. Pass the component path above to build both USB maintenance and the MQTT runtime. Record firmware compilation and field MQTT acceptance separately. See the build options in [CMakeLists.txt](./CMakeLists.txt) and [main/CMakeLists.txt](./main/CMakeLists.txt).
 
 ## First Serial Flash and Port Selection
 
@@ -43,7 +43,7 @@ idf.py -C firmware/c3 -p COMy monitor
 
 ## USB RPC Configuration and Readback
 
-Connect a maintenance client to the **native USB Serial/JTAG** port. The application processes binary frames with a CRC. Requests start with `5A 48`, version `01`, and request flags `00`, followed by a 4-byte little-endian JSON length, UTF-8 JSON (up to 4096 bytes), and a 4-byte little-endian IEEE CRC32. The CRC covers the version through the end of the JSON. Use `{"op":"hello"}` as the JSON payload for the first read-only probe. `hello` returns fields including `ok`, `fw`, `layout`, `cfg_rev`, `key_set`, `nonce`, and `caps`. See the frame format and implemented request and response fields in [rpc_frame.h](./main/rpc_frame.h) and [maint_rpc.c](./main/maint_rpc.c).
+Connect a maintenance client to the **native USB Serial/JTAG** port. The application processes binary frames with a CRC. Requests start with `5A 48`, version `01`, and request flags `00`, followed by a 4-byte little-endian JSON length, UTF-8 JSON (up to 4096 bytes), and a 4-byte little-endian IEEE CRC32. The CRC covers the version through the end of the JSON. Use `{"op":"hello"}` as the JSON payload for the first read-only probe. `hello` returns fields including `ok`, `fw`, `layout`, `boot_id`, `cfg_rev`, `key_set`, `nonce`, and `caps`. See the frame format and implemented request and response fields in [rpc_frame.h](./main/rpc_frame.h) and [maint_rpc.c](./main/maint_rpc.c).
 
 1. Start with `hello`. Only a device with `key_set=false` accepts one-time initialization through `provision.key`. Supply the locally held 32-byte maintenance key as 64 hexadecimal characters in `p.key`. Request a fresh `hello` after provisioning. Use the maintenance key to compute HMAC-SHA256 over the fresh `nonce:boot_id` and submit its 64-character hexadecimal digest in `p.hmac` using `auth`. See [maint_auth.c](./main/maint_auth.c).
 2. After authentication, use `config.get` to read the current configuration. With no committed configuration, it returns `{"ok":1,"cfg":null}`. For initial setup or an update, pass the **configuration JSON as a string** in `config.stage`'s `p.blob`. The configuration body is limited to 2400 bytes. Use `schema_version: 1` and a `revision` greater than the committed version. The board, chip, and partition layout must match the device. See the fields and validation in [fw_config.h](./main/fw_config.h) and [fw_config.c](./main/fw_config.c).
@@ -73,7 +73,7 @@ The repository has no general-purpose USB provisioning CLI or ready-to-use web c
 
 Active pointers are not interchangeable across layouts. Never perform direct App OTA across layouts; migration requires a separate approved serial process. Never use a merged full-chip image, bootloader, or partition table as an App OTA artifact.
 
-With bootloader rollback enabled, a newly booted application remains pending until it completes self-checks and confirms validity. An upgrade is complete only after the device downloads, verifies, restarts, and reports `applied`.
+With bootloader rollback enabled, a newly booted application remains pending until it completes self-checks and confirms validity. The device must report `applied` after download, verification, reboot, and confirmation. Then check the report and fresh telemetry per device. See the [OTA Upgrade Manual](../../docs/ota-upgrade-manual.en.md).
 
 ## Host Tests
 
@@ -108,4 +108,4 @@ This script covers portable C17 logic and Python reference vectors. The target b
 
 ## License
 
-Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).
+Copyright (c) 2026 不知名网友. All rights reserved. [LICENSE](../../LICENSE).

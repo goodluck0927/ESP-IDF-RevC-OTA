@@ -37,13 +37,13 @@ try {
 }
 ```
 
-Use `node --import tsx .dev/start-local-ota-web.mjs` for this computer's existing web console. The launcher reads the saved backend selection and starts the local PostgreSQL cluster if needed. The SQLite snapshot, artifact backup, PostgreSQL backup, and verification report are in `.dev/local-web-runtime/postgres-migration/`.
+The Windows rehearsal used a private launcher under `.dev/`. On a clean checkout, use the development command above. The SQLite snapshot, artifact backup, PostgreSQL backup, and verification report are in `.dev/local-web-runtime/postgres-migration/`.
 
 Before PostgreSQL accepts new writes, roll back by stopping the OTA backend and restoring its SQLite configuration. Once PostgreSQL contains new writes, follow section 5 to preserve the data and restore service from a PostgreSQL backup.
 
 ## The plan in one minute
 
-SQLite is the current local database file. PostgreSQL is the planned database service. The website and device workflows stay the same. Operators first rehearse using a backup, then schedule a maintenance window to stop writes, copy and verify data, and switch the service. Before production cutover, verify existing firmware downloads, preserved OTA status, live and historical data, and a tested PostgreSQL restore procedure. Return to the old SQLite snapshot only if PostgreSQL has accepted no new writes.
+The local development service has switched to PostgreSQL. A production instance using SQLite can follow this runbook to cut over to PostgreSQL. The website and device workflows stay the same. Operators first rehearse using a backup, then schedule a maintenance window to stop writes, copy and verify data, and switch the service. Before production cutover, verify existing firmware downloads, preserved OTA status, live and historical data, and a tested PostgreSQL restore procedure. Return to the old SQLite snapshot only if PostgreSQL has accepted no new writes.
 
 ## 1. Scope
 
@@ -235,13 +235,14 @@ tar -C "$(dirname "$revc_artifacts")" -czf "$revc_backup/artifacts.tar.gz" "$(ba
 (cd "$revc_backup" && sha256sum ota.pgcustom ota.contents artifacts.tar.gz reconcile.sql source-check.txt > SHA256SUMS)
 ```
 
-Confirm that `revc-restore-owner` points at the fresh `revc_ota_recovery` database from Section 5.1 and that its server major version is compatible. Set `revc_backup` to the actual backup directory. Run as an operator allowed to create a new directory under `/var/lib/revc-ota`. Extract into a separate artifact directory and retain the source database and artifacts.
+Confirm that `revc-restore-owner` points at the fresh `revc_ota_recovery` database from Section 5.1 and that its server major version is compatible. Set `revc_backup` to the actual backup directory. Run as an operator allowed to create a new directory under `/var/lib/revc-ota`. Retain the source database and artifacts. If the original `artifact_dir` ended in a name other than `artifacts`, set `revc_artifact_leaf` to that final directory name as recorded by `tar -tzf` in the backup.
 
 ```sh
 set -eu
 umask 077
 revc_backup=/var/backups/revc-ota/postgres.REPLACE_ME
 (cd "$revc_backup" && sha256sum -c SHA256SUMS)
+revc_artifact_leaf=artifacts
 revc_restore_root=$(mktemp -d /var/lib/revc-ota/recovery.XXXXXXXX)
 pg_restore --dbname='service=revc-restore-owner' --no-owner --no-acl \
   --exit-on-error --single-transaction "$revc_backup/ota.pgcustom"
@@ -249,24 +250,18 @@ psql --dbname='service=revc-restore-owner' -X -v ON_ERROR_STOP=1 -At \
   -f "$revc_backup/reconcile.sql" > "$revc_restore_root/restored-check.txt"
 cmp "$revc_backup/source-check.txt" "$revc_restore_root/restored-check.txt"
 tar --no-same-owner -xzf "$revc_backup/artifacts.tar.gz" -C "$revc_restore_root"
-printf 'Recovered artifacts: %s/artifacts\n' "$revc_restore_root"
+test -d "$revc_restore_root/$revc_artifact_leaf"
+printf 'Recovered artifacts: %s/%s\n' "$revc_restore_root" "$revc_artifact_leaf"
 ```
 
 Expect `cmp` to produce no output and return 0. This verifies the schema version, seven table counts, maximum audit ID, and audit sequence `last_value` and `is_called`. Preserve the sequence state for the next audit insert. Then compare active targets and release IDs, recent device reports, per-device latest state, and historical samples. Check the size and SHA-256 of `artifact_dir/<release_id>/<filename>` against each manifest. Give the OTA service account the required directory traversal and artifact read/write access. After reconciliation, apply the grants in Section 5.3 and point the runtime URL file and `artifact_dir` at the recovered pair. If the frozen source is inaccessible, use the last tested matching database and artifact backup with an accepted recovery point, and record the recovery point, data gap, and data that can actually be replayed.
 
-### 5.6 Read and write gates after recovery
+### 5.6 Read and write gates for cutover or recovery
 
 1. **Read-only checks.** Keep write methods blocked at the web proxy and direct OTA endpoint, including publish, activate, and `POST /device/v1/ota/reports`. Keep normal device polling fenced so devices cannot start an upgrade while reports are blocked. Keep a private copy of the full configuration. Temporarily remove `mqtt_config_file` from the `server.json` used by the unit and start the sole instance with `sudo systemctl start revc-ota.service`. From authorized test clients, verify TLS, `GET /healthz` returning `200`, allowed and rejected requests, active and manifest behavior by compatibility target, downloaded file hashes, existing reports, latest telemetry, and history. Check telemetry through its existing service endpoints. If read checks fail, keep writes frozen and follow Section 5.4.
 2. **Controlled writes.** Record the UTC time the first gate opens and confirm exactly one writable instance. Allow HTTP writes only for an isolated test target first. Verify publish, activate, report persistence, and retry deduplication. Restore `mqtt_config_file` and restart the same instance with `sudo systemctl restart revc-ota.service`, using the approved MQTT client ID. Verify that new or authorized replayed messages are acknowledged after database commit. Check the oldest backlog and the latest sample, and record any gap that cannot be replayed. Count these test writes in the rollback decision.
 3. **Normal traffic.** Reopen normal device reads and reports and administrator writes after the controlled tests and service metrics pass. During the observation window, check error rates, ACK latency, backlog, active pointers, and latest samples. If a critical check fails, re-fence the relevant writers, preserve evidence, and follow Section 5.4.
 
-## 6. Milestones and effort
+## 6. Production acceptance still required
 
-| Milestone | Deliverable | Preliminary estimate |
-| --- | --- | --- |
-| Inventory and design | Data volume, performance baseline, topology, and window assumptions | 0.5 day |
-| Server and schema | PostgreSQL adapter, configuration, versioned DDL, and transaction tests | 1.5–2.5 days |
-| Data tooling and recovery | Importer, cross-database reconciliation, PostgreSQL backup and restore, and rehearsal report | 1–2 days |
-| Cutover and acceptance | Cutover record, acceptance evidence, recovery notes, and observations | 1–2 days |
-
-The preliminary effort is **4–7 working days**, subject to database size, peak ingest rate, rehearsal results, and device test scheduling. Size the maintenance window separately using measured times for the final snapshot, import, verification, service recovery, and rollback. The local development database has been imported and switched over. Production capacity, live MQTT, restore timing, and the cutover window still require acceptance.
+Measure the final snapshot, import, reconciliation, service recovery, and rollback times on representative data before scheduling production. Production capacity, live MQTT, restore timing and cross-host TLS still need acceptance.

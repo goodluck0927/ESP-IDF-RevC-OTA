@@ -8,21 +8,21 @@
 
 ## 首次构建
 
-安装并激活 **ESP-IDF 6.1** 环境（含 ESP32-C3 工具链）。Windows 使用安装器提供的 ESP-IDF PowerShell。在该终端切换到仓库根目录，再运行以下命令。若终端只提供 `Invoke-idfpy`，可用它替换 `idf.py`。
+安装并激活 **ESP-IDF 6.1** 环境（含 ESP32-C3 工具链）。Windows 使用安装器提供的 ESP-IDF PowerShell。准备与 ESP-IDF 6.1 兼容的 ESP-MQTT 源码目录，确认目录内有 `include/mqtt_client.h`。在该终端切换到仓库根目录，将占位路径替换为组件绝对路径后执行。若终端只提供 `Invoke-idfpy`，可用它替换 `idf.py`。
 
 ```powershell
 idf.py --version
 idf.py -C firmware/c3 set-target esp32c3
-idf.py -C firmware/c3 build
+idf.py -C firmware/c3 -D "REVC_MQTT_COMPONENT_DIR=C:/path/to/esp-mqtt" build
 python -m esptool --chip esp32c3 image-info .\firmware\c3\build\esp32c3_ota.bin
 Get-FileHash -Algorithm SHA256 .\firmware\c3\build\esp32c3_ota.bin
 ```
 
 Linux 在 ESP-IDF 安装目录执行 `. ./export.sh`，回到仓库根目录运行同样的 `idf.py` 命令。`set-target` 用于首次初始化，会清理构建目录并重建 `sdkconfig`。已有工程先保留需要的构建配置。同一目标上的增量构建直接运行 `build`。
 
-新配置默认使用 4 MiB Flash、`partitions.csv`（`legacy-c3-4m-v1`）和应用版本 `0.1.21`。构建成功后，用镜像信息确认 ESP32-C3 和实际内嵌应用版本，记录 SHA-256，并核对 `build/flasher_args.json` 对应本次构建。应用 OTA 工件是 `build/esp32c3_ota.bin`。分区和应用版本默认值见 [sdkconfig.defaults](./sdkconfig.defaults)。
+仓库随附的 `sdkconfig` 设为 `0.1.32`，从 `sdkconfig.defaults` 新生成的配置设为 `0.1.21`。两者均使用 4 MiB Flash 和 `partitions.csv`（`legacy-c3-4m-v1`）。出包前在本次构建配置中核定 `CONFIG_APP_PROJECT_VER`、分区表和回滚支持。用镜像信息确认实际芯片及内嵌应用版本，记录 SHA-256，并核对 `build/flasher_args.json` 对应本次构建。配置依据见 [sdkconfig](./sdkconfig) 和 [sdkconfig.defaults](./sdkconfig.defaults)。
 
-默认构建包含 USB 维护逻辑。MQTT 运行支持需要预先准备与 ESP-IDF 6.1 兼容的 ESP-MQTT 组件目录，其中应有 `include/mqtt_client.h`。构建时显式传入该路径，例如 `idf.py -C firmware/c3 -D "REVC_MQTT_COMPONENT_DIR=<ESP-MQTT绝对路径>" build`。默认构建成功不能作为 MQTT 运行验收。构建开关见 [CMakeLists.txt](./CMakeLists.txt) 和 [main/CMakeLists.txt](./main/CMakeLists.txt)。
+当前配置启用 `CONFIG_FW_M1_ACQUISITION`。省略 ESP-MQTT 组件时，本机 ESP-IDF v6.1 构建在 `main.c` 报 `unknown type name 'atomic_uint'`。通过上面的组件路径同时构建 USB 维护和 MQTT 运行支持。固件编译与 MQTT 现场验收分别记录。构建开关见 [CMakeLists.txt](./CMakeLists.txt) 和 [main/CMakeLists.txt](./main/CMakeLists.txt)。
 
 ## 首次串口烧录与端口选择
 
@@ -43,7 +43,7 @@ idf.py -C firmware/c3 -p COMy monitor
 
 ## USB RPC 配置与读回
 
-使用连接到**原生 USB Serial/JTAG** 的维护客户端。应用运行时处理带 CRC 的二进制帧。请求帧以 `5A 48`、版本 `01` 和请求 flags `00` 开头，后接 4 字节小端 JSON 长度、UTF-8 JSON（最多 4096 字节）及 4 字节小端 IEEE CRC32。CRC 覆盖版本至 JSON 末尾。首个只读探测的 JSON 载荷可以是 `{"op":"hello"}`。`hello` 返回 `ok`、`fw`、`layout`、`cfg_rev`、`key_set`、`nonce` 和 `caps` 等字段。帧格式及实际请求和响应见 [rpc_frame.h](./main/rpc_frame.h) 和 [maint_rpc.c](./main/maint_rpc.c)。
+使用连接到**原生 USB Serial/JTAG** 的维护客户端。应用运行时处理带 CRC 的二进制帧。请求帧以 `5A 48`、版本 `01` 和请求 flags `00` 开头，后接 4 字节小端 JSON 长度、UTF-8 JSON（最多 4096 字节）及 4 字节小端 IEEE CRC32。CRC 覆盖版本至 JSON 末尾。首个只读探测的 JSON 载荷可以是 `{"op":"hello"}`。`hello` 返回 `ok`、`fw`、`layout`、`boot_id`、`cfg_rev`、`key_set`、`nonce` 和 `caps` 等字段。帧格式及实际请求和响应见 [rpc_frame.h](./main/rpc_frame.h) 和 [maint_rpc.c](./main/maint_rpc.c)。
 
 1. 先执行 `hello`。只有 `key_set=false` 的设备可以用 `provision.key` 进行一次性初始化，将本地保管的 32 字节维护密钥编码为 64 个十六进制字符，填入 `p.key`。初始化后再取一次 `hello`。用维护密钥对新取得的 `nonce:boot_id` 计算 HMAC-SHA256，使用 `auth` 的 `p.hmac` 提交 64 个十六进制字符表示的摘要。认证细节见 [maint_auth.c](./main/maint_auth.c)。
 2. 已认证后用 `config.get` 读当前配置。未提交配置时返回 `{"ok":1,"cfg":null}`。首次配置或修改时，向 `config.stage` 的 `p.blob` 传入**配置 JSON 字符串**。配置体最多 2400 字节，`schema_version` 为 `1`，`revision` 必须大于已提交版本，板卡、芯片和分区布局需与设备匹配。字段和校验见 [fw_config.h](./main/fw_config.h) 和 [fw_config.c](./main/fw_config.c)。
@@ -73,7 +73,7 @@ idf.py -C firmware/c3 -p COMy monitor
 
 两个布局的 active 指针不通用。禁止跨布局直接 App OTA；迁移必须走单独审核的串行流程。不得把 merged 整片镜像、bootloader 或分区表当作应用 OTA 工件。
 
-启用 bootloader rollback 后，新启动的应用先保持 pending，只有应用完成自检并调用有效确认后才取消回滚。设备下载、校验、重启并上报 `applied` 后，升级才算完成。
+启用 bootloader rollback 后，新启动的应用先保持 pending，只有应用完成自检并调用有效确认后才取消回滚。设备须在下载、校验、重启与确认后报告 `applied`。逐台核对回报和有效遥测，见 [OTA 升级操作手册](../../docs/OTA升级操作手册.md)。
 
 ## 主机测试
 
@@ -108,4 +108,4 @@ HOST TESTS: PASS
 
 ## 许可证
 
-版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。
+版权所有 (c) 2026 不知名网友。保留所有权利。[LICENSE](../../LICENSE)。
