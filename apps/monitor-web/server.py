@@ -31,6 +31,7 @@ if 'ACTUATOR_PROFILE_DIR' not in os.environ:
     )
 
 from runtime import ConsoleRuntime, read_profiles
+from automation_control import AutomationControl, ControlModeConflict
 from ota_proxy import OtaGateway, OtaProxyError
 from platform_store import PlatformStore
 import accounts
@@ -179,6 +180,12 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
     platform = platform or PlatformStore(PRIVATE / 'platform')
     platform.load()
     theme_preferences = ThemePreferences(platform.directory)
+    # On first upgrade, leave an existing set of enabled relay rules in control.
+    automation_control = AutomationControl(platform.directory, default=any(
+        rule.get('enabled') for rule in getattr(runtime, 'rules', ())
+    ))
+    if isinstance(runtime, ConsoleRuntime):
+        runtime.automation_control = automation_control
     rate_limiters = {name: RateLimiter(limit, window) for name, (limit, window) in RATE_LIMITS.items()}
     request_ledger = RequestLedger()
     # 内置管理员不落在用户表里，避免子用户篡改管理员记录。
@@ -515,7 +522,27 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
 
     @app.get('/api/dashboard')
     def dashboard():
-        return jsonify(scoped('snapshot'))
+        return jsonify({**scoped('snapshot'), 'automationControlEnabled': automation_control.get()})
+
+    @app.put('/api/automation-control')
+    def set_automation_control():
+        denied = require_perm('system:manage')
+        if denied is not None:
+            return denied
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or type(data.get('enabled')) is not bool:
+            return jsonify(error='请选择有效的自动化控制状态'), 400
+        limited = enforce_rate_limit('settings')
+        if limited is not None:
+            return limited
+        try:
+            automation_control.set(data['enabled'])
+        except ControlModeConflict as error:
+            return jsonify(error=str(error), code=error.code), 409
+        except OSError:
+            return jsonify(error='保存控制方式失败，请重试', code='CONTROL_MODE_SAVE_FAILED'), 503
+        platform.record_audit(actor(), 'automation_control_set', 'enabled' if data['enabled'] else 'disabled', 'success')
+        return jsonify(enabled=data['enabled'])
 
     @app.get('/api/devices')
     def devices():
@@ -654,12 +681,15 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             return jsonify(error='请选择设备与开关操作'), 400
         request_id = request.headers.get('X-Console-Request-ID', '')
         try:
-            value, replayed = request_ledger.result(
-                request_id,
-                lambda: runtime.command(role, data['action']),
-                precheck=rate_limit_guard('device_command'),
-            )
+            with automation_control.admit(automatic=False):
+                value, replayed = request_ledger.result(
+                    request_id,
+                    lambda: runtime.command(role, data['action']),
+                    precheck=rate_limit_guard('device_command'),
+                )
             return apply_replay_headers(jsonify(value), replayed, request_id)
+        except ControlModeConflict as error:
+            return jsonify(error=str(error), code=error.code), 409
         except RateLimitExceeded:
             return jsonify(error='操作过于频繁，请稍后再试', code='RATE_LIMITED'), 429
         except TimeoutError as error:
