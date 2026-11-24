@@ -30,3 +30,7 @@ git apply firmware/esp8266-legacy/fan-status-1s.patch
 - 不记录 Wi-Fi、MQTT 密码、设备标识或原始日志。
 
 该补丁只改变上报节奏，不增加认证、硬件保护或负载验收能力。
+
+## 许可证
+
+版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。

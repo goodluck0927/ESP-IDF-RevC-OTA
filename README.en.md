@@ -58,3 +58,9 @@ See the [Project User Guide](docs/project-user-guide.en.md) for local startup an
 - The browser neither reads nor stores the service token; write operations require a login session, same-origin requests, and CSRF protection.
 - Publishing only stores a candidate release, while activation only moves the active pointer. A device upgrade is complete only after the device reports `applied`.
 - App OTA must match the chip, board, and partition layout. Never use a merged full-flash image.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. Access and use are limited to members of the Zhiyun Workshop (智云工坊) at Tianjin Electronic Information College (天津电子信息学院) for internal communication, research, and learning. Prior written permission is required to copy, modify, distribute, publish, sublicense, or disclose all or part of the software to any third party outside the workshop.
+
+Third-party components retain their applicable licenses. See the [bilingual license](LICENSE) for the full terms.

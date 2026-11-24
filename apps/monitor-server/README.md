@@ -67,3 +67,7 @@ npm run test:dist -w @revc/monitor-server
 ```
 
 发布、激活和设备应用是三个独立阶段。只有设备上报 `applied` 才能把升级记录为完成。
+
+## 许可证
+
+版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。

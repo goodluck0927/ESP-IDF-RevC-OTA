@@ -132,3 +132,7 @@ Node 24.19.0 验证）。所有夹具使用合成哈希/ID；不含真实凭据�
 
 无运行时依赖。`typescript@^5.9` 和 `@types/node@^24` 仅为 devDependencies；根工作区
 安装由 apps worker（OpenCode）负责，本包从不在仓库根目录执行 `npm install`。
+
+## 许可证
+
+版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。

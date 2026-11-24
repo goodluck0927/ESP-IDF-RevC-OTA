@@ -126,3 +126,7 @@ node --test tools/modbus-simulator/*.test.mjs
 ```
 
 Node ≥ 22（`node --test` 的 glob 参数）；本地以 v26.2.0 验证，22 个测试全部通过。
+
+## 许可证
+
+版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。

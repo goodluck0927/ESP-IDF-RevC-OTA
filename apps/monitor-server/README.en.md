@@ -67,3 +67,7 @@ npm run test:dist -w @revc/monitor-server
 ```
 
 Publishing, activation, and device application are separate stages. Only an `applied` device report completes an upgrade.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).

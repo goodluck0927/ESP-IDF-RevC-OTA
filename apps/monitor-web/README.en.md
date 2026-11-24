@@ -81,3 +81,7 @@ npm run build
 ```
 
 Any OTA preflight failure stops upload. `publish` means only that the server stored the candidate, `activate` only moves the active pointer, and device completion is determined solely by an `applied` report.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).

@@ -152,3 +152,7 @@ credentials, no firmware images.
 No runtime dependencies. `typescript@^5.9` and `@types/node@^24` are
 devDependencies only; the root workspace install is owned by the apps worker
 (OpenCode) — this package never runs `npm install` at the repo root.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).
