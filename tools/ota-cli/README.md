@@ -73,3 +73,7 @@ npm run ota:demo
 ```
 
 CLI 会严格解析参数、拒绝未知选项、校验 URL 与 UUID，并从输出中脱敏 service token。
+
+## 许可证
+
+版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。

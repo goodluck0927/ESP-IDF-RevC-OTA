@@ -73,3 +73,7 @@ npm run ota:demo
 ```
 
 The CLI strictly parses flags, rejects unknown options, validates URLs and UUIDs, and redacts service tokens from output.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).

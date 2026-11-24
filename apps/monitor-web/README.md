@@ -81,3 +81,7 @@ npm run build
 ```
 
 OTA 预检失败时必须停止上传。`publish` 只表示服务端已存储，`activate` 只移动 active 指针，设备升级完成只以 `applied` 报告为准。
+
+## 许可证
+
+版权所有 (c) 2026 不知名网页。保留所有权利。[项目许可证](../../LICENSE)。

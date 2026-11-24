@@ -49,3 +49,7 @@ Responses include `no-store`, `nosniff`, and a strict CSP. The service logs no r
 - Bind only to required interfaces and allow only the frontend port through the firewall.
 - Store the CA file under restricted permissions and never commit it.
 - Verify that stopping the backend returns 503, restoring it returns 200, and all page assets return 200.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../../LICENSE).

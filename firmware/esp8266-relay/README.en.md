@@ -47,3 +47,7 @@ Disconnect the load before flashing and confirm the supply and serial adapter ma
 3. Record both local acknowledgements and physical output; do not treat a status message as proof of load state.
 
 This module has no host unit-test suite. Validation consists of PlatformIO compilation, no-load switching tests, and loaded acceptance. Do not describe experimental results as fleet acceptance.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).

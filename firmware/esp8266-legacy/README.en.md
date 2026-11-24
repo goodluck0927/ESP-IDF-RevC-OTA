@@ -30,3 +30,7 @@ Run these commands in the legacy source tree containing the matching `src/main.c
 - Do not record Wi-Fi or MQTT passwords, device identifiers, or raw logs.
 
 This patch changes reporting cadence only; it adds no authentication, hardware protection, or load-acceptance capability.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).

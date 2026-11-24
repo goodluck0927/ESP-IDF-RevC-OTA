@@ -60,3 +60,7 @@ Individual `firmware/c3/host_tests/*/run.cmd` scripts can also be run. Host test
 - Do not log complete credentials, device backups, or raw packet captures.
 - Before release, verify partition layout, app-slot capacity, manifest size, and SHA-256.
 - Source changes require host tests, target builds, and applicable hardware acceptance. Documentation-only changes do not alter firmware behavior.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).

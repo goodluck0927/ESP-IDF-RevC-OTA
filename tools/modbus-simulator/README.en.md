@@ -171,3 +171,7 @@ node --test tools/modbus-simulator/*.test.mjs
 
 Node ≥ 22 (`node --test` glob argument). Verified locally on v26.2.0; all 22
 tests pass.
+
+## License
+
+Copyright (c) 2026 不知名网页. All rights reserved. [Project license](../../LICENSE).

@@ -68,13 +68,16 @@ npm run test:dist -w @revc/monitor-server
 
 PACKAGE_DIR=$(mktemp -d)
 git rev-parse HEAD
-git archive --format=tar.gz --output="$PACKAGE_DIR/revc-code.tar.gz" HEAD package.json package-lock.json tsconfig.base.json apps packages tools
+git archive --format=tar.gz --output="$PACKAGE_DIR/revc-code.tar.gz" HEAD LICENSE package.json package-lock.json tsconfig.base.json apps packages tools
+install -m 0644 LICENSE apps/monitor-web/dist/LICENSE
 tar -czf "$PACKAGE_DIR/revc-web-dist.tar.gz" -C apps/monitor-web dist
 sha256sum "$PACKAGE_DIR/revc-code.tar.gz" "$PACKAGE_DIR/revc-web-dist.tar.gz"
 printf 'Packages: %s\n' "$PACKAGE_DIR"
 ```
 
 Transfer both archives to VM2 and the static archive to VM1 with SCP or an equivalent tool. On each receiving host, use a directory writable only by the deployment account. Check hashes and list archive contents first, then run the extraction commands from that directory. The static archive should contain only `dist/`. Stop if verification fails.
+
+The source archive includes the bilingual license at its root. The static archive includes it at `dist/LICENSE`. Include the project license with standalone distributions of project firmware, tools, or YOLO deployment materials. Keep the license notices supplied with third-party components. [Project license](../LICENSE)
 
 ## 4. Install the console backend and optional OTA service on VM2
 
