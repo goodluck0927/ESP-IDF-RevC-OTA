@@ -119,6 +119,10 @@ async function changeWallboardInterval() {
     themeError.value = '请输入 10 至 300 秒的整数。'
     return
   }
+  if (value === themeState.wallboardIntervalSeconds) {
+    wallboardDraft.value = themeState.wallboardIntervalSeconds
+    return
+  }
   themeBusy.value = true
   try {
     const reply = await saveThemePreference({ ...themeState, wallboardIntervalSeconds: value })
