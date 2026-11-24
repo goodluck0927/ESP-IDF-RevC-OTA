@@ -72,6 +72,11 @@ const data = ref({ now: Date.now(), devices: [], sensors: [], events: [], sensor
 const serviceConnected = ref(false)
 const connected = computed(() => serviceConnected.value && network.online)
 const canControl = computed(() => can(session, 'device:control'))
+const canManageAutomation = computed(() => can(session, 'system:manage'))
+const automationEnabled = ref(undefined)
+const automationSaving = ref(false)
+const automationError = ref('')
+let automationRevision = 0
 // 断线重连状态：记录已重试次数与下一次尝试时间，界面上明示而不是静默轮询。
 const reconnect = ref({ attempt: 0, nextAttemptAt: 0, nextDelayMs: 0 })
 const retry = createRetryController({ baseMs: 1000, maxMs: 30_000 })
@@ -97,7 +102,8 @@ const relayReport = computed(() => {
   if (device && ack && !(device.seen > ack.at)) return { state: ack.action, at: ack.at }
   return { state: device?.state, at: device?.seen }
 })
-const relayReady = computed(() => canControl.value && connected.value && target.value?.fresh &&
+const relayReady = computed(() => canControl.value && connected.value && automationEnabled.value === false &&
+  !automationSaving.value && target.value?.fresh &&
   target.value.connected !== false && ['on', 'off'].includes(relayReport.value.state))
 watch(() => data.value.devices, devices => {
   for (const device of devices) {
@@ -239,10 +245,15 @@ async function refresh() {
   clearTimeout(timer)
   refreshQueued = false
   refreshing = true
+  const revision = automationRevision
   try {
     const snapshot = await api('dashboard')
     if (!active || !network.online) return
     data.value = snapshot
+    if (revision === automationRevision && !automationSaving.value) {
+      const enabled = snapshot.automationControlEnabled
+      automationEnabled.value = typeof enabled === 'boolean' ? enabled : null
+    }
     syncSelectedDevice()
     applyRouteDevice()
     serviceConnected.value = true
@@ -290,6 +301,25 @@ function isAckTimeout(error) {
   if (!error) return false
   if (error.message === 'REQUEST_TIMEOUT' || error.code === 'REQUEST_TIMEOUT' || error.category === 'timeout') return true
   return typeof error.message === 'string' && error.message.includes('未收到匹配的设备回执')
+}
+
+async function saveAutomation(enabled) {
+  if (!canManageAutomation.value || !connected.value || automationSaving.value || pending.value) return
+  automationRevision += 1
+  automationSaving.value = true
+  automationError.value = ''
+  try {
+    const result = await api('automation-control', { enabled }, 'PUT')
+    if (typeof result.enabled !== 'boolean') throw new Error('无法确认控制方式')
+    automationEnabled.value = result.enabled
+  } catch (cause) {
+    automationEnabled.value = undefined
+    automationError.value = cause.message || '保存控制方式失败'
+  } finally {
+    automationRevision += 1
+    automationSaving.value = false
+    refresh()
+  }
 }
 
 // 继电器指令分级反馈：网页已接收 → 已下发到本机服务 → 设备已回报确认。
@@ -340,6 +370,12 @@ const submitCommand = guardDuplicate(async (action) => {
     if (isAckTimeout(error)) {
       relayState.transition(STATUS.TIMEOUT)
       feedback.value = `等候 ${label} 的回执超时，无法确认是否执行，请到「操作记录」核对。`
+    } else if (error?.code === 'AUTOMATION_CONTROL_ENABLED' || error?.code === 'CONTROL_MODE_UNAVAILABLE') {
+      automationRevision += 1
+      automationEnabled.value = error.code === 'AUTOMATION_CONTROL_ENABLED' ? true : null
+      relayState.transition(STATUS.FAILED)
+      feedback.value = error.message
+      refresh()
     } else if (error?.code === 'RATE_LIMITED') {
       relayState.transition(STATUS.FAILED)
       feedback.value = `操作过于频繁：${error?.message || '一分钟内对同一设备的操作次数已达上限，请稍后再试。'}`
@@ -764,10 +800,33 @@ onUnmounted(() => {
         </div>
 
         <aside v-if="current === 'overview'" class="controls">
-          <section v-if="canControl" class="panel control">
+          <section v-if="canControl || canManageAutomation" class="panel control">
             <div class="panelhead">
               <h2>继电器控制</h2>
               <UiIcon name="power" :size="18"/>
+            </div>
+            <div class="automation-control">
+              <button v-if="automationEnabled !== null" type="button" role="switch" class="relay-switch"
+                aria-label="自动化控制" :aria-checked="automationEnabled === true" aria-describedby="automation-info"
+                :disabled="!canManageAutomation || !connected || automationSaving || pending || automationEnabled === undefined"
+                @click="saveAutomation(!automationEnabled)">
+                <span class="relay-track" aria-hidden="true"></span>
+                <span>{{ automationSaving ? '保存中…' : '自动化控制' }}</span>
+              </button>
+              <p id="automation-info" class="feedback" aria-live="polite">
+                <template v-if="automationEnabled === true">
+                  继电器由自动化规则控制。
+                  <a v-if="can(session, 'rule:read')" href="#automation">前往自动化中心</a>
+                </template>
+                <template v-else-if="automationEnabled === false">可手动操作已授权设备。</template>
+                <template v-else-if="automationEnabled === null">控制方式不可用，两种控制均已暂停。</template>
+                <template v-else>正在确认控制方式。</template>
+              </p>
+              <button v-if="automationEnabled === null && canManageAutomation" type="button" class="relay-switch"
+                :disabled="!connected || automationSaving || pending" @click="saveAutomation(false)">
+                {{ automationSaving ? '保存中…' : '恢复手动控制' }}
+              </button>
+              <p v-if="automationError" class="feedback bad" role="alert">{{ automationError }}</p>
             </div>
             <div v-if="configuredDevices.length" class="controlbody">
               <label class="m-field">
@@ -881,7 +940,7 @@ onUnmounted(() => {
 
 <style>
 .m-field { display: grid; gap: 7px; font-size: 13px; }
-.workspace { display: grid; grid-template-columns: 202px minmax(0, 1fr); max-width: 1600px; margin: 0 auto; min-height: 100vh; }
+.workspace { display: grid; grid-template-columns: 202px minmax(0, 1fr); min-height: 100vh; }
 .rail { display: flex; flex-direction: column; border-right: 1px solid var(--color-border); padding: 28px 14px 21px; background: var(--color-bg-surface-2); }
 .navtitle { color: var(--app-meta); font-size: 12px; padding: 0 12px 10px; }
 .rail nav { display: grid; gap: 4px; position: relative; }
@@ -935,6 +994,8 @@ onUnmounted(() => {
 .quality-pill .dot { width: 6px; height: 6px; }
 .quality-pill.quality-warning { color: var(--warning); border-color: var(--warning-border); background: var(--warning-soft); }
 .quality-pill.quality-error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+.automation-control { display: grid; justify-items: start; gap: 6px; margin-block-end: 10px; }
+.automation-control a { color: var(--color-focus); text-decoration: underline; }
 .relay-switch {
   display: flex;
   align-items: center;

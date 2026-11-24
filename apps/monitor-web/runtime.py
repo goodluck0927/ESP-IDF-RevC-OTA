@@ -13,6 +13,8 @@ from uuid import uuid4
 
 import paho.mqtt.client as mqtt
 
+from automation_control import ControlModeConflict
+
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / 'tools'))
 import relay
@@ -66,7 +68,7 @@ class RuleSampleWorker:
             self._cond.notify_all()
         threading.Thread(target=self.run, name='revc-rule-sample', daemon=True).start()
 
-    def submit(self, endpoint, arrival, readings):
+    def submit(self, endpoint, arrival, readings, generation=None):
         """投递一条待判定样本；同端点的旧样本被最新值取代，不排队重放。
 
         更新采用「移除旧条目后追加到队尾」，而不是原地替换：原地替换会把该端点
@@ -79,7 +81,8 @@ class RuleSampleWorker:
                 return
             # 重新赋值会把该端点移到队尾，实现「最新值取代旧值且保持到达顺序」。
             # 注意 OrderedDict 的赋值不会改变已有键的位置，必须显式 move_to_end。
-            self._pending[endpoint] = {'endpoint': endpoint, 'arrival': arrival, 'readings': dict(readings)}
+            self._pending[endpoint] = {'endpoint': endpoint, 'arrival': arrival, 'readings': dict(readings),
+                                       'generation': generation}
             self._pending.move_to_end(endpoint)
             while len(self._pending) > PENDING_RULE_SAMPLES:
                 self._pending.popitem(last=False)
@@ -109,7 +112,8 @@ class RuleSampleWorker:
             # 且样本在等待期间没有过期，避免阻塞结束后继续执行过期动作。
             return self._should_stop() or item['arrival'] + self.fresh_ms < now_ms()
 
-        self.runtime.evaluate_rules(rules, item['readings'], item['arrival'], endpoint, should_stop=abort)
+        self.runtime.evaluate_rules(rules, item['readings'], item['arrival'], endpoint,
+                                    should_stop=abort, generation=item['generation'])
 
     def stop(self):
         """停止工作线程并清空待判定样本；重复调用是安全的。"""
@@ -221,6 +225,7 @@ class ConsoleRuntime:
         self.sensor_link = False
         # 生产接入路径上的规则判定工作线程：只在显式启用时承载在线样本，
         # 直接调用 receive_sensor 的既有调用方与测试仍保持同步判定行为。
+        self.automation_control = None
         self.rule_worker = RuleSampleWorker(self)
         self.rule_worker_active = False
         self.events = deque(maxlen=48)
@@ -812,16 +817,21 @@ class ConsoleRuntime:
                 else:
                     points.append([arrival, value])
             stored_readings = dict(readings)
+            generation = None
+            if self.automation_control is not None:
+                generation = self.automation_control.automatic_generation()
+                if generation is None:
+                    return
             if self.rule_worker_active:
                 # 生产接入路径把规则判定交给常驻工作线程：接收线程只投递一条
                 # 最新样本，不执行设备指令，因此单次回执等待不会拖慢后续采样。
-                self.rule_worker.submit(endpoint, arrival, stored_readings)
+                self.rule_worker.submit(endpoint, arrival, stored_readings, generation)
                 return
             rule_snapshot = tuple(self.clean_rule(rule) for rule in self.rules if rule['enabled'])
         if rule_snapshot:
-            self.evaluate_rules(rule_snapshot, stored_readings, arrival, endpoint)
+            self.evaluate_rules(rule_snapshot, stored_readings, arrival, endpoint, generation=generation)
 
-    def evaluate_rules(self, rules, readings, arrival, endpoint='', should_stop=None):
+    def evaluate_rules(self, rules, readings, arrival, endpoint='', should_stop=None, generation=None):
         """按到达的采集端点判定规则：sensorId 为空的旧规则任一端点上报即可触发。
 
         should_stop 是异步路径在每次下发指令前重新确认的回调：设备回执等待可能
@@ -838,7 +848,14 @@ class ConsoleRuntime:
             if not self.compare(value, rule['operator'], rule['threshold']):
                 continue
             try:
-                event = self.command(rule['target'], rule['action'])
+                if self.automation_control is None:
+                    event = self.command(rule['target'], rule['action'])
+                else:
+                    with self.automation_control.admit(automatic=True, generation=generation):
+                        event = self.command(rule['target'], rule['action'])
+            except ControlModeConflict:
+                # A mode change intentionally skips rule actions without recording a device failure.
+                return
             except Exception:
                 record = dict(id=rule['id'], sensor=rule['sensor'], value=value,
                               operator=rule['operator'], threshold=rule['threshold'],

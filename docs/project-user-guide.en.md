@@ -16,8 +16,13 @@ The sidebar shows enabled features you have permission to use. Ask an administra
 
 ## 2. Switch a lamp or fan
 
-1. Confirm that operating the load is safe. Open **实时监控 → 设备总览**, select the intended lamp or fan by name, and make sure it has a fresh online reading.
-2. Use that device's toggle. Keep the same target selected and wait for a result before operating it again.
+**自动化控制** (Automation control) sits at the top of **实时监控 → 继电器控制** and applies to all relays in the console. An account with system management permission can change the setting, which persists across restarts. Changing modes does not immediately change device state.
+
+- **Off** allows manual control of devices you have permission to operate that have reported recently. Automation rules pause relay commands, and sensor readings continue to update.
+- **On** disables all manual device switches. Open **自动化中心 → 规则链** to configure and enable relay rules. Commands are sent when a new sensor reading meets a rule’s conditions.
+
+1. Confirm that operating the load is safe. In **继电器控制**, check that automation is off. Use **目标设备** to select a lamp or fan that has reported recently.
+2. Use **继电器电源** to switch the device. Keep the same target selected and wait for a result before operating it again.
 3. On success, check the reported state. If someone is on site, ask them to verify that the physical load changed. The acknowledgment comes from the device. The attached load can still lose power or fail.
 4. On timeout or failure, open **实时监控 → 操作记录**. Check the target, time, acknowledgment, and current state before retrying. Check power, networking, and the messaging connection if the device is offline.
 
