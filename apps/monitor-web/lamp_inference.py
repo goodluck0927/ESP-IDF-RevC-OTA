@@ -31,6 +31,17 @@ def overlap(a, b):
     return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
+def resolves_duplicate(best, other):
+    # Different objects, occlusion, and close class scores all remain ambiguous.
+    if ({best['label'], other['label']} != {'bulb_on', 'bulb_off'}
+            or best['confidence'] < 0.5 or best['confidence'] - other['confidence'] < 0.15):
+        return False
+    a, b = best['bbox'], other['bbox']
+    intersection = overlap(a, b)
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - intersection
+    return intersection >= 0.85 * union
+
+
 class LampTracker:
     def __init__(self, regions):
         self.regions = regions
@@ -52,14 +63,25 @@ class LampTracker:
                        and region[0] <= (item['bbox'][0] + item['bbox'][2]) / 2 <= region[2]
                        and region[1] <= (item['bbox'][1] + item['bbox'][3]) / 2 <= region[3]
                        and overlap(item['bbox'], region) >= (item['bbox'][2] - item['bbox'][0]) * (item['bbox'][3] - item['bbox'][1]) / 2]
-            labels = {STATES[item['label']] for item in matches}
             best = max(matches, key=lambda item: item['confidence'], default=None)
-            observed = labels.pop() if len(labels) == 1 else 'unknown'
+            labels = {STATES[item['label']] for item in matches if not resolves_duplicate(best, item)}
+            observed = next(iter(labels)) if len(labels) == 1 else 'unknown'
             previous, count = self.candidates.get(key, ('unknown', 0))
             count = min(count + 1, 3) if observed == previous else 1
             self.candidates[key] = (observed, count)
             state = observed if count >= 3 else 'unknown'
             row = {'id': key, 'state': state, 'confidence': best['confidence'] if state != 'unknown' else None}
+            if state == 'unknown' and region:
+                if not matches:
+                    row['reason'] = 'outside_region' if detections else 'no_detection'
+                elif len(labels) > 1:
+                    row['reason'] = 'conflicting_detections'
+                elif observed != 'unknown':
+                    row['reason'] = 'stabilizing'
+                elif any(item['label'] == 'bulb_occluded' for item in matches):
+                    row['reason'] = 'occluded'
+                else:
+                    row['reason'] = 'state_unclassified'
             rows.append(row)
             if state in ('on', 'off'):
                 before = self.confirmed.get(key)
@@ -110,6 +132,13 @@ class LampInference:
         self.directory = Path(directory)
         config = json.loads((self.directory / 'lamp-inference.json').read_text(encoding='utf-8'))
         self.camera_id = config['cameraId']
+        self.input_size = config.get('inputSize')
+        if 'inputSize' in config and (type(self.input_size) is not int or self.input_size not in (640, 1280)):
+            raise ValueError('invalid inference input size')
+        self.frame_size = config.get('frameSize')
+        if 'frameSize' in config and (not isinstance(self.frame_size, list) or len(self.frame_size) != 2
+                                     or any(type(v) is not int or not 1 <= v <= 8192 for v in self.frame_size)):
+            raise ValueError('invalid calibration frame size')
         self.sha256 = config['sha256']
         if not re.fullmatch(r'[a-f0-9]{64}', self.sha256):
             raise ValueError('invalid checkpoint digest')
@@ -155,6 +184,8 @@ class LampInference:
             conn.close()
         if not isinstance(body, dict) or body.get('sha256') != self.sha256:
             raise ValueError('unexpected model version')
+        if self.input_size is not None and body.get('inputSize') != self.input_size:
+            raise ValueError('unexpected inference input size')
         width, height = body['width'], body['height']
         if any(type(v) is not int or not 1 <= v <= 8192 for v in (width, height)):
             raise ValueError('invalid frame dimensions')
@@ -162,6 +193,9 @@ class LampInference:
         for item in body['detections'][:100]:
             label, confidence = item['label'], item['confidence']
             if label in STATES and type(confidence) in (int, float) and 0.25 <= confidence <= 1:
+                # Only the pinned detector supplies emitting evidence for a located LED bulb.
+                if label == 'bulb_off' and item.get('emitting') is True:
+                    label = 'bulb_on'
                 detections.append({'label': label, 'confidence': confidence, 'bbox': coordinates(item['bbox'])})
         return width, height, detections
 
@@ -170,12 +204,15 @@ class LampInference:
         with self.store.lock:
             model = next((m for m in self.store.data['models'] if m.get('externalCheckpoint') == self.sha256 and m.get('ownerUserId') == owner), None)
             if model:
+                if self.input_size is not None and model.get('inputSize') != self.input_size:
+                    model['inputSize'] = self.input_size
+                    self.store.save('models')
                 return model['id']
             model = self.store.add_model({'userId': owner, 'name': 'vision-engine'}, {
                 'name': 'YOLO11n 灯泡检测', 'version': self.model_version,
                 'classes': ['bulb_on', 'bulb_off', 'bulb_occluded', 'person', 'dog', 'cat',
                             'bulb', 'household_lamp', 'flame', 'object'],
-                'inputSize': 640, 'device': 'gpu', 'confidenceThreshold': 0.25, 'intervalMs': 500,
+                'inputSize': self.input_size or 640, 'device': 'gpu', 'confidenceThreshold': 0.25, 'intervalMs': 500,
             })
             raw = self.store.find_model_raw(model['id'])
             raw['externalCheckpoint'] = raw['checksum'] = self.sha256
@@ -228,6 +265,10 @@ class LampInference:
                     break
                 if model.get('runtimeStatus') != 'ready':
                     self.store.set_model_runtime_status(model_id, 'ready')
+                if self.frame_size is not None and [width, height] != self.frame_size:
+                    self.tracker.reset()
+                    self._publish('calibration_mismatch', frameAt=frame_at, calibrated=False)
+                    continue
                 rows, changes = self.tracker.update(detections)
                 for row, box in changes:
                     x1, y1, x2, y2 = box
