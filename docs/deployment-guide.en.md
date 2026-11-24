@@ -449,6 +449,16 @@ curl --fail-with-body --max-time 10 \
 4. For a first installation, set `"regions": {}` and run `sudo systemctl restart revc-console.service`. Sign in and open 「视觉智能 → 摄像头链路 → 实时监控画面」 (Vision → Camera links → Live monitoring). Select the registered substream or click 「预览」 (Preview). The 「灯泡识别」 panel should indicate that inference is connected and lamp positions need calibration. Use 「关闭画面」 to close the feed. Switching preview streams leaves the inference camera selection in place.
 5. Secure the camera position and confirm physical lamp numbering. Draw a box around each lamp in the inference substream and set `regions.lamp1` and `regions.lamp2`. Each box uses `[x1, y1, x2, y2]`. Divide horizontal coordinates by the image width and vertical coordinates by its height, with the origin at the upper left. The two normalized boxes must be separate. For example, `[70, 58, 211, 230]` in a 704×576 frame is approximately `[0.10, 0.10, 0.30, 0.40]`. Save and restart the console service. Recalibrate if the camera moves, the stream is cropped or the lamps are repositioned.
 
+### Main-stream lamp detection trial
+
+If the substream plays while both lamps stay unknown, try the registered main stream 101 with inference input size 1280 in an isolated trial. Back up the GPU entry point, systemd unit and console lamp configuration. Install the updated gateway from this repository, append `--imgsz 1280` to the existing `ExecStart` arguments, reload the unit and restart the GPU service. Use the JPEG request above to confirm that the response reports `inputSize` as 1280.
+
+Set `cameraId` in `lamp-inference.json` to the registered main stream. Set `"inputSize": 1280` and `"frameSize": [1920, 1080]`. Recalibrate both regions using a main-stream frame. Switch on one lamp at a time to confirm its physical ID. The model searches the entire image, and the regions assign detections to device IDs. Reusing substream coordinates can assign detections to the wrong lamp. Restart the console service and check all four lamp combinations. If the frame dimensions change, the page reports a calibration mismatch and both states become unknown.
+
+For calibrated downward-facing white LED bulbs, add `--verify-emission` to the GPU service arguments after checking illuminated and unlit samples from the site. This option checks for a concentrated bright core inside a detected bulb and compares it with the surrounding pixels. It can correct an incorrect off label. A frame with no lamp detection still yields an unknown state.
+
+The console accepts the higher-scoring box when on and off detections overlap closely and their scores differ clearly. Separate conflicting boxes, close scores and occlusion still yield unknown states with a reason shown on the page.
+
 ### 4. Operate and verify
 
 Check 「实时识别」 (Live inference), 「最近画面」 (Latest frame) and both lamp states in the lamp detection panel. Review connection health under 「连接诊断与录像策略」. Recording buttons change policy. A state requires three consecutive matching detections. Occlusion, missed detections, low confidence, conflicting results and stale frames yield an unknown state.
@@ -470,7 +480,7 @@ Record the camera display and the physical lamp states at the same time. Keep a 
 | --- | --- | --- |
 | Both off | Lamp 1 off and lamp 2 off | Eight frames yielded no valid boxes. Both lamps showed unknown. Failed. |
 | Lamp 1 on only | Lamp 1 on and lamp 2 off | Pending capture |
-| Lamp 2 on only | Lamp 1 off and lamp 2 on | Pending capture |
+| Lamp 2 on only | Lamp 1 off and lamp 2 on | On November 24, 2026, two production main-stream checks each confirmed both states in six consecutive frames after the initial confirmation window. |
 | Both on | Both lamps on | Pending capture |
 
 After each switch, wait for a new device report and at least three successful inference frames. Record the frame time, lamp states, boxes, and confidence. Missing, occluded, conflicting, and stale observations should show unknown. The production entry point, checkpoint integrity, and isolated GPU JPEG inference were verified. A complete deployment on a new host awaits acceptance.

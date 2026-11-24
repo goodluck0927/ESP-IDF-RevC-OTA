@@ -24,11 +24,20 @@ const TABS = [
 const CAMERA_STATUS = { online: '在线', offline: '离线', unknown: '未知', unconfigured: '未配置' }
 const HEALTH_STATUS = { online: '链路在线', offline: '链路断线', degraded: '链路降级', unknown: '链路未知' }
 const LAMP_INFERENCE_STATUS = {
+  calibration_mismatch: '画面尺寸与灯位标定不符',
   connecting: '正在连接', uncalibrated: '推理已连接 · 灯泡位置未标定', live: '实时识别',
   no_source: '未配置取流', disabled: '已停用', camera_unavailable: '摄像头暂不可用',
   inference_unavailable: '推理服务暂不可用', stale: '画面已过期',
 }
 const LAMP_STATE = { on: '点亮', off: '熄灭', unknown: '未知' }
+const LAMP_UNKNOWN_REASON = {
+  no_detection: '本帧未检出有效灯泡框',
+  outside_region: '灯位内无匹配框',
+  conflicting_detections: '检测结果冲突',
+  stabilizing: '等待连续识别确认',
+  occluded: '模型判为遮挡',
+  state_unclassified: '未识别出亮灭',
+}
 const INFERENCE_STATE = { running: '推理中', paused: '推理已暂停', stopped: '推理已停止', failed: '推理失败', unknown: '推理状态未知' }
 const EVENT_STATUS = {
   detected: '检测到目标',
@@ -148,6 +157,11 @@ let lampRequest
 let lampShown = false
 const lampSample = ref(null)
 const lampReadFailed = ref(false)
+const lampRows = computed(() => ['lamp1', 'lamp2'].map(id => ({
+  id,
+  state: 'unknown',
+  ...lampSample.value?.lamps?.find(lamp => lamp.id === id),
+})))
 let healthRequestRunning = false
 const models = ref([])
 const events = ref([])
@@ -859,9 +873,11 @@ onUnmounted(() => {
       <p class="vision-hint">{{ lampSample.cameraName }} · {{ lampSample.modelVersion }}</p>
       <p class="vision-hint" role="status">{{ lampReadFailed ? '状态暂不可用' : (LAMP_INFERENCE_STATUS[lampSample.status] || '状态未知') }}<template v-if="lampSample.frameAt"> · 最近画面 {{ stamp(lampSample.frameAt) }}</template></p>
       <div class="vision-row-actions">
-        <span v-for="(id, index) in ['lamp1', 'lamp2']" :key="id" class="pill"
-          :class="lampSample.lamps.find(lamp => lamp.id === id)?.state === 'on' ? 'good' : 'warn'">
-          灯泡 {{ index + 1 }} · {{ LAMP_STATE[lampSample.lamps.find(lamp => lamp.id === id)?.state] || '未知' }}
+        <span v-for="(lamp, index) in lampRows" :key="lamp.id" class="pill"
+          :class="lamp.state === 'on' ? 'good' : 'warn'">
+          灯泡 {{ index + 1 }} · {{ LAMP_STATE[lamp.state] || '未知' }}<template
+            v-if="lampSample.status === 'live' && lamp.state === 'unknown' && LAMP_UNKNOWN_REASON[lamp.reason]"
+          >（{{ LAMP_UNKNOWN_REASON[lamp.reason] }}）</template>
         </span>
       </div>
     </section>
