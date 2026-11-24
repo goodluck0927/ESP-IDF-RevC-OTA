@@ -25,6 +25,7 @@ import {
 import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -33,12 +34,29 @@ export function generateSyntheticToken(prefix: string, bytes: number): string {
   return `${prefix}${randomBytes(bytes).toString('hex')}`;
 }
 
+function readPostgresUrlFile(file: string): string {
+  try {
+    const value = readFileSync(file, 'utf8').trim();
+    const url = new URL(value);
+    if ((url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') || !url.hostname
+        || url.pathname.length < 2 || url.search || url.hash || /\s/.test(value)) {
+      throw new Error('Invalid PostgreSQL URL');
+    }
+    return value;
+  } catch {
+    throw new ConfigError(['PostgreSQL URL file must be readable and contain one PostgreSQL URL without query parameters']);
+  }
+}
+
 export async function runDev(options: {
   port?: number;
 }): Promise<{ app: FastifyInstance; port: number; close: () => Promise<void> }> {
   const port = options.port ?? 8433;
   const devDir = path.resolve(__dirname, '../../.dev');
-  const dbPath = path.join(devDir, 'ota-dev.sqlite3');
+  const postgresFile = process.env['REVC_OTA_POSTGRES_URL_FILE'];
+  const database = postgresFile === undefined
+    ? { dbPath: path.join(devDir, 'ota-dev.sqlite3') }
+    : { postgresConnectionString: readPostgresUrlFile(postgresFile) };
   const artifactDir = path.join(devDir, 'artifacts');
   const serviceToken = generateSyntheticToken('srv_', 24);
   const devices = [
@@ -51,7 +69,7 @@ export async function runDev(options: {
     },
   ];
   const serverOptions: CreateOtaServerOptions = {
-    dbPath,
+    ...database,
     artifactDir,
     serviceToken,
     devices,
@@ -74,8 +92,11 @@ export async function runProduction(configPath: string): Promise<{ app: FastifyI
     loaded.config.mqtt_config_file !== undefined ? loadMqttRuntimeConfig(loaded.config.mqtt_config_file) : null;
   const mqttConnect = mqttParsed !== null ? resolveMqttJsConnect() : null;
 
+  const database = loaded.config.postgres_url_file === undefined
+    ? { dbPath: loaded.config.db_path }
+    : { postgresConnectionString: readPostgresUrlFile(loaded.config.postgres_url_file) };
   const app = await createOtaServer({
-    dbPath: loaded.config.db_path,
+    ...database,
     artifactDir: loaded.config.artifact_dir,
     serviceToken: loaded.serviceToken,
     devices: loaded.devices,

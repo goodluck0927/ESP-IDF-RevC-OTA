@@ -5,7 +5,7 @@
  * SCOPE: a transaction-based, callable-by-the-future-MQTT-handler store API.
  * It validates unknown wire input through the shared contract parser
  * (parseGatewayTelemetryAtTopic), checks it against CALLER-SUPPLIED trusted
- * context, and persists idempotently into the additive v2 SQLite tables.
+ * context, and persists idempotently into the telemetry tables.
  * It is deliberately NOT an MQTT client, HTTP route, rule engine or status
  * reporter: message delivery, control dispatch, stale/online reporting,
  * inventory reconciliation, candidate diagnostics and A05 end-to-end
@@ -50,6 +50,7 @@ import {
   type GatewayTelemetry,
 } from './contracts-api.ts';
 import { stableStringify, type OtaDatabase } from './db.ts';
+import { asStorage, type Storage, type StorageReader } from './storage.ts';
 
 /** Design §11.1: device time more than 2 minutes ahead of the server is rejected. */
 export const MAX_FUTURE_CLOCK_MS = 120_000;
@@ -81,6 +82,8 @@ export interface TelemetryIngestContext {
   readonly receivedAtMs: number;
   /** Current authoritative boot of the gateway, or null while unknown. */
   readonly authoritativeBootId: string | null;
+  /** Revalidate the captured boot after asynchronous database operations. */
+  readonly isAuthoritativeBootCurrent?: () => boolean;
   /** Trusted enrollment table for this deployment. */
   readonly enrollments: readonly TrustedEnrollment[];
 }
@@ -186,16 +189,21 @@ export interface DeviceLatestRow {
   readonly stale: number;
 }
 
-export function getTelemetryMessageRow(db: OtaDatabase, messageId: string): TelemetryMessageRow | undefined {
-  return db
-    .prepare('SELECT * FROM telemetry_messages WHERE message_id = ?')
-    .get(messageId) as TelemetryMessageRow | undefined;
+const TELEMETRY_MESSAGE_QUERY = 'SELECT * FROM telemetry_messages WHERE message_id = ?';
+const DEVICE_LATEST_QUERY = 'SELECT * FROM device_latest WHERE device_id = ?';
+
+export function getTelemetryMessageRow(db: OtaDatabase, messageId: string): TelemetryMessageRow | undefined;
+export function getTelemetryMessageRow(db: StorageReader, messageId: string): Promise<TelemetryMessageRow | undefined>;
+export function getTelemetryMessageRow(db: OtaDatabase | StorageReader, messageId: string) {
+  if ('prepare' in db) return db.prepare(TELEMETRY_MESSAGE_QUERY).get(messageId) as TelemetryMessageRow | undefined;
+  return db.get<TelemetryMessageRow>(TELEMETRY_MESSAGE_QUERY, messageId);
 }
 
-export function getDeviceLatestRow(db: OtaDatabase, deviceId: string): DeviceLatestRow | undefined {
-  return db
-    .prepare('SELECT * FROM device_latest WHERE device_id = ?')
-    .get(deviceId) as DeviceLatestRow | undefined;
+export function getDeviceLatestRow(db: OtaDatabase, deviceId: string): DeviceLatestRow | undefined;
+export function getDeviceLatestRow(db: StorageReader, deviceId: string): Promise<DeviceLatestRow | undefined>;
+export function getDeviceLatestRow(db: OtaDatabase | StorageReader, deviceId: string) {
+  if ('prepare' in db) return db.prepare(DEVICE_LATEST_QUERY).get(deviceId) as DeviceLatestRow | undefined;
+  return db.get<DeviceLatestRow>(DEVICE_LATEST_QUERY, deviceId);
 }
 
 // ---------------------------------------------------------------------------
@@ -231,15 +239,15 @@ function winsLatestBoundary(
  * Validate and persist one gateway telemetry message. Contract violations
  * are returned as rejected outcomes (not thrown) so the future MQTT
  * handler can log and dead-letter them uniformly; unexpected errors still
- * propagate. All writes happen inside one BEGIN IMMEDIATE transaction, so
+ * propagate. All reads and writes happen inside one serialized write transaction, so
  * a duplicate/conflict leaves both tables unchanged except the documented
  * sticky replayed flag.
  */
-export function ingestGatewayTelemetry(
-  db: OtaDatabase,
+export async function ingestGatewayTelemetry(
+  db: Storage | OtaDatabase,
   ctx: TelemetryIngestContext,
   payload: unknown,
-): TelemetryIngestOutcome {
+): Promise<TelemetryIngestOutcome> {
   // Retained telemetry is rejected before any parsing or DB work (§11.1).
   if (ctx.retained) {
     return { kind: 'rejected', reason: 'retained', message_id: null };
@@ -292,10 +300,11 @@ export function ingestGatewayTelemetry(
     .update(canonicalTelemetrySample(sample))
     .digest('hex');
 
-  const run = db.transaction((): TelemetryIngestOutcome => {
-    const existing = db
-      .prepare('SELECT message_id, sample_hash, replayed FROM telemetry_messages WHERE message_id = ?')
-      .get(sample.message_id) as { message_id: string; sample_hash: string; replayed: number } | undefined;
+  return asStorage(db).write(async (tx): Promise<TelemetryIngestOutcome> => {
+    const existing = await tx.get<{ sample_hash: string; replayed: number }>(
+      'SELECT sample_hash, replayed FROM telemetry_messages WHERE message_id = ?',
+      sample.message_id,
+    );
 
     if (existing !== undefined) {
       if (existing.sample_hash !== sampleHash) {
@@ -312,9 +321,7 @@ export function ingestGatewayTelemetry(
       const stickyReplayed = existing.replayed === 1 || sample.replayed;
       const stickyReplayApplied = existing.replayed === 0 && sample.replayed;
       if (stickyReplayApplied) {
-        db.prepare('UPDATE telemetry_messages SET replayed = 1 WHERE message_id = ?').run(
-          sample.message_id,
-        );
+        await tx.run('UPDATE telemetry_messages SET replayed = 1 WHERE message_id = ?', sample.message_id);
       }
       return {
         kind: 'duplicate',
@@ -325,14 +332,13 @@ export function ingestGatewayTelemetry(
       };
     }
 
-    db.prepare(
+    await tx.run(
       `INSERT INTO telemetry_messages (
          message_id, source_id, boot_id, seq, device_id, sampled_at_ms,
          received_at_ms, effective_at_ms, time_source, sample_hash,
          sample_interval_ms, actual_interval_ms, schedule_lag_ms, replayed,
          values_json, filtered_values_json, quality_json, registers_json
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
       sample.message_id,
       sample.source_id,
       sample.boot_id,
@@ -354,16 +360,19 @@ export function ingestGatewayTelemetry(
     );
 
     // Latest eligibility: live, current authoritative boot, all-good quality.
-    const eligible =
+    let eligible =
       !sample.replayed &&
       ctx.authoritativeBootId !== null &&
       sample.boot_id === ctx.authoritativeBootId &&
       isAllGood(sample);
     let promotedLatest = false;
     if (eligible) {
-      const latest = getDeviceLatestRow(db, sample.device_id);
-      if (winsLatestBoundary(latest, sample, effectiveAtMs)) {
-        db.prepare(
+      const latest = await getDeviceLatestRow(tx, sample.device_id);
+      // Authority may have changed while acquiring the transaction or reading
+      // from it. Check again immediately before the only authority-sensitive write.
+      eligible = ctx.isAuthoritativeBootCurrent?.() ?? true;
+      if (eligible && winsLatestBoundary(latest, sample, effectiveAtMs)) {
+        await tx.run(
           `INSERT INTO device_latest (
              device_id, message_id, boot_id, seq, timestamp_ms, received_at_ms,
              effective_at_ms, time_source, accepted_interval_ms, values_json,
@@ -382,7 +391,6 @@ export function ingestGatewayTelemetry(
              filtered_values_json = excluded.filtered_values_json,
              quality_json = excluded.quality_json,
              online = 1, sensor_ok = 1, stale = 0`,
-        ).run(
           sample.device_id,
           sample.message_id,
           sample.boot_id,
@@ -396,6 +404,11 @@ export function ingestGatewayTelemetry(
           sample.filtered_values === undefined ? null : stableStringify(sample.filtered_values),
           stableStringify(sample.quality),
         );
+        // A boot transition during the write must roll back the provisional
+        // promotion. Ingress leaves the delivery unacknowledged for redelivery.
+        if (ctx.isAuthoritativeBootCurrent?.() === false) {
+          throw new Error('Telemetry authority changed during latest write');
+        }
         promotedLatest = true;
       }
     }
@@ -410,5 +423,4 @@ export function ingestGatewayTelemetry(
       historyOnly: !eligible,
     };
   });
-  return run.immediate();
 }

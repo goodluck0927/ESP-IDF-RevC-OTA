@@ -167,7 +167,7 @@ function wire(seq: number, gateway = 'gw-001'): Record<string, unknown> {
   };
 }
 
-function deliverTelemetry(handle: TelemetryIngressHandler, message: Record<string, unknown>): TelemetryIngressResult {
+function deliverTelemetry(handle: TelemetryIngressHandler, message: Record<string, unknown>): Promise<TelemetryIngressResult> {
   const gateway = message.source_id as string;
   return handle({
     topic: `${ROOT}/v1/gateways/${gateway}/telemetry`,
@@ -428,14 +428,14 @@ test('trusted enrollments are copied and frozen: mutating caller originals or re
 // resolver + accepted ingress integration
 // ---------------------------------------------------------------------------
 
-test('the resolver prevents latest promotion until the boot is confirmed, then admits promotion', () => {
+test('the resolver prevents latest promotion until the boot is confirmed, then admits promotion', async () => {
   const db = new Database(':memory:');
   applySchemaMigrations(db);
   const { auth, clock } = authority();
   const handle = createTelemetryIngress({ db, root: ROOT, resolveAuthority: auth.resolveGatewayAuthority });
   try {
     // enrolled but unconfirmed (authoritativeBootId null): history only
-    const unconfirmed = deliverTelemetry(handle, wire(1));
+    const unconfirmed = await deliverTelemetry(handle, wire(1));
     assert.equal(unconfirmed.kind, 'committed');
     assert.equal(storedOf(unconfirmed).historyOnly, true);
     assert.equal(getDeviceLatestRow(db, DEVICE), undefined);
@@ -446,13 +446,13 @@ test('the resolver prevents latest promotion until the boot is confirmed, then a
     assert.equal(deliverStatus(auth, gwStatus({ reply_to: challenge.command_id })).kind, 'confirmed');
 
     // a same-boot live sample now promotes device_latest
-    const live = deliverTelemetry(handle, wire(2));
+    const live = await deliverTelemetry(handle, wire(2));
     assert.equal(live.kind, 'committed');
     assert.equal(storedOf(live).promotedLatest, true);
     assert.equal(getDeviceLatestRow(db, DEVICE)?.boot_id, BOOT_A);
 
     // unknown gateway: the resolver yields no trusted binding at all
-    assert.equal(deliverTelemetry(handle, wire(3, 'gw-999')).kind, 'no_trusted_route_binding');
+    assert.equal((await deliverTelemetry(handle, wire(3, 'gw-999'))).kind, 'no_trusted_route_binding');
     const stored = db.prepare('SELECT COUNT(*) AS n FROM telemetry_messages').get() as { n: number };
     assert.equal(stored.n, 2);
   } finally {

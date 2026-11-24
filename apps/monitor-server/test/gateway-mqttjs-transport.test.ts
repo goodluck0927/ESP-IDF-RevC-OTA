@@ -101,3 +101,23 @@ test('rejects an overlapping send and ignores stale connection callbacks', async
   await transport.publish(message);
   await transport.disconnect();
 });
+
+test('waits for asynchronous delivery before allowing PUBACK', async () => {
+  const { transport, connect } = setup();
+  const client = await connect();
+  let finish!: () => void;
+  const committed = new Promise<void>((resolve) => { finish = resolve; });
+  transport.onDelivery(async (packet) => {
+    await committed;
+    packet.ack();
+  });
+  let settled = false;
+  const pending = client.receive().then((value) => { settled = true; return value; });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  finish();
+  assert.equal(await pending, undefined);
+  transport.onDelivery(async () => { throw new Error('transaction rolled back'); });
+  assert.match((await client.receive())?.message ?? '', /not confirmed/);
+  assert.equal(client.ended, true);
+});

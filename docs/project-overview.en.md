@@ -8,7 +8,7 @@ This document is the long-term overall conclusion for the ESP-IDF-RevC-OTA proje
 
 The C3 gateway sends sensor readings to the backend for the web console to display. When a user operates a toggle, the backend sends a command to the relay and displays the device's report. Live video and inference have separate connection and readiness states. A standalone OTA service distributes firmware.
 
-The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend uses SQLite in this repository. Implementation of the [PostgreSQL migration plan](postgresql-migration-plan.en.md) is pending.
+The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend supports SQLite and PostgreSQL. The local development database has been migrated. Production cutover and device verification are tracked in the [PostgreSQL migration plan](postgresql-migration-plan.en.md).
 
 ## 1. Current Conclusion
 
@@ -18,7 +18,7 @@ The project now has a runnable smart-agriculture monitoring and OTA chain:
 - Three ESP8266 relay boards correspond to lamp 1, lamp 2, and the fan, using independent topics for manual switching and status reporting.
 - The monitoring web page provides login, device overview, history charts, device management, rules, operation records, and the OTA upgrade page.
 - The OTA backend supports candidate-artifact storage, active-pointer activation, activation-record queries, and device-report queries.
-- The frontend and backend can be deployed separately on two Ubuntu virtual machines, connected by nginx reverse proxy.
+- The frontend and backend can be deployed separately on two Ubuntu hosts, connected by nginx reverse proxy.
 - Publishing, activation, and device application are three independent stages; an upgrade is complete only after the device reports `applied`.
 
 The current priorities for closure are real RS485 raw-frame evidence, full on-site acceptance for all five endpoints, relay operation under load, shared 5 V power stability, rule triggering on physical devices, long-term operation, and formal mTLS.
@@ -34,7 +34,7 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | `packages/contracts` | MQTT, HTTP, manifest, report, and status contracts | TypeScript types and pure runtime validators |
 | `tools/ota-cli` | Artifact packing, publishing, activation, and status queries | Release-side CLI |
 | `tools/modbus-simulator` | Deterministic five-endpoint Modbus RTU simulation and vectors | Zero-dependency Node ES module |
-| Monitoring web deployment | Static frontend, reverse proxy, and backend service | Two Ubuntu VMs |
+| Monitoring web deployment | Static frontend, reverse proxy, and backend service | Two Ubuntu hosts |
 
 ## 3. Delivered Capabilities
 
@@ -76,7 +76,7 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | M1 real upgrade convergence | One cross-version upgrade completed on a real C3, with stage-by-stage device reports ending in `applied`, after which the platform resumed that device's live telemetry | One success does not mean fleet upgrades, long-term operation, or rollback drills are accepted |
 | M2 relays | Three ESP8266 boards have completed independent topics, no-load switching, and web acknowledgement validation | Three-channel load, shared power, and rule triggering still need on-site acceptance |
 | Monitoring console | Login, overview, history, device management, rule chain, and OTA page are delivered | Production account policy and mTLS still need implementation per environment |
-| Dual-VM deployment | Frontend nginx and backend service can run separately | Addresses, credentials, and real topics are stored only in restricted runtime configuration |
+| Separate web and console hosts | Frontend nginx and backend service can run separately | Addresses, credentials, and real topics are stored only in restricted runtime configuration |
 
 ## 5. Acceptance Status
 
@@ -87,7 +87,7 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | Software regression | Host tests for Node, TypeScript, Python, contracts, OTA CLI, monitor-server, and monitor-web pass |
 | Application OTA | A candidate image can be published and activated, with the device reporting stage-by-stage progress through `applied` |
 | Monitoring web page | Login, overview, history, device management, rule persistence, OTA preflight, and status queries have passed software and browser validation |
-| Dual-VM deployment | Frontend static page, `/api/` reverse proxy, backend trusted-host restriction, and service self-start have been validated |
+| Separate web and console hosts | Frontend static page, `/api/` reverse proxy, backend trusted-host restriction, and service self-start have been validated |
 | Relay no-load | Independent topics, one-second status, directed switching, repeated commands, and final off state have been validated for all three boards |
 | Telemetry chain | Five endpoints can be written to latest/history, real-time and replay are distinguishable, and diagnostic counters reconcile |
 
@@ -151,5 +151,5 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 ## 10. Documentation Entries
 
 - [Project User Guide](项目使用说明书.md): web-page, device, rule, and OTA workflows for operators.
-- [Deployment Guide](部署说明书.md): deployment, upgrade, backup, and rollback for two Ubuntu VMs.
+- [Deployment Guide](部署说明书.md): deployment, upgrade, backup, and rollback for the web and console hosts.
 - [Project Design](项目设计文档.md): system architecture, protocols, data, security, and acceptance design.

@@ -23,7 +23,8 @@ export const DEVICE_TOKEN_MIN_LENGTH = 24;
 export const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
 export interface ProductionConfig {
-  db_path: string;
+  db_path?: string | undefined;
+  postgres_url_file?: string | undefined;
   artifact_dir: string;
   service_token_file: string;
   devices_file: string;
@@ -39,7 +40,6 @@ export interface ProductionConfig {
 }
 
 const REQUIRED_KEYS = [
-  'db_path',
   'artifact_dir',
   'service_token_file',
   'devices_file',
@@ -48,6 +48,8 @@ const REQUIRED_KEYS = [
   'public_url',
 ] as const;
 const OPTIONAL_KEYS = [
+  'db_path',
+  'postgres_url_file',
   'tls_cert_file',
   'tls_key_file',
   'allow_loopback_reverse_proxy',
@@ -203,7 +205,6 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
     }
   }
   const stringKeys: (keyof ProductionConfig)[] = [
-    'db_path',
     'artifact_dir',
     'service_token_file',
     'devices_file',
@@ -235,16 +236,24 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
   if (logLevel !== undefined && (typeof logLevel !== 'string' || !LOG_LEVELS.has(logLevel))) {
     problems.push(`${source}: "log_level" must be one of debug/info/warn/error/silent`);
   }
-  const mqttConfigFile = cfg['mqtt_config_file'];
-  if (mqttConfigFile !== undefined && (typeof mqttConfigFile !== 'string' || mqttConfigFile.length === 0)) {
-    problems.push(`${source}: "mqtt_config_file" must be a non-empty string when present`);
+  for (const key of ['db_path', 'postgres_url_file', 'mqtt_config_file'] as const) {
+    const value = cfg[key];
+    if (value !== undefined && (typeof value !== 'string' || value.length === 0)) {
+      problems.push(`${source}: "${key}" must be a non-empty string when present`);
+    } else if (typeof value === 'string' && !path.isAbsolute(value)) {
+      problems.push(`${source}: "${key}" must be an absolute path when present`);
+    }
+  }
+  if ((cfg['db_path'] === undefined) === (cfg['postgres_url_file'] === undefined)) {
+    problems.push(`${source}: specify exactly one of "db_path" and "postgres_url_file"`);
   }
   if (problems.length > 0) {
     throw new ConfigError(problems);
   }
 
   const config: ProductionConfig = {
-    db_path: raw['db_path'] as string,
+    db_path: raw['db_path'] as string | undefined,
+    postgres_url_file: raw['postgres_url_file'] as string | undefined,
     artifact_dir: raw['artifact_dir'] as string,
     service_token_file: raw['service_token_file'] as string,
     devices_file: raw['devices_file'] as string,
@@ -260,7 +269,7 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
 
   // Paths must be absolute so a service started from an unexpected cwd
   // cannot silently point storage elsewhere.
-  for (const key of ['db_path', 'artifact_dir', 'service_token_file', 'devices_file'] as const) {
+  for (const key of ['artifact_dir', 'service_token_file', 'devices_file'] as const) {
     if (!path.isAbsolute(config[key])) {
       problems.push(`${source}: "${key}" must be an absolute path`);
     }
@@ -270,9 +279,6 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
   }
   if (config.tls_key_file !== undefined && !path.isAbsolute(config.tls_key_file)) {
     problems.push(`${source}: "tls_key_file" must be an absolute path`);
-  }
-  if (config.mqtt_config_file !== undefined && !path.isAbsolute(config.mqtt_config_file)) {
-    problems.push(`${source}: "mqtt_config_file" must be an absolute path`);
   }
   if (problems.length > 0) {
     throw new ConfigError(problems);

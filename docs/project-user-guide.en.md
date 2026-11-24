@@ -23,6 +23,8 @@ The sidebar shows enabled features you have permission to use. Ask an administra
 
 To register a relay, a maintainer opens **实时监控 → 设备管理 → 登记新设备**. Use the approved installation details for the device ID, display name, MQTT broker address and port, dedicated channel, device identifier, client ID, board MAC, login, GPIO pin, and active level. Confirm GPIO and active level with the hardware owner. Set the region and position from the installation record. Click **添加设备** and wait for a valid report before testing controls. Keep operational records redacted and enter credentials only in the authorized form.
 
+For broker installation, listeners, and topic permissions, see [EMQX MQTT deployment](deployment-guide.en.md#emqx-mqtt-deployment).
+
 ## 3. Inspect trends and export reports
 
 1. Open **实时监控 → 历史曲线** for roughly the last ten minutes of readings collected during the current service run.

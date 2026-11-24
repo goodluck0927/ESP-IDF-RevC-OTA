@@ -2,14 +2,15 @@
 
 [简体中文](README.md) · [Web changelog](docs/web-changelog.en.md)
 
-The RevC ESP32-C3 smart-agriculture monitoring and control system includes C3 firmware, MQTT/RS485 telemetry, a monitoring web application, an OTA backend, a release CLI, and virtual-machine deployment tooling. The web frontend and backend are deployed on two Ubuntu virtual machines. In the console, administrators can preflight files, store a release, activate it for a compatibility target, and query activation records and device reports.
+The RevC ESP32-C3 smart-agriculture monitoring and control system includes C3 firmware, MQTT/RS485 telemetry, a monitoring web application, an OTA backend, a release CLI, and service deployment tools. The web frontend and backend are deployed on separate Ubuntu web and console hosts. In the console, administrators can preflight files, store a release, activate it for a compatibility target, and query activation records and device reports.
 
 ## Start here
 
 | What you need to do | Read |
 | --- | --- |
 | Sign in, read sensors, switch a device, or create a rule | [Project User Guide](docs/project-user-guide.en.md) |
-| Try the console locally or deploy and update the two VMs | [Deployment Guide](docs/deployment-guide.en.md) |
+| Try the console locally or deploy and update the web and console services | [Deployment Guide](docs/deployment-guide.en.md) |
+| Install EMQX, configure access, and connect gateways | [EMQX MQTT deployment](docs/deployment-guide.en.md#emqx-mqtt-deployment) |
 | Update ESP32-C3 firmware remotely | [OTA Upgrade Manual](docs/ota-upgrade-manual.en.md) |
 | Review components, verified behavior, and remaining work | [Project Overview](docs/project-overview.en.md) |
 | Look up hardware, protocols, and engineering acceptance criteria | [Project Design](docs/project-design.en.md) |
@@ -28,7 +29,7 @@ The RevC ESP32-C3 smart-agriculture monitoring and control system includes C3 fi
 | C3 firmware | [中文](firmware/c3/README.md) · [English](firmware/c3/README.en.md) |
 | ESP8266 relay firmware | [中文](firmware/esp8266-relay/README.md) · [English](firmware/esp8266-relay/README.en.md) |
 | Legacy ESP8266 firmware | [中文](firmware/esp8266-legacy/README.md) · [English](firmware/esp8266-legacy/README.en.md) |
-| VM frontend deployment component | [中文](deploy/vm/frontend/README.md) · [English](deploy/vm/frontend/README.en.md) |
+| Web host deployment component | [中文](deploy/hosts/frontend/README.md) · [English](deploy/hosts/frontend/README.en.md) |
 
 ## Features
 
@@ -37,7 +38,7 @@ The RevC ESP32-C3 smart-agriculture monitoring and control system includes C3 fi
 - The OTA page preflights `app.bin` and the manifest in the browser, then publishes and activates through a server-side proxy.
 - The OTA backend stores candidate images, maintains active pointers, receives device reports, and exposes query APIs.
 - `revc-ota` provides packaging, publishing, activation, and status-query commands.
-- The frontend VM uses nginx to host the web application and reverse-proxy `/api/`; the backend VM runs `revc-console` and the OTA service.
+- The web host uses nginx to host the web application and reverse-proxy `/api/`; the console host runs `revc-console` and the OTA service.
 
 ## Development
 
@@ -50,7 +51,7 @@ npm run build
 npm test
 ```
 
-See the [Project User Guide](docs/project-user-guide.en.md) for local startup and the [Deployment Guide](docs/deployment-guide.en.md) for the two-VM deployment.
+See the [Project User Guide](docs/project-user-guide.en.md) for local startup and the [Deployment Guide](docs/deployment-guide.en.md) for deploying the web and console services separately.
 
 ## Security Boundaries
 

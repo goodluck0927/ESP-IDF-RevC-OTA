@@ -15,6 +15,7 @@ import {
   classifyActivationResult,
   classifyActiveLookup,
   classifyDeviceReport,
+  scopeDeviceReports,
   selectLatestDeviceReport,
   validateStoredRelease,
 } from '../ota/workflow'
@@ -33,6 +34,8 @@ const publishResult = ref(null)
 const activationResult = ref(null)
 const activeResult = ref(null)
 const reportResult = ref(null)
+const reportDeviceId = ref('')
+const reportDeviceValid = computed(() => !reportDeviceId.value.trim() || /^[a-z0-9][a-z0-9-]{0,47}$/.test(reportDeviceId.value.trim()))
 const activationId = ref(createActivationId())
 const activationFrozen = ref(false)
 const firstActivation = ref(false)
@@ -97,7 +100,7 @@ const commands = computed(() => {
 })
 const failedChecks = computed(() => preflight.value?.checks.filter(check => check.status === 'fail') || [])
 const warningChecks = computed(() => preflight.value?.checks.filter(check => check.status === 'warn') || [])
-const latestReport = computed(() => selectLatestDeviceReport(reportResult.value))
+const deviceReports = computed(() => Array.isArray(reportResult.value?.reports) ? reportResult.value.reports : [])
 const remainingCapacity = computed(() => preflight.value ? preflight.value.compatibility.slotCapacity - preflight.value.image.size : 0)
 const scheduleReady = computed(() => {
   const canary = Number(schedule.canary)
@@ -121,8 +124,7 @@ const currentStage = computed(() => {
   if (!manifestReady.value) return { label: '本地预检', hint: '请选择并校验镜像与 manifest' }
   if (!publishResult.value) return { label: '发布存储', hint: '预检通过后先执行发布，不激活设备' }
   if (!activationResult.value) return { label: '激活指针', hint: '完成 CAS 基线确认与灰度检查后激活' }
-  if (stages.device !== 'applied') return { label: '设备应用', hint: '等待设备上报 applied，不能以激活代替' }
-  return { label: '升级完成', hint: '设备报告已确认新固件运行' }
+  return { label: '设备应用', hint: '按验收名单逐台核对版本、报告时间和 applied 状态' }
 })
 const activationBlockers = computed(() => {
   const blockers = []
@@ -254,7 +256,7 @@ async function publishRelease() {
 }
 
 async function activateRelease() {
-  if (!manifestReady.value || !activationReady.value || !rolloutReady.value || backendBusy.value) return
+  if (!manifestReady.value || !activationReady.value || !rolloutReady.value || activationFrozen.value || backendBusy.value) return
   if (!window.confirm('确认只执行“active 激活”吗？设备是否升级仍以 applied 报告为准。')) return
   backendBusy.value = 'activate'
   backendError.value = ''
@@ -309,13 +311,18 @@ async function queryActive() {
       partition_layout: target.partition_layout,
     })
     activeResult.value = await api(`ota/active?${query}`)
-    if (!expectedActiveVersion.value && activeResult.value.version) expectedActiveVersion.value = activeResult.value.version
-    firstActivation.value = false
+    if (!activationFrozen.value) {
+      expectedActiveVersion.value = activeResult.value.version || ''
+      firstActivation.value = false
+    }
     activeResolved.value = true
   } catch (error) {
     if (classifyActiveLookup(error) === 'first') {
       activeResult.value = null
-      firstActivation.value = true
+      if (!activationFrozen.value) {
+        expectedActiveVersion.value = ''
+        firstActivation.value = true
+      }
       activeResolved.value = true
     } else {
       backendError.value = error.message
@@ -327,14 +334,27 @@ async function queryActive() {
 }
 
 async function queryReports() {
-  if (!manifestReady.value || backendBusy.value) return
+  if (!manifestReady.value || !reportDeviceValid.value || backendBusy.value) return
+  const release = preflight.value.manifest.release_id
+  const generation = preflightGeneration
+  const deviceId = reportDeviceId.value.trim()
+  const query = deviceId ? `?${new URLSearchParams({ device_id: deviceId })}` : ''
   backendBusy.value = 'reports'
   backendError.value = ''
+  reportResult.value = null
+  stages.device = 'pending'
   try {
-    reportResult.value = await api(`ota/releases/${encodeURIComponent(preflight.value.manifest.release_id)}/reports`)
-    const latest = selectLatestDeviceReport(reportResult.value)
-    stages.device = latest === null ? 'pending' : classifyDeviceReport(latest)
+    const result = await api(`ota/releases/${encodeURIComponent(release)}/reports${query}`)
+    if (generation !== preflightGeneration) return
+    const scoped = scopeDeviceReports(result, release, deviceId)
+    if (!scoped) throw new Error('设备报告与当前发布不匹配')
+    reportResult.value = scoped
+    if (deviceId) {
+      const latest = selectLatestDeviceReport(scoped)
+      stages.device = latest === null ? 'pending' : classifyDeviceReport(latest)
+    }
   } catch (error) {
+    if (generation !== preflightGeneration) return
     backendError.value = error.message
     stages.device = 'unobservable'
   } finally {
@@ -342,8 +362,16 @@ async function queryReports() {
   }
 }
 
+function formatReportTime(value) {
+  if (!Number.isSafeInteger(value)) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : date.toISOString()
+}
+
 function downloadAudit() {
   if (!preflight.value) return
+  const queriedDeviceId = reportResult.value?.queriedDeviceId
+  const verifiedReport = queriedDeviceId && stages.device === 'applied' ? selectLatestDeviceReport(reportResult.value) : null
   const audit = {
     schema_version: 1,
     generated_at: new Date().toISOString(),
@@ -364,7 +392,13 @@ function downloadAudit() {
       preflight: preflight.value ? 'local-browser' : 'not-run',
       publish: publishResult.value ? 'service-response' : 'not-run',
       activation: activationResult.value ? 'service-response-or-query' : 'not-run',
-      device_applied: stages.device === 'applied' ? 'device-report' : 'not-proven',
+      device_applied: verifiedReport ? 'device-report' : 'not-proven',
+      ...(verifiedReport && { device_report: {
+        device_id: queriedDeviceId,
+        attempt_id: verifiedReport.attempt_id,
+        version: verifiedReport.version,
+        received_at_ms: verifiedReport.received_at_ms,
+      } }),
     },
     security_note: 'This file contains no service token and no firmware bytes.',
   }
@@ -519,22 +553,22 @@ function downloadAudit() {
           </label>
           <label>
             当前 active 版本
-            <input v-model.trim="expectedActiveVersion" type="text" placeholder="1.2.2" :disabled="firstActivation || !activeResolved">
+            <input v-model.trim="expectedActiveVersion" type="text" placeholder="1.2.2" :disabled="firstActivation || !activeResolved || activationFrozen">
             <small v-if="!firstActivation && !expectedActiveVersion.trim()" class="badtext">
-              激活前需填写当前 active 版本；确属首次激活时勾选“首次激活”。
+              先查询当前 active 版本。
             </small>
             <small v-else>先查询 active，再确认 CAS 基线；查询失败时禁止激活。</small>
           </label>
           <label class="checkline">
-            <input v-model="firstActivation" type="checkbox" :disabled="!activeResolved || Boolean(activeResult)">
-            <span><strong>这是首次激活</strong><small>仅在确认该兼容目标从未激活过时勾选。</small></span>
+            <input :checked="firstActivation" type="checkbox" disabled>
+            <span><strong>这是首次激活</strong><small>服务返回该兼容目标没有 active 版本时自动勾选。</small></span>
           </label>
           <label>
             activation_id
             <div class="inputaction">
               <input :value="activationId" readonly aria-label="activation ID">
               <button class="m-button small" type="button" :disabled="activationFrozen" @click="regenerateActivation">新建</button>
-              <button v-if="activationFrozen" class="m-button small" type="button" @click="startNewAttempt">开始新尝试</button>
+              <button v-if="activationFrozen" class="m-button small" type="button" :disabled="Boolean(backendBusy)" @click="startNewAttempt">开始新尝试</button>
             </div>
             <small>激活开始后 ID 冻结；超时、断线和 409 只能使用同一 ID 查询。</small>
           </label>
@@ -574,16 +608,13 @@ function downloadAudit() {
           </button>
           <button
             class="m-button primary"
-            :disabled="!publishResult || !rolloutReady || Boolean(backendBusy)"
+            :disabled="!publishResult || !rolloutReady || activationFrozen || Boolean(backendBusy)"
             @click="activateRelease"
           >
             {{ backendBusy === 'activate' ? '正在激活…' : '激活已发布版本' }}
           </button>
           <button class="m-button" :disabled="!isActivationId(activationId) || Boolean(backendBusy)" @click="queryActivation">
             {{ backendBusy === 'activation-status' ? '查询中…' : '查询激活记录' }}
-          </button>
-          <button class="m-button" :disabled="!manifestReady || Boolean(backendBusy)" @click="queryReports">
-            {{ backendBusy === 'reports' ? '查询中…' : '查询设备报告' }}
           </button>
         </div>
       </section>
@@ -652,11 +683,11 @@ function downloadAudit() {
             <span class="step">C</span>
             <strong>设备已应用</strong>
             <p>只有设备上报 status: applied 才代表新固件正在运行。</p>
-            <select v-model="stages.device" aria-label="设备升级状态">
+            <select :value="stages.device" disabled aria-label="单台设备最新报告状态">
               <option value="pending">等待设备报告</option>
               <option value="downloading">下载中</option>
               <option value="pending_verify">等待校验/重启</option>
-              <option value="applied">applied · 升级完成</option>
+              <option value="applied">applied · 此设备已应用</option>
               <option value="failed">failed</option>
               <option value="rolled_back">rolled_back</option>
               <option value="unobservable">当前页面无法观察</option>
@@ -677,17 +708,35 @@ function downloadAudit() {
             <strong>{{ activationResult.status }} · {{ activationResult.activation_id }}</strong>
           </div>
           <div v-if="reportResult">
-            <small>设备报告</small>
-            <strong v-if="latestReport">
-              {{ latestReport.device_id || latestReport.attempt_id || '设备标识未提供' }} · {{ latestReport.status }}
-            </strong>
-            <strong v-else-if="latestReport === null">暂无报告 · 不等同失败</strong>
-            <strong v-else>报告顺序或时间不可验证</strong>
-            <small v-if="latestReport">
-              {{ latestReport.observed_at || latestReport.reported_at || latestReport.observed_at_ms || '时间未提供' }}
-              <template v-if="latestReport.error"> · {{ latestReport.error }}</template>
-            </small>
+            <small>设备报告查询范围</small>
+            <strong>{{ reportResult.release_id }} · {{ reportResult.queriedDeviceId || '全部设备' }}</strong>
+            <small>已返回 {{ deviceReports.length }} 条</small>
           </div>
+        </div>
+        <div class="report-filters">
+          <label for="ota-report-device">验收设备 ID</label>
+          <input id="ota-report-device" v-model="reportDeviceId" type="text" maxlength="48" :disabled="Boolean(backendBusy)"
+            :aria-invalid="!reportDeviceValid" aria-describedby="ota-report-scope" placeholder="留空查询全部设备">
+          <small id="ota-report-scope">填写登记的设备 ID 后点击「查询设备报告」。每次最多返回最近 200 条，时间为 UTC。</small>
+          <button type="button" class="m-button" :disabled="!manifestReady || !reportDeviceValid || Boolean(backendBusy)" @click="queryReports">
+            {{ backendBusy === 'reports' ? '查询中…' : '查询设备报告' }}
+          </button>
+        </div>
+        <p v-if="reportResult && !deviceReports.length" role="status">此查询范围内暂无报告。</p>
+        <div v-if="deviceReports.length" class="ota-report-table" tabindex="0" role="region" aria-label="设备报告明细">
+          <table>
+            <thead><tr><th scope="col">设备 ID</th><th scope="col">版本</th><th scope="col">状态</th><th scope="col">服务端收到时间</th><th scope="col">尝试 ID</th><th scope="col">结果代码</th></tr></thead>
+            <tbody>
+              <tr v-for="report in deviceReports" :key="`${report.attempt_id}:${report.status}`">
+                <td>{{ report.device_id }}</td>
+                <td>{{ report.version }}</td>
+                <td>{{ report.status }}</td>
+                <td>{{ formatReportTime(report.received_at_ms) }}</td>
+                <td>{{ report.attempt_id }}</td>
+                <td>{{ report.code || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
         <div class="diagnostics">
           <strong>冲突与异常处理</strong>
@@ -718,6 +767,11 @@ function downloadAudit() {
 </template>
 
 <style>
+.ota-upgrade .report-filters { display: grid; gap: 6px; margin-block: 12px; }
+.ota-upgrade .report-filters input { min-height: 44px; width: min(100%, 360px); }
+.ota-report-table { max-width: 100%; overflow-x: auto; }
+.ota-report-table table { width: 100%; border-collapse: collapse; }
+.ota-report-table :is(th, td) { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); }
 .ota-upgrade {
   --line: var(--app-border);
   --surface-2: var(--app-surface-2);

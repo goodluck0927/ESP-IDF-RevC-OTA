@@ -1,8 +1,8 @@
-# VM Lightweight Frontend Status Page
+# Lightweight Web Status Page
 
 Languages: [中文](./README.md) | **English**
 
-This module provides an optional VM status page and backend health proxy. It serves only static HTML, CSS, JavaScript, and `GET /api/backend-health`, making it suitable for pre-deployment checks or a minimal status panel.
+This module provides an optional status page and backend health proxy. It serves only static HTML, CSS, JavaScript, and `GET /api/backend-health`, making it suitable for pre-deployment checks or a minimal status panel.
 
 Related documents: [Project User Guide](../../../docs/project-user-guide.en.md) · [Deployment Guide](../../../docs/deployment-guide.en.md) · [Project Design](../../../docs/project-design.en.md)
 
@@ -24,7 +24,7 @@ Related documents: [Project User Guide](../../../docs/project-user-guide.en.md) 
 ## Run
 
 ```sh
-python3 deploy/vm/frontend/serve.py \
+python3 deploy/hosts/frontend/serve.py \
   --listen <frontend-bind-address> \
   --port 8080 \
   --backend-host <backend-host> \
@@ -45,7 +45,7 @@ Responses include `no-store`, `nosniff`, and a strict CSP. The service logs no r
 
 ## Deployment Recommendations
 
-- Run `serve.py` under systemd or another controlled process manager on the VM.
+- Run `serve.py` under systemd or another controlled process manager on the web host.
 - Bind only to required interfaces and allow only the frontend port through the firewall.
 - Store the CA file under restricted permissions and never commit it.
 - Verify that stopping the backend returns 503, restoring it returns 200, and all page assets return 200.

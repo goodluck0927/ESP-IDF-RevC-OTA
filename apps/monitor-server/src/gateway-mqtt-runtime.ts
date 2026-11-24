@@ -37,6 +37,7 @@ import path from 'node:path';
 import { ConfigError } from './config.ts';
 import { gatewayMqttRoute, parseSemVer } from './contracts-api.ts';
 import type { OtaDatabase } from './db.ts';
+import type { Storage } from './storage.ts';
 import {
   createGatewayMqttSession,
   type GatewayMqttSession,
@@ -491,7 +492,7 @@ export interface GatewayMqttRuntimeSnapshot {
 }
 
 export interface GatewayMqttRuntimeOptions {
-  readonly db: OtaDatabase;
+  readonly db: Storage | OtaDatabase;
   readonly parsed: LoadedMqttRuntimeConfig;
   /** Injected factory (tests). Default: runtime resolution of mqtt@5.16.1. */
   readonly mqttConnect?: MqttJsConnect | undefined;
@@ -518,7 +519,7 @@ export function createGatewayMqttRuntime(options: GatewayMqttRuntimeOptions): Ga
     throw new TypeError('createGatewayMqttRuntime: options object required');
   }
   if (options.db === null || typeof options.db !== 'object') {
-    throw new TypeError('createGatewayMqttRuntime: db (open OtaDatabase) required');
+    throw new TypeError('createGatewayMqttRuntime: db (open storage) required');
   }
   if (options.parsed === null || typeof options.parsed !== 'object') {
     throw new TypeError('createGatewayMqttRuntime: parsed (loadMqttRuntimeConfig result) required');

@@ -2,14 +2,15 @@
 
 [English](README.en.md) · [网页更新记录](docs/网页端版本升级记录.md)
 
-RevC ESP32-C3 智慧农业监控与控制系统，包含 C3 固件、MQTT/RS485 遥测、监控网页、OTA 后端、发布 CLI 和虚拟机部署工具。当前网页前端与后端分别部署在两台 Ubuntu 虚拟机中，OTA 网页支持预检、存储发布、按兼容目标激活，以及查询记录和设备回报。
+RevC ESP32-C3 智慧农业监控与控制系统，包含 C3 固件、MQTT/RS485 遥测、监控网页、OTA 后端、发布 CLI 和服务部署工具。当前网页前端与后端分别部署在 Ubuntu 网页主机与监控服务主机上，OTA 网页支持预检、存储发布、按兼容目标激活，以及查询记录和设备回报。
 
 ## 从这里开始
 
 | 你想做什么 | 阅读 |
 | --- | --- |
 | 第一次登录、查看读数、开关设备或配置规则 | [项目使用说明书](docs/项目使用说明书.md) |
-| 在自己电脑上试用，或者部署、更新两台虚拟机 | [部署说明书](docs/部署说明书.md) |
+| 在自己电脑上试用，或者部署、更新网页和监控服务 | [部署说明书](docs/部署说明书.md) |
+| 安装 EMQX、配置账号权限和接入网关 | [EMQX MQTT 部署](docs/部署说明书.md#emqx-mqtt-部署) |
 | 给 ESP32-C3 远程更新固件 | [OTA 升级操作手册](docs/OTA升级操作手册.md) |
 | 了解系统组成、验证结果和剩余工作 | [项目总体总结](docs/项目总体总结.md) |
 | 查硬件、协议和开发验收基线 | [项目设计文档](docs/项目设计文档.md) |
@@ -28,7 +29,7 @@ RevC ESP32-C3 智慧农业监控与控制系统，包含 C3 固件、MQTT/RS485 
 | C3 固件 | [中文](firmware/c3/README.md) · [English](firmware/c3/README.en.md) |
 | ESP8266 继电器固件 | [中文](firmware/esp8266-relay/README.md) · [English](firmware/esp8266-relay/README.en.md) |
 | ESP8266 旧版固件 | [中文](firmware/esp8266-legacy/README.md) · [English](firmware/esp8266-legacy/README.en.md) |
-| VM 前端部署组件 | [中文](deploy/vm/frontend/README.md) · [English](deploy/vm/frontend/README.en.md) |
+| 网页主机部署组件 | [中文](deploy/hosts/frontend/README.md) · [English](deploy/hosts/frontend/README.en.md) |
 
 ## 功能概览
 
@@ -37,7 +38,7 @@ RevC ESP32-C3 智慧农业监控与控制系统，包含 C3 固件、MQTT/RS485 
 - OTA 网页在浏览器内预检 `app.bin` 与 manifest，并通过服务端代理发布和激活。
 - OTA 后端保存候选镜像、维护 active 指针、接收设备报告并提供查询接口。
 - `revc-ota` 提供打包、发布、激活和状态查询命令。
-- 前端 VM 使用 nginx 托管网页并反向代理 `/api/`；后端 VM 运行 `revc-console` 与 OTA 服务。
+- 网页主机 使用 nginx 托管网页并反向代理 `/api/`；监控服务主机 运行 `revc-console` 与 OTA 服务。
 
 ## 开发入口
 
@@ -50,7 +51,7 @@ npm run build
 npm test
 ```
 
-[部署说明书](docs/部署说明书.md) 提供本地演示和两台虚拟机的完整步骤。
+[部署说明书](docs/部署说明书.md) 提供本地演示和网页与监控服务分开部署的完整步骤。
 
 ## 安全边界
 

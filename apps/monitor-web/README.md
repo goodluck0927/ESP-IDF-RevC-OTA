@@ -47,7 +47,7 @@ python -m pip install -r apps/monitor-web/requirements.txt
 python apps/monitor-web/server.py
 ```
 
-默认只监听 `127.0.0.1:5173`。生产或 VM 部署通过环境变量注入 `CONSOLE_BIND`、`CONSOLE_PORT`、`CONSOLE_HOSTS`。OTA 适配使用 `OTA_BASE_URL`、`OTA_SERVICE_TOKEN_FILE`、`OTA_CA_FILE` 和 `OTA_TIMEOUT_SECONDS`。
+默认只监听 `127.0.0.1:5173`。在监控服务主机上部署时通过环境变量注入 `CONSOLE_BIND`、`CONSOLE_PORT`、`CONSOLE_HOSTS`。OTA 适配使用 `OTA_BASE_URL`、`OTA_SERVICE_TOKEN_FILE`、`OTA_CA_FILE` 和 `OTA_TIMEOUT_SECONDS`。
 
 ## 接口边界
 

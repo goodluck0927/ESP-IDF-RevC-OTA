@@ -95,6 +95,13 @@ test('parseProductionConfig accepts a well-formed config and rejects unknown key
     assert.equal(parsed.listen_port, 8443);
     assert.equal(parsed.public_url, 'https://ota.example.com/');
     assert.throws(() => parseProductionConfig({ ...config, oops: 1 }, 'config'), ConfigError);
+    const postgresUrlFile = path.resolve('private-postgres.url');
+    const postgresConfig = { ...config, db_path: undefined, postgres_url_file: postgresUrlFile };
+    const postgres = parseProductionConfig(postgresConfig, 'config');
+    assert.equal(postgres.postgres_url_file, postgresUrlFile);
+    assert.equal(postgres.db_path, undefined);
+    assert.throws(() => parseProductionConfig({ ...config, postgres_url_file: postgresUrlFile }, 'config'), /exactly one/);
+    assert.throws(() => parseProductionConfig({ ...postgresConfig, postgres_url_file: 'relative.url' }, 'config'), /absolute/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

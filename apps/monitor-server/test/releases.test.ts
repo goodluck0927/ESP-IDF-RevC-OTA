@@ -186,9 +186,7 @@ test('failed import leaves no release row and no artifact', async () => {
     const manifest = buildManifest(image, { release_id: 'c3-app-fail', sha256: 'a'.repeat(64) });
     const res = await importViaHttp(ctx.app, manifest, image, ctx.serviceToken);
     assert.equal(res.statusCode, 422);
-    const releaseRow = ctx.app.ota.db
-      .prepare('SELECT * FROM ota_releases WHERE release_id = ?')
-      .get('c3-app-fail');
+    const releaseRow = await ctx.app.ota.db.get('SELECT * FROM ota_releases WHERE release_id = ?', 'c3-app-fail');
     assert.equal(releaseRow, undefined);
     assert.equal(fs.existsSync(path.join(ctx.artifactDir, 'c3-app-fail')), false);
   } finally {
@@ -465,9 +463,7 @@ test('conflicting re-import of a release whose stored artifact was lost plants n
     assert.equal(fs.readdirSync(path.join(ctx.artifactDir, STAGING_DIR_NAME)).length, 0);
 
     // The surviving row still holds the original content identity...
-    const row = ctx.app.ota.db
-      .prepare('SELECT sha256, size FROM ota_releases WHERE release_id = ?')
-      .get('c3-app-0.1.1') as { sha256: string; size: number };
+    const row = await ctx.app.ota.db.get('SELECT sha256, size FROM ota_releases WHERE release_id = ?', 'c3-app-0.1.1') as { sha256: string; size: number };
     assert.equal(row.sha256, sha256Hex(image));
     assert.equal(row.size, image.length);
 
@@ -606,7 +602,7 @@ test('client TCP disconnect mid-upload leaves no staging leak, no release, and t
 
   // No release directory and no DB row may exist for the aborted upload.
   assert.equal(fs.existsSync(path.join(ctx.artifactDir, 'c3-app-abort')), false);
-  const row = ctx.app.ota.db.prepare('SELECT release_id FROM ota_releases WHERE release_id = ?').get('c3-app-abort');
+  const row = await ctx.app.ota.db.get('SELECT release_id FROM ota_releases WHERE release_id = ?', 'c3-app-abort');
   assert.equal(row, undefined);
 
   // The server must still complete a normal import after the abort.
@@ -678,7 +674,7 @@ test('an fsync failure during upload answers 500 and leaves no staging file, dir
   const leftovers = fs.existsSync(stagingDir) ? fs.readdirSync(stagingDir) : [];
   assert.deepEqual(leftovers, [], `fsync failure leaked staging: ${leftovers.join(', ')}`);
   assert.equal(fs.existsSync(path.join(ctx.artifactDir, 'c3-app-fsync')), false);
-  const row = ctx.app.ota.db.prepare('SELECT release_id FROM ota_releases WHERE release_id = ?').get('c3-app-fsync');
+  const row = await ctx.app.ota.db.get('SELECT release_id FROM ota_releases WHERE release_id = ?', 'c3-app-fsync');
   assert.equal(row, undefined);
 });
 

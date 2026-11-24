@@ -23,7 +23,7 @@ The key choices are fixed as follows: **the C3 uses ESP-IDF and C/C++; applicati
 
 - [Project Overview](project-overview.en.md): long-term conclusions, milestones, and acceptance status.
 - [Project User Guide](project-user-guide.en.md): operator workflows.
-- [Deployment Guide](deployment-guide.en.md): deployment and recovery for two Ubuntu VMs.
+- [Deployment Guide](deployment-guide.en.md): deployment and recovery for the Ubuntu web and console hosts.
 
 The main sections of this design document are:
 
@@ -791,14 +791,14 @@ Maintenance tokens, device tokens, sessions, Broker credentials, and service tok
 
 ## 18 Deployment and Delivery Structure
 
-The web deployment separates the frontend and the backend onto two Ubuntu VMs. The MQTT Broker and the OTA service may be deployed independently or coexist with the backend VM following the laboratory topology; this document records no real addresses, credentials, topics, or device registrations.
+The web host serves the frontend and the console host runs the backend. EMQX and the OTA service may be deployed independently or coexist with the console host following the laboratory topology; this document records no real addresses, credentials, topics, or device registrations.
 
 | Component | Deployment location | Responsibility |
 | --- | --- | --- |
-| Static frontend | nginx on the frontend VM | Serves `apps/monitor-web/dist` and reverse-proxies `/api/` to the backend |
-| Control backend | `revc-console.service` on the backend VM | Login, device API, rules, operation records, and the OTA web proxy |
+| Static frontend | nginx on the web host | Serves `apps/monitor-web/dist` and reverse-proxies `/api/` to the backend |
+| Control backend | `revc-console.service` on the console host | Login, device API, rules, operation records, and the OTA web proxy |
 | OTA service | Restricted backend or a separate service | Artifact publication, active pointer, activation records, device reports, and SQLite |
-| MQTT Broker | Restricted broker node | TLS, authentication, exact topic ACLs, and device message forwarding |
+| EMQX | MQTT host | Authentication, exact-topic authorization, and device message forwarding. See [EMQX MQTT deployment](deployment-guide.en.md#emqx-mqtt-deployment) for listeners. |
 | Operator computer | Browser, USB tools, and CLI | Uses only authorized entry points and never handles service tokens directly |
 
 systemd manages automatic restart and startup; nginx must forward `Host`, `X-Forwarded-For`, and `X-Forwarded-Proto`. The frontend serves build artifacts only and must not contain `.dev`, tokens, private keys, databases, or raw logs.
@@ -811,7 +811,7 @@ firmware/c3/            ESP-IDF C/C++, CMake, partitions, NVS, collection, and a
 firmware/esp8266-relay/ Single-board, single-topic relay firmware
 tools/ota-cli/          Artifact packing, publication, activation, and status queries
 tools/modbus-simulator/ Modbus RTU simulation and cross-validation vectors
-deploy/                 Virtual-machine frontend, reverse proxy, and deployment helpers
+deploy/                 Web host, reverse proxy, and inference deployment files
 ```
 
 Actual deployment also includes restricted runtime directories:

@@ -23,6 +23,7 @@ import { strict as assert } from 'node:assert';
 import test from 'node:test';
 import Database from 'better-sqlite3';
 import { applySchemaMigrations } from '../src/db.ts';
+import { asStorage } from '../src/storage.ts';
 import { getDeviceLatestRow, getTelemetryMessageRow, type TelemetryIngestOutcome } from '../src/telemetry-store.ts';
 import {
   createTelemetryIngress,
@@ -115,7 +116,7 @@ function deliver(
   handle: TelemetryIngressHandler,
   message: Record<string, unknown> | Uint8Array,
   overrides: { topic?: string; retained?: boolean; receivedAtMs?: number } = {},
-): TelemetryIngressResult {
+): Promise<TelemetryIngressResult> {
   return handle({
     topic: overrides.topic ?? `${ROOT}/v1/gateways/gw-001/telemetry`,
     payload: message instanceof Uint8Array ? message : packet(message),
@@ -138,10 +139,10 @@ function storedOf(result: TelemetryIngressResult): Extract<TelemetryIngestOutcom
 // committed delivery + visibility before ACK + QoS1 redelivery
 // ---------------------------------------------------------------------------
 
-test('committed delivery acknowledges only data already visible in the store', () => {
+test('committed delivery acknowledges only data already visible in the store', async () => {
   const h = harness();
   try {
-    const result = deliver(h.handle, wire());
+    const result = await deliver(h.handle, wire());
     assert.equal(result.kind, 'committed');
     assert.equal(result.ack, true);
     assert.equal(result.terminal, true);
@@ -149,7 +150,7 @@ test('committed delivery acknowledges only data already visible in the store', (
     assert.equal(result.payloadBytes, packet(wire()).byteLength);
     assert.equal(result.store?.kind, 'stored');
 
-    // the synchronous handler returns only after the transaction committed:
+    // the awaited handler returns only after the transaction committed:
     // both rows are already durable when the caller would PUBACK
     assert.notEqual(getTelemetryMessageRow(h.db, `gw-001:${BOOT_A}:27`), undefined);
     assert.notEqual(getDeviceLatestRow(h.db, DEVICE), undefined);
@@ -159,11 +160,11 @@ test('committed delivery acknowledges only data already visible in the store', (
   }
 });
 
-test('QoS1 redelivery of the same packet is an acknowledged idempotent duplicate', () => {
+test('QoS1 redelivery of the same packet is an acknowledged idempotent duplicate', async () => {
   const h = harness();
   try {
-    assert.equal(deliver(h.handle, wire()).kind, 'committed');
-    const redelivery = deliver(h.handle, wire()); // broker redelivered (dup)
+    assert.equal((await deliver(h.handle, wire())).kind, 'committed');
+    const redelivery = await deliver(h.handle, wire()); // broker redelivered (dup)
     assert.equal(redelivery.kind, 'duplicate');
     assert.equal(redelivery.ack, true);
     assert.equal(redelivery.terminal, true);
@@ -173,10 +174,10 @@ test('QoS1 redelivery of the same packet is an acknowledged idempotent duplicate
   }
 });
 
-test('transport metadata flows into the store: unsynced effective time is the receive time', () => {
+test('transport metadata flows into the store: unsynced effective time is the receive time', async () => {
   const h = harness();
   try {
-    const result = deliver(
+    const result = await deliver(
       h.handle,
       wire({ clock_synced: false, timestamp_ms: null }),
       { receivedAtMs: RECEIVED_AT + 1234 },
@@ -195,15 +196,15 @@ test('transport metadata flows into the store: unsynced effective time is the re
 // retained / route / binding rejections with no writes
 // ---------------------------------------------------------------------------
 
-test('retained deliveries are rejected before resolver or storage; route validation comes first', () => {
+test('retained deliveries are rejected before resolver or storage; route validation comes first', async () => {
   const h = harness();
   try {
     // route validation precedes the retained check (spec ordering)
-    const badTopic = deliver(h.handle, wire(), { retained: true, topic: 'not-even-a-route' });
+    const badTopic = await deliver(h.handle, wire(), { retained: true, topic: 'not-even-a-route' });
     assert.equal(badTopic.kind, 'invalid_route');
 
     // a retained delivery on a perfectly valid route is still rejected
-    const result = deliver(h.handle, wire(), { retained: true });
+    const result = await deliver(h.handle, wire(), { retained: true });
     assert.equal(result.kind, 'retained');
     assert.equal(result.ack, true);
     assert.equal(result.terminal, true);
@@ -215,7 +216,7 @@ test('retained deliveries are rejected before resolver or storage; route validat
   }
 });
 
-test('non-telemetry or malformed topics are permanent invalid_route rejections', () => {
+test('non-telemetry or malformed topics are permanent invalid_route rejections', async () => {
   const h = harness();
   try {
     for (const topic of [
@@ -226,7 +227,7 @@ test('non-telemetry or malformed topics are permanent invalid_route rejections',
       `${ROOT}/v2/gateways/gw-001/telemetry`, // wrong version level
       `other-root/v1/gateways/gw-001/telemetry`, // wrong root
     ]) {
-      const result = deliver(h.handle, wire(), { topic });
+      const result = await deliver(h.handle, wire(), { topic });
       assert.equal(result.kind, 'invalid_route', topic);
       assert.equal(result.ack, true);
       assert.equal(result.terminal, true);
@@ -238,12 +239,12 @@ test('non-telemetry or malformed topics are permanent invalid_route rejections',
   }
 });
 
-test('authority is keyed by the exact route only; the payload cannot conjure a binding', () => {
+test('authority is keyed by the exact route only; the payload cannot conjure a binding', async () => {
   // resolver only knows gw-002; the delivery is on gw-001's route and
   // merely CLAIMS gw-002 in the payload — binding is keyed by the topic
   const h = harness((gatewayId) => (gatewayId === 'gw-002' ? AUTHORITY['gw-002'] : undefined));
   try {
-    const result = deliver(h.handle, wire({ source_id: 'gw-002', message_id: `gw-002:${BOOT_A}:27` }));
+    const result = await deliver(h.handle, wire({ source_id: 'gw-002', message_id: `gw-002:${BOOT_A}:27` }));
     assert.equal(result.kind, 'no_trusted_route_binding');
     assert.equal(result.ack, true);
     assert.equal(result.terminal, true);
@@ -256,26 +257,26 @@ test('authority is keyed by the exact route only; the payload cannot conjure a b
   }
 });
 
-test('payload source_id must match the route; payload boot cannot promote latest', () => {
+test('payload source_id must match the route; payload boot cannot promote latest', async () => {
   const h = harness();
   try {
     // valid route + binding, but the envelope claims another gateway: the
     // shared contract rejects the topic/source mismatch with no writes
-    const mismatch = deliver(h.handle, wire({ source_id: 'gw-002', message_id: `gw-002:${BOOT_A}:27` }), {});
+    const mismatch = await deliver(h.handle, wire({ source_id: 'gw-002', message_id: `gw-002:${BOOT_A}:27` }), {});
     assert.equal(mismatch.kind, 'invalid_message');
     assert.equal(mismatch.store?.kind, 'rejected');
     assert.equal(rows(h.db, 'telemetry_messages'), 0);
 
     // a payload boot that is not the authoritative boot is stored as
     // history only — boot authority comes from the resolver, not the packet
-    const oldBoot = deliver(h.handle, wire({ boot_id: BOOT_B, seq: 40 }));
+    const oldBoot = await deliver(h.handle, wire({ boot_id: BOOT_B, seq: 40 }));
     assert.equal(oldBoot.kind, 'committed');
     assert.equal(oldBoot.store?.kind, 'stored');
     assert.equal(storedOf(oldBoot).historyOnly, true);
     assert.equal(getDeviceLatestRow(h.db, DEVICE), undefined);
 
     // enrollment (profile/version/status) comes from the trusted table too
-    const notEnrolled = deliver(h.handle, wire({ seq: 41, profile_id: 'mt_light' }));
+    const notEnrolled = await deliver(h.handle, wire({ seq: 41, profile_id: 'mt_light' }));
     assert.equal(notEnrolled.kind, 'not_enrolled');
     assert.equal(rows(h.db, 'telemetry_messages'), 1); // only the history row
   } finally {
@@ -287,16 +288,16 @@ test('payload source_id must match the route; payload boot cannot promote latest
 // byte-size and UTF-8 boundaries
 // ---------------------------------------------------------------------------
 
-test('payload byte bound: exactly the limit passes, one byte over is rejected pre-decode', () => {
+test('payload byte bound: exactly the limit passes, one byte over is rejected pre-decode', async () => {
   const h = harness();
   try {
     // pad with trailing JSON whitespace to exactly the byte limit
     const base = JSON.stringify(wire());
     const padded = base + ' '.repeat(MAX_TELEMETRY_PAYLOAD_BYTES - Buffer.byteLength(base, 'utf8'));
     assert.equal(Buffer.byteLength(padded, 'utf8'), MAX_TELEMETRY_PAYLOAD_BYTES);
-    assert.equal(deliver(h.handle, Buffer.from(padded, 'utf8')).kind, 'committed');
+    assert.equal((await deliver(h.handle, Buffer.from(padded, 'utf8'))).kind, 'committed');
 
-    const over = deliver(h.handle, Buffer.concat([Buffer.from(padded, 'utf8'), Buffer.from(' ')]));
+    const over = await deliver(h.handle, Buffer.concat([Buffer.from(padded, 'utf8'), Buffer.from(' ')]));
     assert.equal(over.kind, 'payload_too_large');
     assert.equal(over.ack, true);
     assert.equal(over.terminal, true);
@@ -307,19 +308,19 @@ test('payload byte bound: exactly the limit passes, one byte over is rejected pr
   }
 });
 
-test('invalid UTF-8 is its own rejection class, distinct from invalid JSON', () => {
+test('invalid UTF-8 is its own rejection class, distinct from invalid JSON', async () => {
   const h = harness();
   try {
-    const invalidUtf8 = deliver(h.handle, Buffer.from([0x7b, 0x22, 0x61, 0xff, 0x7d])); // {"a\xff}
+    const invalidUtf8 = await deliver(h.handle, Buffer.from([0x7b, 0x22, 0x61, 0xff, 0x7d])); // {"a\xff}
     assert.equal(invalidUtf8.kind, 'invalid_utf8');
     assert.equal(invalidUtf8.ack, true);
     assert.equal(invalidUtf8.terminal, true);
 
-    const invalidJson = deliver(h.handle, Buffer.from('{"schema_version": 1, ', 'utf8'));
+    const invalidJson = await deliver(h.handle, Buffer.from('{"schema_version": 1, ', 'utf8'));
     assert.equal(invalidJson.kind, 'invalid_message');
     assert.equal(invalidJson.store?.kind, 'rejected');
 
-    const nonObject = deliver(h.handle, Buffer.from('[1, 2, 3]', 'utf8'));
+    const nonObject = await deliver(h.handle, Buffer.from('[1, 2, 3]', 'utf8'));
     assert.equal(nonObject.kind, 'invalid_message');
 
     assert.equal(rows(h.db, 'telemetry_messages'), 0);
@@ -328,13 +329,13 @@ test('invalid UTF-8 is its own rejection class, distinct from invalid JSON', () 
   }
 });
 
-test('payload byte views are decoded exactly, ignoring surrounding buffer bytes', () => {
+test('payload byte views are decoded exactly, ignoring surrounding buffer bytes', async () => {
   const h = harness();
   try {
     const real = packet(wire());
     const carrier = Buffer.concat([Buffer.alloc(5, 0x00), real, Buffer.alloc(7, 0xff)]);
     const view = carrier.subarray(5, 5 + real.byteLength); // 0xff tail stays out
-    assert.equal(deliver(h.handle, view).kind, 'committed');
+    assert.equal((await deliver(h.handle, view)).kind, 'committed');
     assert.notEqual(getTelemetryMessageRow(h.db, `gw-001:${BOOT_A}:27`), undefined);
   } finally {
     h.close();
@@ -345,20 +346,20 @@ test('payload byte views are decoded exactly, ignoring surrounding buffer bytes'
 // replayed / duplicate / older-boot context
 // ---------------------------------------------------------------------------
 
-test('replayed first arrival commits to history without promotion; live redelivery duplicates', () => {
+test('replayed first arrival commits to history without promotion; live redelivery duplicates', async () => {
   const h = harness();
   try {
-    const replay = deliver(h.handle, wire({ replayed: true }));
+    const replay = await deliver(h.handle, wire({ replayed: true }));
     assert.equal(replay.kind, 'committed');
     assert.equal(storedOf(replay).historyOnly, true);
     assert.equal(getDeviceLatestRow(h.db, DEVICE), undefined);
 
-    const live = deliver(h.handle, wire({ replayed: false }));
+    const live = await deliver(h.handle, wire({ replayed: false }));
     assert.equal(live.kind, 'duplicate');
     assert.equal(live.ack, true);
     assert.equal(getDeviceLatestRow(h.db, DEVICE), undefined); // still never promoted
 
-    const next = deliver(h.handle, wire({ seq: 28, timestamp_ms: T0 + 200 }));
+    const next = await deliver(h.handle, wire({ seq: 28, timestamp_ms: T0 + 200 }));
     assert.equal(next.kind, 'committed');
     assert.equal(storedOf(next).promotedLatest, true);
     assert.equal(getDeviceLatestRow(h.db, DEVICE)?.seq, 28);
@@ -367,18 +368,18 @@ test('replayed first arrival commits to history without promotion; live redelive
   }
 });
 
-test('older boot after an authority change commits to history only', () => {
+test('older boot after an authority change commits to history only', async () => {
   const h = harness();
   try {
-    assert.equal(storedOf(deliver(h.handle, wire({ seq: 30 }))).promotedLatest, true);
+    assert.equal(storedOf(await deliver(h.handle, wire({ seq: 30 }))).promotedLatest, true);
     const gw1 = AUTHORITY['gw-001'];
     assert.notEqual(gw1, undefined);
     AUTHORITY['gw-001'] = { authoritativeBootId: BOOT_B, enrollments: gw1?.enrollments ?? [] };
     try {
-      const fromNewBoot = deliver(h.handle, wire({ boot_id: BOOT_B, seq: 1 }));
+      const fromNewBoot = await deliver(h.handle, wire({ boot_id: BOOT_B, seq: 1 }));
       assert.equal(fromNewBoot.kind, 'committed');
       assert.equal(storedOf(fromNewBoot).promotedLatest, true);
-      const lateOld = deliver(h.handle, wire({ seq: 31, timestamp_ms: T0 + 500 }));
+      const lateOld = await deliver(h.handle, wire({ seq: 31, timestamp_ms: T0 + 500 }));
       assert.equal(lateOld.kind, 'committed');
       assert.equal(storedOf(lateOld).historyOnly, true);
       assert.equal(getDeviceLatestRow(h.db, DEVICE)?.boot_id, BOOT_B);
@@ -394,12 +395,70 @@ test('older boot after an authority change commits to history only', () => {
 // transient failures: retry without ack, sanitized outcomes
 // ---------------------------------------------------------------------------
 
-test('authority resolver failures retry without ack and leak no resolver error text', () => {
+test('a boot change during the latest write rolls back before allowing redelivery', async () => {
+  const db = new Database(':memory:');
+  applySchemaMigrations(db);
+  const storage = asStorage(db);
+  let currentBootId = BOOT_A;
+  let reportLatestWrite!: () => void;
+  const latestWrite = new Promise<void>((resolve) => { reportLatestWrite = resolve; });
+  let releaseLatestWrite!: () => void;
+  const writeGate = new Promise<void>((resolve) => { releaseLatestWrite = resolve; });
+  const handle = createTelemetryIngress({
+    db: {
+      ...storage,
+      write(work) {
+        return storage.write((tx) => work({
+          ...tx,
+          async run(sql, ...params) {
+            await tx.run(sql, ...params);
+            if (sql.startsWith('INSERT INTO device_latest')) {
+              reportLatestWrite();
+              await writeGate;
+            }
+          },
+        }));
+      },
+    },
+    root: ROOT,
+    resolveAuthority: (gatewayId) => {
+      const registered = RESOLVE(gatewayId);
+      if (registered === undefined) return undefined;
+      return { ...registered, authoritativeBootId: currentBootId };
+    },
+  });
+  const pending = deliver(handle, wire());
+  try {
+    await Promise.race([
+      latestWrite,
+      pending.then(() => assert.fail('delivery completed before reaching the latest write')),
+    ]);
+    currentBootId = BOOT_B;
+    releaseLatestWrite();
+    const failed = await pending;
+    assert.equal(failed.kind, 'store_unavailable');
+    assert.equal(failed.ack, false);
+    assert.equal(rows(db, 'telemetry_messages'), 0);
+    assert.equal(rows(db, 'device_latest'), 0);
+
+    const retried = await deliver(handle, wire());
+    assert.equal(retried.ack, true);
+    assert.equal(storedOf(retried).historyOnly, true);
+    assert.equal(rows(db, 'telemetry_messages'), 1);
+    assert.equal(rows(db, 'device_latest'), 0);
+  } finally {
+    releaseLatestWrite();
+    await pending;
+    db.close();
+  }
+});
+
+test('authority resolver failures retry without ack and leak no resolver error text', async () => {
   const h = harness(() => {
     throw new Error('resolver exploded with secret-token-xyz');
   });
   try {
-    const result = deliver(h.handle, wire());
+    const result = await deliver(h.handle, wire());
     assert.equal(result.kind, 'authority_unavailable');
     assert.equal(result.ack, false);
     assert.equal(result.terminal, false);
@@ -412,12 +471,12 @@ test('authority resolver failures retry without ack and leak no resolver error t
   }
 });
 
-test('store failures retry without ack and outcomes carry no packet contents', () => {
+test('store failures retry without ack and outcomes carry no packet contents', async () => {
   const db = new Database(':memory:');
   applySchemaMigrations(db);
   const failing = new Proxy(db, {
     get(target, prop) {
-      if (prop === 'transaction') {
+      if (prop === 'exec') {
         throw new Error('SQLITE_BUSY modeled store outage');
       }
       const value = Reflect.get(target, prop);
@@ -426,7 +485,7 @@ test('store failures retry without ack and outcomes carry no packet contents', (
   }) as Database.Database;
   const handle = createTelemetryIngress({ db: failing, root: ROOT, resolveAuthority: RESOLVE });
   try {
-    const result = deliver(handle, wire());
+    const result = await deliver(handle, wire());
     assert.equal(result.kind, 'store_unavailable');
     assert.equal(result.ack, false);
     assert.equal(result.terminal, false);
@@ -447,12 +506,12 @@ test('store failures retry without ack and outcomes carry no packet contents', (
 // sanitized classifications
 // ---------------------------------------------------------------------------
 
-test('an open outer transaction fails store_unavailable before any write (probe regression)', () => {
+test('an open outer transaction fails store_unavailable before any write (probe regression)', async () => {
   const h = harness();
   try {
     h.db.exec('BEGIN');
     assert.equal(h.db.inTransaction, true);
-    const result = deliver(h.handle, wire());
+    const result = await deliver(h.handle, wire());
     assert.equal(result.kind, 'store_unavailable');
     assert.equal(result.ack, false); // never ACK data an outer ROLLBACK could discard
     assert.equal(result.terminal, false);
@@ -464,7 +523,7 @@ test('an open outer transaction fails store_unavailable before any write (probe 
     assert.equal(getTelemetryMessageRow(h.db, `gw-001:${BOOT_A}:27`), undefined);
 
     // broker redelivery after the caller's transaction ended commits + acks
-    const retry = deliver(h.handle, wire());
+    const retry = await deliver(h.handle, wire());
     assert.equal(retry.kind, 'committed');
     assert.equal(retry.ack, true);
     assert.notEqual(getTelemetryMessageRow(h.db, `gw-001:${BOOT_A}:27`), undefined);
@@ -476,11 +535,11 @@ test('an open outer transaction fails store_unavailable before any write (probe 
   }
 });
 
-test('malformed resolver results are classified authority_unavailable, never thrown', () => {
+test('malformed resolver results are classified authority_unavailable, never thrown', async () => {
   // structurally valid TypeScript but semantically invalid boot id (probe case)
   const badBoot = harness(() => ({ authoritativeBootId: 'NOTHEX', enrollments: [] }));
   try {
-    const result = deliver(badBoot.handle, wire());
+    const result = await deliver(badBoot.handle, wire());
     assert.equal(result.kind, 'authority_unavailable');
     assert.equal(result.ack, false);
     assert.equal(result.terminal, false);
@@ -496,15 +555,15 @@ test('malformed resolver results are classified authority_unavailable, never thr
     () => ({ authoritativeBootId: BOOT_A, enrollments: 'nope' }) as unknown as GatewayAuthority,
   );
   try {
-    assert.equal(deliver(badEnrollments.handle, wire()).kind, 'authority_unavailable');
-    assert.equal(deliver(badEnrollments.handle, wire()).ack, false);
+    assert.equal((await deliver(badEnrollments.handle, wire())).kind, 'authority_unavailable');
+    assert.equal((await deliver(badEnrollments.handle, wire())).ack, false);
     assert.equal(rows(badEnrollments.db, 'telemetry_messages'), 0);
   } finally {
     badEnrollments.close();
   }
 });
 
-test('retry outcomes stay closed classifications: arbitrary exception names never appear', () => {
+test('retry outcomes stay closed classifications: arbitrary exception names never appear', async () => {
   class VerySpecificResolverOutage extends Error {
     constructor() {
       super('resolver connection pool exhausted for tenant-42');
@@ -515,7 +574,7 @@ test('retry outcomes stay closed classifications: arbitrary exception names neve
     throw new VerySpecificResolverOutage();
   });
   try {
-    const result = deliver(h.handle, wire());
+    const result = await deliver(h.handle, wire());
     assert.equal(result.kind, 'authority_unavailable');
     assert.equal(result.ack, false);
     assert.equal(result.terminal, false);
@@ -533,7 +592,7 @@ test('retry outcomes stay closed classifications: arbitrary exception names neve
 // construction misuse
 // ---------------------------------------------------------------------------
 
-test('invalid configured roots and non-function resolvers fail at construction', () => {
+test('invalid configured roots and non-function resolvers fail at construction', async () => {
   const db = new Database(':memory:');
   applySchemaMigrations(db);
   try {
@@ -544,7 +603,7 @@ test('invalid configured roots and non-function resolvers fail at construction',
     // delivery ARGUMENTS stay programming errors (thrown TypeError), while
     // runtime data (packets, resolver results, db state) is classified
     const handle = createTelemetryIngress({ db, root: ROOT, resolveAuthority: RESOLVE });
-    assert.throws(() =>
+    await assert.rejects(() =>
       handle({
         topic: `${ROOT}/v1/gateways/gw-001/telemetry`,
         payload: packet(wire()),

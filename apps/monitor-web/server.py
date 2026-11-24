@@ -725,7 +725,10 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         if ota is None:
             return jsonify(error='OTA backend is not configured', code='OTA_NOT_CONFIGURED'), 503
         try:
-            return jsonify(ota.reports(release_id))
+            device_ids = request.args.getlist('device_id')
+            if len(device_ids) > 1:
+                return jsonify(error='device_id must appear at most once', code='BAD_REQUEST'), 400
+            return jsonify(ota.reports(release_id, device_id=device_ids[0]) if device_ids else ota.reports(release_id))
         except OtaProxyError as error:
             return ota_error(error)
 

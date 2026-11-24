@@ -12,7 +12,8 @@ import fs from 'node:fs';
 import type { FastifyReply } from 'fastify';
 import { OtaError } from './errors.ts';
 import type { OtaServerDevice } from './auth.ts';
-import { nowMs, stableStringify, type OtaDatabase } from './db.ts';
+import { nowMs, stableStringify } from './db.ts';
+import { isUniqueViolation, type Storage, type StorageReader } from './storage.ts';
 import {
   assertSemVer,
   compareSemVer,
@@ -97,11 +98,11 @@ export interface DeviceManifestOutcome {
   manifest?: ApplicationManifest;
 }
 
-export function getDeviceManifest(
-  db: OtaDatabase,
+export async function getDeviceManifest(
+  db: StorageReader,
   device: OtaServerDevice,
   query: DeviceManifestQuery,
-): DeviceManifestOutcome {
+): Promise<DeviceManifestOutcome> {
   ensureRegisteredTarget(device, query);
   const artifactType = requireArtifactType(query.artifact_type);
   const current = optionalSemverQuery(query.current, 'current');
@@ -115,7 +116,7 @@ export function getDeviceManifest(
   }
   const bootstrapVersion = optionalSemverQuery(query.bootstrap_version, 'bootstrap_version');
 
-  const active = getActivePointer(
+  const active = await getActivePointer(
     db,
     { chip: device.chip, board_id: device.board_id, partition_layout: device.partition_layout },
     artifactType,
@@ -126,7 +127,7 @@ export function getDeviceManifest(
   if (current !== undefined && compareSemVer(active.version, current) <= 0) {
     return { statusCode: 204 };
   }
-  const release = getReleaseRow(db, active.release_id);
+  const release = await getReleaseRow(db, active.release_id);
   if (!release) {
     throw new OtaError(500, 'ARTIFACT_MISSING', 'active pointer references a release that no longer exists', {
       release_id: active.release_id,
@@ -151,15 +152,15 @@ export function getDeviceManifest(
   return { statusCode: 200, manifest };
 }
 
-export function serveDeviceArtifact(
-  db: OtaDatabase,
+export async function serveDeviceArtifact(
+  db: StorageReader,
   artifactDir: string,
   device: OtaServerDevice,
   releaseId: string,
   filename: string,
   reply: FastifyReply,
-): void {
-  const release: ReleaseRow | undefined = getReleaseRow(db, releaseId);
+): Promise<void> {
+  const release: ReleaseRow | undefined = await getReleaseRow(db, releaseId);
   if (!release) {
     throw new OtaError(404, 'RELEASE_NOT_FOUND', 'no release with this release_id', { release_id: releaseId });
   }
@@ -195,17 +196,17 @@ export interface ReportReply {
   received_at_ms: number | null;
 }
 
-export function appendDeviceReport(
-  db: OtaDatabase,
+export async function appendDeviceReport(
+  db: Storage,
   device: OtaServerDevice,
   body: unknown,
   requestId: string,
-): ReportReply {
+): Promise<ReportReply> {
   const report: OtaReport = parseReport(body);
   if (report.device_id !== device.device_id) {
     throw new OtaError(403, 'DEVICE_MISMATCH', 'report device_id does not match the authenticated device', {});
   }
-  const release: ReleaseRow | undefined = getReleaseRow(db, report.release_id);
+  const release: ReleaseRow | undefined = await getReleaseRow(db, report.release_id);
   if (!release) {
     throw new OtaError(422, 'REPORT_INVALID', 'report references an unknown release_id', {
       release_id: report.release_id,
@@ -226,15 +227,12 @@ export function appendDeviceReport(
     });
   }
 
-  const insert = db.transaction((): ReportReply => {
-    const duplicate = db
-      .prepare('SELECT received_at_ms FROM ota_reports WHERE attempt_id = ? AND status = ?')
-      .get(report.attempt_id, report.status) as { received_at_ms: number } | undefined;
-    const terminal = db
-      .prepare(
-        "SELECT status FROM ota_reports WHERE attempt_id = ? AND status IN ('applied', 'failed', 'rolled_back') ORDER BY received_at_ms DESC LIMIT 1",
-      )
-      .get(report.attempt_id) as { status: string } | undefined;
+  const insert = async (tx: StorageReader): Promise<ReportReply> => {
+    const duplicate = await getDuplicateReport(tx, report);
+    const terminal = await tx.get<{ status: string }>(
+      "SELECT status FROM ota_reports WHERE attempt_id = ? AND status IN ('applied', 'failed', 'rolled_back') ORDER BY received_at_ms DESC LIMIT 1",
+      report.attempt_id,
+    );
     if (duplicate) {
       return {
         result: 'duplicate',
@@ -247,12 +245,11 @@ export function appendDeviceReport(
     }
     const lateProgress = !isTerminalReportStatus(report.status) && terminal !== undefined;
     const receivedAt = nowMs();
-    db.prepare(
+    await tx.run(
       `INSERT INTO ota_reports
         (attempt_id, status, device_id, release_id, artifact_type, version, code, detail,
          running_slot, target_slot, old_version, boot_id, timestamp_ms, received_at_ms, report_json)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
       report.attempt_id,
       report.status,
       report.device_id,
@@ -277,24 +274,21 @@ export function appendDeviceReport(
       terminal_status: terminal ? terminal.status : null,
       received_at_ms: receivedAt,
     };
-  });
+  };
 
   try {
-    return insert.immediate();
+    return await db.write(insert);
   } catch (err) {
-    // better-sqlite3 raises SqliteError SQLITE_CONSTRAINT_UNIQUE on a lost
-    // race for (attempt_id, status); re-read and answer as duplicate.
-    const code = (err as { code?: string }).code;
-    if (code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
-      const duplicate = db
-        .prepare('SELECT received_at_ms FROM ota_reports WHERE attempt_id = ? AND status = ?')
-        .get(report.attempt_id, report.status) as { received_at_ms: number } | undefined;
+    // A writer outside Storage.write can still win a uniqueness race.
+    // Re-read after rollback so PostgreSQL isn't queried in a failed transaction.
+    if (isUniqueViolation(err)) {
+      const duplicate = await getDuplicateReport(db, report);
       if (duplicate) {
         return {
           result: 'duplicate',
           attempt_id: report.attempt_id,
           status: report.status,
-          late_progress: !isTerminalReportStatus(report.status) && terminalExists(db, report.attempt_id),
+          late_progress: !isTerminalReportStatus(report.status) && (await terminalExists(db, report.attempt_id)),
           terminal_status: null,
           received_at_ms: duplicate.received_at_ms,
         };
@@ -304,12 +298,19 @@ export function appendDeviceReport(
   }
 }
 
-function terminalExists(db: OtaDatabase, attemptId: string): boolean {
-  const row = db
-    .prepare(
-      "SELECT 1 AS hit FROM ota_reports WHERE attempt_id = ? AND status IN ('applied', 'failed', 'rolled_back') LIMIT 1",
-    )
-    .get(attemptId) as { hit: number } | undefined;
+async function getDuplicateReport(db: StorageReader, report: OtaReport): Promise<{ received_at_ms: number } | undefined> {
+  return db.get<{ received_at_ms: number }>(
+    'SELECT received_at_ms FROM ota_reports WHERE attempt_id = ? AND status = ?',
+    report.attempt_id,
+    report.status,
+  );
+}
+
+async function terminalExists(db: StorageReader, attemptId: string): Promise<boolean> {
+  const row = await db.get<{ hit: number }>(
+    "SELECT 1 AS hit FROM ota_reports WHERE attempt_id = ? AND status IN ('applied', 'failed', 'rolled_back') LIMIT 1",
+    attemptId,
+  );
   return row !== undefined;
 }
 
