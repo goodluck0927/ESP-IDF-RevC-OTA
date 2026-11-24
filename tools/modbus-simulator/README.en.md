@@ -156,7 +156,7 @@ time; invalid values throw:
   enforce guard ranges (test decoding exists only for fixture assertions).
   Decoding and guard ranges belong to the C driver/codec (W2-C). Frame-level
   semantics are shown in the synthetic raw-value table above.
-- No serial, network, VM, service, hardware access, or real sleeps. Delay is
+- No serial, network, external services, hardware access, or real sleeps. Delay is
   metadata interpreted by the caller on a virtual timeline.
 - Only the five designed endpoints on J9/J11 @9600 8N1 are modeled. There is
   no scanning, address changing, or register writing.

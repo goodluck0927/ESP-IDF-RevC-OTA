@@ -106,8 +106,8 @@ class FakeOta:
         self.calls.append(('active', target))
         return {'release_id': 'rel-test', 'version': '1.2.3', **target, 'artifact_type': 'application'}
 
-    def reports(self, release_id):
-        self.calls.append(('reports', release_id))
+    def reports(self, release_id, device_id=None):
+        self.calls.append(('reports', release_id, device_id))
         return {'release_id': release_id, 'reports': [{'status': 'applied'}]}
 
 
@@ -343,8 +343,12 @@ class OtaApiTest(unittest.TestCase):
         self.assertEqual(self.client.get('/api/ota/activations/123e4567-e89b-42d3-a456-426614174000').status_code, 200)
         query = '/api/ota/active?chip=esp32c3&board_id=revc-v1&partition_layout=legacy-c3-4m-v1'
         self.assertEqual(self.client.get(query).status_code, 200)
-        self.assertEqual(self.client.get('/api/ota/releases/rel-test/reports').status_code, 200)
-        self.assertEqual([call[0] for call in self.ota.calls], ['activate', 'activation', 'active', 'reports'])
+        url = '/api/ota/releases/rel-test/reports'
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(f'{url}?device_id=dev-1').status_code, 200)
+        self.assertIn(('reports', 'rel-test', 'dev-1'), self.ota.calls)
+        self.assertEqual(self.client.get(f'{url}?device_id=dev-1&device_id=dev-2').status_code, 400)
+        self.assertEqual([call[0] for call in self.ota.calls], ['activate', 'activation', 'active', 'reports', 'reports'])
 
     def test_upstream_failures_are_structured(self):
         self.ota.publish = lambda *_: (_ for _ in ()).throw(OtaProxyError(409, 'RELEASE_CONFLICT', 'release exists'))

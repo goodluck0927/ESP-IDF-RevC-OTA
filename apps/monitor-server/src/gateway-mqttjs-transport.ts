@@ -136,12 +136,12 @@ export function createGatewayMqttJsTransport(config: GatewayMqttJsOptions, conne
         const receivedAtMs = Date.now();
         // The session's CONNACK continuation opens history ingestion before
         // MQTT.js delivers packets queued by a resumed persistent session.
-        queueMicrotask(() => processPacket(connection, packet, receivedAtMs, done));
+        queueMicrotask(() => { void processPacket(connection, packet, receivedAtMs, done); });
       };
     });
   }
 
-  function processPacket(connection: Connection, packet: WirePacket, receivedAtMs: number, done: (error?: Error) => void): void {
+  async function processPacket(connection: Connection, packet: WirePacket, receivedAtMs: number, done: (error?: Error) => void): Promise<void> {
     function retry(): void {
       try {
         done(new Error('MQTT delivery not confirmed'));
@@ -163,7 +163,7 @@ export function createGatewayMqttJsTransport(config: GatewayMqttJsOptions, conne
     }
     let acknowledged = false;
     try {
-      delivery({
+      await delivery({
         topic: packet.topic,
         payload: packet.payload,
         retained: packet.retain,

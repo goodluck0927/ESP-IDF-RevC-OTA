@@ -9,7 +9,7 @@ This log records console releases, checks performed, and open validation items. 
 - Source commit `b97ab28`. The release improves workspace navigation and browser history, responsive and keyboard-accessible charts, duplicate action handling by device or operation, camera reconnection, report exports, command palette shortcuts, and reduced motion support.
 - Earlier related changes select individual sensor endpoints in rules, continue receiving telemetry during control waits, improve preference save feedback, and connect vision model code.
 - The release record shows 477 frontend tests and all six build budgets passed. All 69 files matched the deployed manifest by SHA-256.
-- Signed-in production workflows, actual recovery actions, and all four two-lamp states remain to be verified on site. Check unknown-state handling after camera movement, occlusion, and low confidence.
+- A later site check confirmed that a signed-in user could play and switch both ways between main stream 101 and substream 102. Playback recovered about four seconds after a brief interruption. In the confirmed both-off case, eight substream frames yielded no valid bulb boxes and both lamps showed unknown. The both-off case failed field acceptance. The lamp 1 only, lamp 2 only, and both-on cases still need field evidence.
 
 ## November 21, 2026 · 0.2.0
 

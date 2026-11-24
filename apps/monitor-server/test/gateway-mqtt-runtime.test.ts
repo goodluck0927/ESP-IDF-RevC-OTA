@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { ConfigError, parseProductionConfig } from '../src/config.ts';
 import { applySchemaMigrations } from '../src/db.ts';
+import { asStorage, type Storage } from '../src/storage.ts';
 import { gatewayMqttRoute } from '../src/contracts-api.ts';
 import type { MqttJsConnect } from '../src/gateway-mqttjs-transport.ts';
 import {
@@ -182,10 +183,11 @@ function scriptedBroker(failNextConnects = 0): ScriptedBroker {
 }
 
 /** Deliver one wire packet through the adapter-installed handler; the ack box fills on a later tick. */
-function deliver(client: FakeMqttClient, topic: string, payload: Uint8Array, retain = false): { error: Error | undefined } {
-  const box = { error: undefined as Error | undefined };
+function deliver(client: FakeMqttClient, topic: string, payload: Uint8Array, retain = false) {
+  const box = { completed: false, error: undefined as Error | undefined };
   client.handleMessage({ qos: 1, topic, payload: Buffer.from(payload), retain }, (err) => {
     box.error = err;
+    box.completed = true;
   });
   return box;
 }
@@ -274,7 +276,12 @@ interface Harness {
 }
 
 function runtimeHarness(
-  overrides: { failConnects?: number; gateways?: unknown; reconnectStabilityMs?: number } = {},
+  overrides: {
+    failConnects?: number;
+    gateways?: unknown;
+    reconnectStabilityMs?: number;
+    wrapStorage?: (storage: Storage) => Storage;
+  } = {},
 ): Harness {
   const db = new Database(':memory:');
   applySchemaMigrations(db);
@@ -285,7 +292,7 @@ function runtimeHarness(
   const clock = { value: 10_000 };
   const delays: number[] = [];
   const runtime = createGatewayMqttRuntime({
-    db,
+    db: overrides.wrapStorage?.(asStorage(db)) ?? db,
     parsed,
     mqttConnect: broker.connect,
     sleep: async (ms: number) => {
@@ -566,18 +573,56 @@ test('runtime: full wire chain confirms boot and promotes telemetry via the real
     // §7: reply to the current challenge on the exact status route.
     const command = firstCommandOf(client);
     const statusBox = deliver(client, topicFor('gw-001', 'status'), Buffer.from(JSON.stringify(statusMessage({ reply_to: command.command_id })), 'utf8'));
-    await waitFor(() => statusBox.error !== undefined || h.runtime.getSnapshot().session.gateways[0]?.authoritativeBootId === BOOT_A);
+    await waitFor(() => statusBox.completed);
     assert.equal(statusBox.error, undefined, 'status reply must be PUBACKed');
     assert.equal(h.runtime.getSnapshot().session.gateways[0]?.authoritativeBootId, BOOT_A);
     // §11.1: enrolled telemetry promotes device_latest.
     const telemetryBox = deliver(client, topicFor('gw-001', 'telemetry'), Buffer.from(JSON.stringify(wire(1)), 'utf8'));
-    await tick();
-    await tick();
+    await waitFor(() => telemetryBox.completed);
     assert.equal(telemetryBox.error, undefined, 'telemetry must be PUBACKed');
     const latest = h.db.prepare('SELECT device_id FROM device_latest').all() as { device_id: string }[];
     assert.deepEqual(latest.map((row) => row.device_id), [DEVICE]);
     assert.equal((h.db.prepare('SELECT count(*) AS n FROM telemetry_messages').get() as { n: number }).n, 1);
   } finally {
+    await h.runtime.stop();
+    h.close();
+  }
+});
+
+test('runtime: the wire PUBACK waits until the storage transaction commits', async () => {
+  let releaseCommit!: () => void;
+  const commitGate = new Promise<void>((resolve) => { releaseCommit = resolve; });
+  let readyToCommit = false;
+  const h = runtimeHarness({
+    gateways: [{ gateway_id: 'gw-001', enrollments: [ENROLLMENT_JSON] }],
+    wrapStorage: (storage) => ({
+      ...storage,
+      write(work) {
+        return storage.write(async (tx) => {
+          const result = await work(tx);
+          readyToCommit = true;
+          await commitGate;
+          return result;
+        });
+      },
+    }),
+  });
+  try {
+    await h.runtime.start();
+    await waitFor(() => h.runtime.getSnapshot().state === 'running');
+    const client = h.broker.clients[0] as FakeMqttClient;
+    const packet = Buffer.from(JSON.stringify(wire(1)));
+    const box = deliver(client, topicFor('gw-001', 'telemetry'), packet);
+    await waitFor(() => readyToCommit);
+    assert.equal(h.db.inTransaction, true);
+    assert.equal(box.completed, false);
+    releaseCommit();
+    await waitFor(() => box.completed);
+    assert.equal(box.error, undefined);
+    assert.equal(h.db.inTransaction, false);
+    assert.equal((h.db.prepare('SELECT count(*) AS n FROM telemetry_messages').get() as { n: number }).n, 1);
+  } finally {
+    releaseCommit();
     await h.runtime.stop();
     h.close();
   }

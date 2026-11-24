@@ -47,7 +47,7 @@ python -m pip install -r apps/monitor-web/requirements.txt
 python apps/monitor-web/server.py
 ```
 
-The default listener is `127.0.0.1:5173`. Production and VM deployments inject `CONSOLE_BIND`, `CONSOLE_PORT`, and `CONSOLE_HOSTS`. OTA integration uses `OTA_BASE_URL`, `OTA_SERVICE_TOKEN_FILE`, `OTA_CA_FILE`, and `OTA_TIMEOUT_SECONDS`.
+The default listener is `127.0.0.1:5173`. When deploying to a console host, set `CONSOLE_BIND`, `CONSOLE_PORT`, and `CONSOLE_HOSTS`. OTA integration uses `OTA_BASE_URL`, `OTA_SERVICE_TOKEN_FILE`, `OTA_CA_FILE`, and `OTA_TIMEOUT_SECONDS`.
 
 ## API Boundary
 

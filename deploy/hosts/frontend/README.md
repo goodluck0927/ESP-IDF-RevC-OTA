@@ -1,8 +1,8 @@
-# 虚拟机轻量前端状态页
+# 网页主机轻量状态页
 
 语言：**中文** | [English](./README.en.md)
 
-本模块提供可选的 VM 轻量状态页和后端健康代理。它只返回静态页面、样式、脚本和 `GET /api/backend-health`，适合部署前检查或最小状态面板。
+本模块提供可选的轻量状态页和后端健康代理。它只返回静态页面、样式、脚本和 `GET /api/backend-health`，适合部署前检查或最小状态面板。
 
 相关文档：[项目使用说明书](../../../docs/项目使用说明书.md) · [部署说明书](../../../docs/部署说明书.md) · [项目设计文档](../../../docs/项目设计文档.md)
 
@@ -24,7 +24,7 @@
 ## 运行
 
 ```sh
-python3 deploy/vm/frontend/serve.py \
+python3 deploy/hosts/frontend/serve.py \
   --listen <frontend-bind-address> \
   --port 8080 \
   --backend-host <backend-host> \
@@ -45,7 +45,7 @@ python3 deploy/vm/frontend/serve.py \
 
 ## 部署建议
 
-- 在 VM 上使用 systemd 或其他受控进程管理器运行 `serve.py`。
+- 在网页主机上使用 systemd 或其他受控进程管理器运行 `serve.py`。
 - 监听地址只开放到需要的网络接口，防火墙仅放行前端端口。
 - CA 文件放在受限权限目录，不提交仓库。
 - 验证后端停止时返回 503、后端恢复时返回 200，并检查页面资源均返回 200。

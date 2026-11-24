@@ -9,7 +9,8 @@
  */
 import { sha256Hex } from './auth.ts';
 import { OtaError } from './errors.ts';
-import { AUDIT_ACTIONS, nowMs, stableStringify, writeAudit, writeAuditBestEffort, type OtaDatabase } from './db.ts';
+import { AUDIT_ACTIONS, nowMs, stableStringify, writeAudit, writeAuditBestEffort } from './db.ts';
+import type { Storage, StorageReader } from './storage.ts';
 import {
   compareSemVer,
   parseActivation,
@@ -45,10 +46,12 @@ const INSERT_ACTIVATION = `INSERT INTO ota_activations
   (activation_id, release_id, chip, board_id, partition_layout, artifact_type, version, expected_active_version, request_hash, status, result_json, created_at_ms)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
-export function getActivePointer(db: OtaDatabase, target: ServerTarget, artifactType: string): ActivePointerRow | undefined {
-  return db.prepare(SELECT_ACTIVE).get(target.chip, target.board_id, target.partition_layout, artifactType) as
-    | ActivePointerRow
-    | undefined;
+export async function getActivePointer(
+  db: StorageReader,
+  target: ServerTarget,
+  artifactType: string,
+): Promise<ActivePointerRow | undefined> {
+  return db.get<ActivePointerRow>(SELECT_ACTIVE, target.chip, target.board_id, target.partition_layout, artifactType);
 }
 
 function activationRequestHash(req: ActivationRequest, releaseId: string): string {
@@ -76,14 +79,14 @@ interface ActivationResult {
   activated_at_ms: number;
 }
 
-export function activateRelease(
-  db: OtaDatabase,
+export async function activateRelease(
+  db: Storage,
   releaseId: string,
   body: unknown,
   requestId: string,
-): { statusCode: number; data: ActivationResult } {
+): Promise<{ statusCode: number; data: ActivationResult }> {
   const req = parseActivation(body);
-  const release: ReleaseRow | undefined = getReleaseRow(db, releaseId);
+  const release: ReleaseRow | undefined = await getReleaseRow(db, releaseId);
   if (!release) {
     throw new OtaError(404, 'RELEASE_NOT_FOUND', 'no release with this release_id', { release_id: releaseId });
   }
@@ -106,14 +109,12 @@ export function activateRelease(
   const requestHash = activationRequestHash(req, releaseId);
   const target = `${release.chip}|${release.board_id}|${release.partition_layout}|${release.artifact_type}`;
 
-  const run = db.transaction((): { statusCode: number; data: ActivationResult } => {
-    const existing = db.prepare(SELECT_ACTIVATION).get(req.activation_id) as
-      | { activation_id: string; request_hash: string; result_json: string }
-      | undefined;
+  const run = async (tx: StorageReader): Promise<{ statusCode: number; data: ActivationResult }> => {
+    const existing = await tx.get<{ request_hash: string; result_json: string }>(SELECT_ACTIVATION, req.activation_id);
     if (existing) {
       if (existing.request_hash === requestHash) {
         const original = JSON.parse(existing.result_json) as ActivationResult;
-        writeAudit(db, {
+        await writeAudit(tx, {
           actor: 'service',
           action: AUDIT_ACTIONS.releaseActivate,
           target,
@@ -128,7 +129,7 @@ export function activateRelease(
       });
     }
 
-    const active = getActivePointer(db, req.compatibility_target, req.artifact_type);
+    const active = await getActivePointer(tx, req.compatibility_target, req.artifact_type);
     const currentVersion = active ? active.version : null;
 
     if (req.expected_active_version === null) {
@@ -172,7 +173,8 @@ export function activateRelease(
     };
 
     if (!alreadyActive) {
-      db.prepare(UPSERT_ACTIVE).run(
+      await tx.run(
+        UPSERT_ACTIVE,
         release.chip,
         release.board_id,
         release.partition_layout,
@@ -183,7 +185,8 @@ export function activateRelease(
         result.activated_at_ms,
       );
     }
-    db.prepare(INSERT_ACTIVATION).run(
+    await tx.run(
+      INSERT_ACTIVATION,
       req.activation_id,
       releaseId,
       release.chip,
@@ -197,7 +200,7 @@ export function activateRelease(
       stableStringify(result),
       nowMs(),
     );
-    writeAudit(db, {
+    await writeAudit(tx, {
       actor: 'service',
       action: AUDIT_ACTIONS.releaseActivate,
       target,
@@ -211,13 +214,13 @@ export function activateRelease(
       },
     });
     return { statusCode: 200, data: result };
-  });
+  };
 
   try {
-    return run.immediate();
+    return await db.write(run);
   } catch (err) {
     if (err instanceof OtaError && err.statusCode === 409) {
-      writeAuditBestEffort(db, {
+      await writeAuditBestEffort(db, {
         actor: 'service',
         action: AUDIT_ACTIONS.releaseActivate,
         target,
@@ -231,13 +234,13 @@ export function activateRelease(
 }
 
 /** Original-result query for lost activation responses (design §16.3). */
-export function getActivationResult(db: OtaDatabase, activationId: string): unknown {
+export async function getActivationResult(db: StorageReader, activationId: string): Promise<unknown> {
   if (!ACTIVATION_UUID_PATTERN.test(activationId)) {
     throw new OtaError(404, 'ACTIVATION_NOT_FOUND', 'no activation with this activation_id', {
       activation_id: activationId,
     });
   }
-  const row = db.prepare(SELECT_ACTIVATION).get(activationId) as { result_json: string } | undefined;
+  const row = await db.get<{ result_json: string }>(SELECT_ACTIVATION, activationId);
   if (!row) {
     throw new OtaError(404, 'ACTIVATION_NOT_FOUND', 'no activation with this activation_id', {
       activation_id: activationId,
@@ -257,14 +260,14 @@ export interface ActiveView {
   activated_at_ms: number;
 }
 
-export function getActiveView(
-  db: OtaDatabase,
+export async function getActiveView(
+  db: StorageReader,
   chip: string,
   boardId: string,
   partitionLayout: string,
   artifactType: string,
-): ActiveView {
-  const row = getActivePointer(db, { chip, board_id: boardId, partition_layout: partitionLayout }, artifactType);
+): Promise<ActiveView> {
+  const row = await getActivePointer(db, { chip, board_id: boardId, partition_layout: partitionLayout }, artifactType);
   if (!row) {
     throw new OtaError(404, 'ACTIVE_NOT_FOUND', 'no active release for this target and artifact_type', {
       chip,

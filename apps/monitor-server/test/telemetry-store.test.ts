@@ -99,7 +99,7 @@ function ingest(
   db: Database.Database,
   message: Record<string, unknown>,
   context: TelemetryIngestContext = ctx(),
-): TelemetryIngestOutcome {
+): Promise<TelemetryIngestOutcome> {
   return ingestGatewayTelemetry(db, context, message);
 }
 
@@ -156,11 +156,11 @@ test('additive migration: v1 OTA database upgrades in place; newer versions are 
 // live promotion
 // ---------------------------------------------------------------------------
 
-test('three new live current-boot samples are stored and promote latest in order', () => {
+test('three new live current-boot samples are stored and promote latest in order', async () => {
   const db = openStore();
   try {
     for (let seq = 27; seq <= 29; seq++) {
-      const outcome = ingest(db, wire({ seq, timestamp_ms: T0 + (seq - 27) * 200 }));
+      const outcome = await ingest(db, wire({ seq, timestamp_ms: T0 + (seq - 27) * 200 }));
       assert.equal(outcome.kind, 'stored');
       assert.equal(outcome.promotedLatest, true);
       assert.equal(outcome.historyOnly, false);
@@ -193,17 +193,17 @@ test('three new live current-boot samples are stored and promote latest in order
 // idempotence: replay first / live later, live first / replay later
 // ---------------------------------------------------------------------------
 
-test('replayed first arrival is history only; the later live duplicate never promotes', () => {
+test('replayed first arrival is history only; the later live duplicate never promotes', async () => {
   const db = openStore();
   try {
-    const first = ingest(db, wire({ replayed: true }));
+    const first = await ingest(db, wire({ replayed: true }));
     assert.equal(first.kind, 'stored');
     assert.equal(first.promotedLatest, false);
     assert.equal(first.historyOnly, true);
     assert.equal(getDeviceLatestRow(db, DEVICE), undefined);
 
     // the original live transmission of the same message arrives afterwards
-    const second = ingest(db, wire({ replayed: false }));
+    const second = await ingest(db, wire({ replayed: false }));
     assert.equal(second.kind, 'duplicate');
     assert.equal(second.replayed, true); // sticky: replay stays observed
     assert.equal(second.stickyReplayApplied, false); // row was already replayed
@@ -211,7 +211,7 @@ test('replayed first arrival is history only; the later live duplicate never pro
     assert.equal(countRows(db, 'telemetry_messages'), 1);
 
     // only a genuinely new live sample promotes
-    const next = ingest(db, wire({ seq: 28, timestamp_ms: T0 + 200 }));
+    const next = await ingest(db, wire({ seq: 28, timestamp_ms: T0 + 200 }));
     assert.equal(next.kind, 'stored');
     assert.equal(next.promotedLatest, true);
     assert.equal(getDeviceLatestRow(db, DEVICE)?.message_id, `gw-001:${BOOT_A}:28`);
@@ -220,15 +220,15 @@ test('replayed first arrival is history only; the later live duplicate never pro
   }
 });
 
-test('live first promotes; later replay of the same id is a sticky duplicate', () => {
+test('live first promotes; later replay of the same id is a sticky duplicate', async () => {
   const db = openStore();
   try {
-    const first = ingest(db, wire());
+    const first = await ingest(db, wire());
     assert.equal(first.kind, 'stored');
     assert.equal(first.promotedLatest, true);
     const promotedAt = getDeviceLatestRow(db, DEVICE)?.received_at_ms;
 
-    const replay = ingest(db, wire({ replayed: true }));
+    const replay = await ingest(db, wire({ replayed: true }));
     assert.equal(replay.kind, 'duplicate');
     assert.equal(replay.replayed, true);
     assert.equal(replay.stickyReplayApplied, true); // 0 -> 1 flip
@@ -245,10 +245,10 @@ test('live first promotes; later replay of the same id is a sticky duplicate', (
   }
 });
 
-test('canonical ordering: shuffled wire keys hash to the same duplicate', () => {
+test('canonical ordering: shuffled wire keys hash to the same duplicate', async () => {
   const db = openStore();
   try {
-    assert.equal(ingest(db, wire()).kind, 'stored');
+    assert.equal((await ingest(db, wire())).kind, 'stored');
     const shuffled = {
       registers: [556, 234],
       quality: { humidity: 'good', temperature: 'good' },
@@ -270,7 +270,7 @@ test('canonical ordering: shuffled wire keys hash to the same duplicate', () => 
       schema_version: 1,
       replayed: false,
     };
-    const outcome = ingest(db, shuffled);
+    const outcome = await ingest(db, shuffled);
     assert.equal(outcome.kind, 'duplicate');
     assert.equal(countRows(db, 'telemetry_messages'), 1);
   } finally {
@@ -282,14 +282,14 @@ test('canonical ordering: shuffled wire keys hash to the same duplicate', () => 
 // conflicts
 // ---------------------------------------------------------------------------
 
-test('same id with changed content conflicts and changes neither table', () => {
+test('same id with changed content conflicts and changes neither table', async () => {
   const db = openStore();
   try {
-    assert.equal(ingest(db, wire()).kind, 'stored');
+    assert.equal((await ingest(db, wire())).kind, 'stored');
     const latestBefore = getDeviceLatestRow(db, DEVICE);
     const rowBefore = getTelemetryMessageRow(db, `gw-001:${BOOT_A}:27`);
 
-    const conflict = ingest(db, wire({ values: { temperature: 99.9, humidity: 55.6 } }));
+    const conflict = await ingest(db, wire({ values: { temperature: 99.9, humidity: 55.6 } }));
     assert.equal(conflict.kind, 'conflict');
     assert.notEqual(conflict.received_sample_hash, conflict.stored_sample_hash);
 
@@ -305,13 +305,13 @@ test('same id with changed content conflicts and changes neither table', () => {
 // latest boundary ordering
 // ---------------------------------------------------------------------------
 
-test('older effective time arriving later is stored but never demotes latest', () => {
+test('older effective time arriving later is stored but never demotes latest', async () => {
   const db = openStore();
   try {
-    const newer = ingest(db, wire({ seq: 30, timestamp_ms: T0 + 1000 }));
+    const newer = await ingest(db, wire({ seq: 30, timestamp_ms: T0 + 1000 }));
     assert.equal(newer.kind, 'stored');
     assert.equal(newer.promotedLatest, true);
-    const outcome = ingest(db, wire({ seq: 31, timestamp_ms: T0 }));
+    const outcome = await ingest(db, wire({ seq: 31, timestamp_ms: T0 }));
     assert.equal(outcome.kind, 'stored');
     assert.equal(outcome.promotedLatest, false);
     assert.equal(outcome.historyOnly, false); // eligible, just out of order
@@ -324,22 +324,22 @@ test('older effective time arriving later is stored but never demotes latest', (
   }
 });
 
-test('same boot at equal time: higher seq promotes, lower seq drops deterministically', () => {
+test('same boot at equal time: higher seq promotes, lower seq drops deterministically', async () => {
   const db = openStore();
   try {
-    const seq50 = ingest(db, wire({ seq: 50, timestamp_ms: T0 }));
+    const seq50 = await ingest(db, wire({ seq: 50, timestamp_ms: T0 }));
     assert.equal(seq50.kind, 'stored');
     assert.equal(seq50.promotedLatest, true);
-    const seq52 = ingest(db, wire({ seq: 52, timestamp_ms: T0 }));
+    const seq52 = await ingest(db, wire({ seq: 52, timestamp_ms: T0 }));
     assert.equal(seq52.kind, 'stored');
     assert.equal(seq52.promotedLatest, true);
     assert.equal(getDeviceLatestRow(db, DEVICE)?.seq, 52);
     // lower seq at the same effective time is out of order: stored, not promoted
-    const lower = ingest(db, wire({ seq: 49, timestamp_ms: T0 }));
+    const lower = await ingest(db, wire({ seq: 49, timestamp_ms: T0 }));
     assert.equal(lower.kind, 'stored');
     assert.equal(lower.promotedLatest, false);
     // equal seq at equal time is a duplicate (or a conflict if content differs)
-    const equalSeq = ingest(db, wire({ seq: 52, timestamp_ms: T0 }));
+    const equalSeq = await ingest(db, wire({ seq: 52, timestamp_ms: T0 }));
     assert.equal(equalSeq.kind, 'duplicate');
     assert.equal(getDeviceLatestRow(db, DEVICE)?.seq, 52);
   } finally {
@@ -347,16 +347,16 @@ test('same boot at equal time: higher seq promotes, lower seq drops deterministi
   }
 });
 
-test('review r2: same-boot lower seq never promotes even with a newer synced timestamp', () => {
+test('review r2: same-boot lower seq never promotes even with a newer synced timestamp', async () => {
   const db = openStore();
   try {
-    const seq20 = ingest(db, wire({ seq: 20, timestamp_ms: T0 }));
+    const seq20 = await ingest(db, wire({ seq: 20, timestamp_ms: T0 }));
     assert.equal(seq20.kind, 'stored');
     assert.equal(seq20.promotedLatest, true);
 
     // coordinator probe scenario: same current boot, live, valid, strictly
     // NEWER device time, but a LOWER seq — stored in history, boundary loss
-    const seq19 = ingest(db, wire({ seq: 19, timestamp_ms: T0 + 1000 }));
+    const seq19 = await ingest(db, wire({ seq: 19, timestamp_ms: T0 + 1000 }));
     assert.equal(seq19.kind, 'stored');
     assert.equal(seq19.promotedLatest, false);
     assert.equal(seq19.historyOnly, false); // eligible, just out of order
@@ -365,13 +365,13 @@ test('review r2: same-boot lower seq never promotes even with a newer synced tim
     assert.notEqual(getTelemetryMessageRow(db, `gw-001:${BOOT_A}:19`), undefined);
 
     // strictly increasing seq with newer time still promotes
-    const seq21 = ingest(db, wire({ seq: 21, timestamp_ms: T0 + 1000 }));
+    const seq21 = await ingest(db, wire({ seq: 21, timestamp_ms: T0 + 1000 }));
     assert.equal(seq21.kind, 'stored');
     assert.equal(seq21.promotedLatest, true);
 
     // higher seq with a REGRESSED effective time (backwards device clock)
     // does not demote latest either: effective time must be nondecreasing
-    const seq22 = ingest(db, wire({ seq: 22, timestamp_ms: T0 - 500 }));
+    const seq22 = await ingest(db, wire({ seq: 22, timestamp_ms: T0 - 500 }));
     assert.equal(seq22.kind, 'stored');
     assert.equal(seq22.promotedLatest, false);
     assert.equal(getDeviceLatestRow(db, DEVICE)?.seq, 21);
@@ -381,7 +381,7 @@ test('review r2: same-boot lower seq never promotes even with a newer synced tim
   }
 });
 
-test('review r2: unsynced later receipt cannot promote a same-boot lower seq', () => {
+test('review r2: unsynced later receipt cannot promote a same-boot lower seq', async () => {
   const db = openStore();
   try {
     const r1 = RECEIVED_AT;
@@ -389,20 +389,20 @@ test('review r2: unsynced later receipt cannot promote a same-boot lower seq', (
     const r3 = RECEIVED_AT + 900;
     const unsynced = (seq: number) => wire({ seq, clock_synced: false, timestamp_ms: null });
 
-    const first = ingest(db, unsynced(20), ctx({ receivedAtMs: r1 }));
+    const first = await ingest(db, unsynced(20), ctx({ receivedAtMs: r1 }));
     assert.equal(first.kind, 'stored');
     assert.equal(first.promotedLatest, true);
     assert.equal(first.time_source, 'received');
 
     // same boot, later receipt (newer effective time), lower seq: history
-    const lower = ingest(db, unsynced(19), ctx({ receivedAtMs: r2 }));
+    const lower = await ingest(db, unsynced(19), ctx({ receivedAtMs: r2 }));
     assert.equal(lower.kind, 'stored');
     assert.equal(lower.promotedLatest, false);
     assert.equal(getDeviceLatestRow(db, DEVICE)?.seq, 20);
     assert.equal(getDeviceLatestRow(db, DEVICE)?.effective_at_ms, r1);
 
     // strictly increasing seq with later receipt promotes again
-    const higher = ingest(db, unsynced(21), ctx({ receivedAtMs: r3 }));
+    const higher = await ingest(db, unsynced(21), ctx({ receivedAtMs: r3 }));
     assert.equal(higher.kind, 'stored');
     assert.equal(higher.promotedLatest, true);
     assert.equal(getDeviceLatestRow(db, DEVICE)?.seq, 21);
@@ -412,15 +412,15 @@ test('review r2: unsynced later receipt cannot promote a same-boot lower seq', (
   }
 });
 
-test('old boot after a new authoritative boot stays history; new boot wins at equal time', () => {
+test('old boot after a new authoritative boot stays history; new boot wins at equal time', async () => {
   const db = openStore();
   try {
-    const bootA = ingest(db, wire({ seq: 60, timestamp_ms: T0 }));
+    const bootA = await ingest(db, wire({ seq: 60, timestamp_ms: T0 }));
     assert.equal(bootA.kind, 'stored');
     assert.equal(bootA.promotedLatest, true);
 
     // gateway reboots: BOOT_B becomes authoritative (caller-tracked)
-    const rebooted = ingest(
+    const rebooted = await ingest(
       db,
       wire({ boot_id: BOOT_B, seq: 1, timestamp_ms: T0 }),
       ctx({ authoritativeBootId: BOOT_B }),
@@ -430,7 +430,7 @@ test('old boot after a new authoritative boot stays history; new boot wins at eq
     assert.equal(getDeviceLatestRow(db, DEVICE)?.boot_id, BOOT_B);
 
     // a late sample from the OLD boot is kept as history only
-    const late = ingest(
+    const late = await ingest(
       db,
       wire({ seq: 61, timestamp_ms: T0 + 500 }),
       ctx({ authoritativeBootId: BOOT_B }),
@@ -444,7 +444,7 @@ test('old boot after a new authoritative boot stays history; new boot wins at eq
     assert.notEqual(getTelemetryMessageRow(db, `gw-001:${BOOT_A}:61`), undefined);
 
     // while no boot is authoritative, nothing promotes at all
-    const noAuthority = ingest(
+    const noAuthority = await ingest(
       db,
       wire({ boot_id: BOOT_B, seq: 2, timestamp_ms: T0 + 1000 }),
       ctx({ authoritativeBootId: null }),
@@ -461,10 +461,10 @@ test('old boot after a new authoritative boot stays history; new boot wins at eq
 // rejections before any DB write
 // ---------------------------------------------------------------------------
 
-test('retained telemetry is rejected before parsing or storage', () => {
+test('retained telemetry is rejected before parsing or storage', async () => {
   const db = openStore();
   try {
-    const outcome = ingest(db, wire(), ctx({ retained: true }));
+    const outcome = await ingest(db, wire(), ctx({ retained: true }));
     assert.deepEqual(outcome, { kind: 'rejected', reason: 'retained', message_id: null });
     assert.equal(countRows(db, 'telemetry_messages'), 0);
     assert.equal(countRows(db, 'device_latest'), 0);
@@ -473,10 +473,10 @@ test('retained telemetry is rejected before parsing or storage', () => {
   }
 });
 
-test('wrong topic is rejected by the shared contract without writes', () => {
+test('wrong topic is rejected by the shared contract without writes', async () => {
   const db = openStore();
   try {
-    const outcome = ingest(db, wire(), ctx({ topic: `${ROOT}/v1/gateways/gw-002/telemetry` }));
+    const outcome = await ingest(db, wire(), ctx({ topic: `${ROOT}/v1/gateways/gw-002/telemetry` }));
     assert.equal(outcome.kind, 'rejected');
     assert.equal(outcome.reason, 'invalid_message');
     assert.equal(outcome.field, 'topic');
@@ -486,16 +486,16 @@ test('wrong topic is rejected by the shared contract without writes', () => {
   }
 });
 
-test('invalid profile and malformed fields are rejected with the contract code', () => {
+test('invalid profile and malformed fields are rejected with the contract code', async () => {
   const db = openStore();
   try {
-    const profile = ingest(db, wire({ profile_id: 'Tastek TH!' }));
+    const profile = await ingest(db, wire({ profile_id: 'Tastek TH!' }));
     assert.equal(profile.kind, 'rejected');
     assert.equal(profile.reason, 'invalid_message');
-    const version = ingest(db, wire({ profile_version: '1.0' }));
+    const version = await ingest(db, wire({ profile_version: '1.0' }));
     assert.equal(version.kind, 'rejected');
     assert.equal(version.reason, 'invalid_message');
-    const badValue = ingest(db, wire({ values: { temperature: Number.NaN, humidity: 55.6 } }));
+    const badValue = await ingest(db, wire({ values: { temperature: Number.NaN, humidity: 55.6 } }));
     assert.equal(badValue.kind, 'rejected');
     assert.equal(badValue.reason, 'invalid_message');
     assert.equal(countRows(db, 'telemetry_messages'), 0);
@@ -504,37 +504,37 @@ test('invalid profile and malformed fields are rejected with the contract code',
   }
 });
 
-test('device clock beyond the 120 s future window is rejected; the boundary itself passes', () => {
+test('device clock beyond the 120 s future window is rejected; the boundary itself passes', async () => {
   const db = openStore();
   try {
-    const future = ingest(db, wire({ timestamp_ms: RECEIVED_AT + MAX_FUTURE_CLOCK_MS + 1 }));
+    const future = await ingest(db, wire({ timestamp_ms: RECEIVED_AT + MAX_FUTURE_CLOCK_MS + 1 }));
     assert.equal(future.kind, 'rejected');
     assert.equal(future.reason, 'clock_future');
     assert.equal(countRows(db, 'telemetry_messages'), 0);
     // exactly at the allowed skew is still accepted
-    const boundary = ingest(db, wire({ timestamp_ms: RECEIVED_AT + MAX_FUTURE_CLOCK_MS }));
+    const boundary = await ingest(db, wire({ timestamp_ms: RECEIVED_AT + MAX_FUTURE_CLOCK_MS }));
     assert.equal(boundary.kind, 'stored');
   } finally {
     db.close();
   }
 });
 
-test('messages without a matching accepted enrollment are rejected', () => {
+test('messages without a matching accepted enrollment are rejected', async () => {
   const db = openStore();
   try {
-    const otherProfile = ingest(db, wire({ profile_id: 'mt_light' }));
+    const otherProfile = await ingest(db, wire({ profile_id: 'mt_light' }));
     assert.equal(otherProfile.kind, 'rejected');
     assert.equal(otherProfile.reason, 'not_enrolled');
-    const otherVersion = ingest(db, wire({ profile_version: '1.0.1' }));
+    const otherVersion = await ingest(db, wire({ profile_version: '1.0.1' }));
     assert.equal(otherVersion.kind, 'rejected');
     assert.equal(otherVersion.reason, 'not_enrolled');
-    const otherDevice = ingest(
+    const otherDevice = await ingest(
       db,
       wire({ device_id: 'gw-001/modbus/3/9600/4', bus: { port: 3, connector: 'J11', baudrate: 9600, address: 4 } }),
     );
     assert.equal(otherDevice.kind, 'rejected');
     assert.equal(otherDevice.reason, 'not_enrolled');
-    const candidate = ingest(
+    const candidate = await ingest(
       db,
       wire(),
       ctx({
@@ -563,10 +563,10 @@ test('messages without a matching accepted enrollment are rejected', () => {
 // unsynced time source
 // ---------------------------------------------------------------------------
 
-test('unsynced clock stores the receive time as effective time with its source', () => {
+test('unsynced clock stores the receive time as effective time with its source', async () => {
   const db = openStore();
   try {
-    const outcome = ingest(db, wire({ clock_synced: false, timestamp_ms: null }));
+    const outcome = await ingest(db, wire({ clock_synced: false, timestamp_ms: null }));
     assert.equal(outcome.kind, 'stored');
     assert.equal(outcome.promotedLatest, true); // valid live current-boot sample
     assert.equal(outcome.time_source, 'received');
@@ -584,10 +584,10 @@ test('unsynced clock stores the receive time as effective time with its source',
   }
 });
 
-test('partially invalid quality is preserved verbatim and never promotes latest', () => {
+test('partially invalid quality is preserved verbatim and never promotes latest', async () => {
   const db = openStore();
   try {
-    const outcome = ingest(
+    const outcome = await ingest(
       db,
       wire({ values: { temperature: 23.4, humidity: null }, quality: { temperature: 'good', humidity: 'out_of_range' } }),
     );

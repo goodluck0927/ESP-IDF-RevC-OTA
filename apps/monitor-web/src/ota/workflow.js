@@ -9,7 +9,7 @@ const DEVICE_REPORT_STATES = new Set([
 ])
 
 function timestampOf(report) {
-  const keys = ['observed_at_ms', 'reported_at_ms', 'created_at_ms', 'timestamp_ms', 'observed_at', 'reported_at']
+  const keys = ['received_at_ms', 'observed_at_ms', 'reported_at_ms', 'created_at_ms', 'timestamp_ms', 'observed_at', 'reported_at']
   for (const key of keys) {
     const value = report?.[key]
     const timestamp = typeof value === 'number' ? value : Date.parse(value)
@@ -34,19 +34,27 @@ export function classifyActivationError(error) {
 
 export function classifyActiveLookup(error) {
   const code = typeof error?.code === 'string' ? error.code : ''
-  const status = Number(error?.status || 0)
-  return code === 'ACTIVE_NOT_FOUND' || status === 404 ? 'first' : 'unknown'
+  return code === 'ACTIVE_NOT_FOUND' ? 'first' : 'unknown'
+}
+
+export function scopeDeviceReports(payload, releaseId, deviceId) {
+  if (payload?.release_id !== releaseId || !Array.isArray(payload.reports)) return null
+  const reports = deviceId
+    ? payload.reports.filter(report => report?.device_id === deviceId)
+    : payload.reports
+  return { release_id: releaseId, reports, queriedDeviceId: deviceId }
 }
 
 export function selectLatestDeviceReport(payload) {
   const reports = Array.isArray(payload?.reports) ? payload.reports : []
   if (payload?.latest && typeof payload.latest === 'object') return payload.latest
   if (reports.length === 0) return null
-  const timestamped = reports.map((report, index) => ({ report, index, timestamp: timestampOf(report) }))
+  const timestamped = reports.map(report => ({ report, timestamp: timestampOf(report) }))
   if (timestamped.every(item => item.timestamp === null)) return undefined
-  return timestamped
-    .filter(item => item.timestamp !== null)
-    .sort((left, right) => right.timestamp - left.timestamp || right.index - left.index)[0]?.report || null
+  const newestTimestamp = Math.max(...timestamped.map(item => item.timestamp ?? -Infinity))
+  const newest = timestamped.filter(item => item.timestamp === newestTimestamp)
+  // Reports accepted in the same millisecond have no reliable order.
+  return newest.length === 1 ? newest[0].report : undefined
 }
 
 export function classifyDeviceReport(report) {
