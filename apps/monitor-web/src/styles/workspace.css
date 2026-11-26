@@ -6,13 +6,34 @@
 
 .console-workspace.has-rail { display: grid; grid-template-columns: 202px minmax(0, 1fr); }
 .console-workspace > .rail {
+  position: sticky;
+  top: var(--workspace-bar-height, 0px);
+  z-index: 5;
+  align-self: start;
+  block-size: max(0px, calc(100dvh - var(--workspace-bar-height, 0px)));
+  overflow-y: auto;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
-  padding: 28px 12px 21px;
+  padding: 24px 12px 20px;
   border-right: 1px solid var(--color-border);
 }
-.console-workspace .navtitle { color: var(--app-meta); font-size: 12px; padding: 0 12px 10px; }
-.console-workspace .rail .glass-local-nav { display: grid; gap: 4px; padding: 4px; border-radius: 20px; }
+.console-workspace .navtitle {
+  flex: none;
+  padding: 0 12px 8px;
+  color: var(--app-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.rail-track {
+  flex: none;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: var(--color-bg-surface);
+}
+.rail-links { display: grid; gap: 4px; min-width: 0; }
 .console-workspace .rail nav button {
   display: flex;
   align-items: center;
@@ -20,8 +41,8 @@
   gap: 10px;
   min-width: 0;
   min-height: 44px;
-  padding: 10px 12px;
-  border-radius: var(--radius-pill);
+  padding: 8px 12px;
+  border-radius: 12px;
   background: transparent;
   color: var(--app-muted);
   transition: background-color 160ms ease, color 160ms ease, transform 160ms ease;
@@ -29,7 +50,7 @@
 .console-workspace .rail nav button > svg { flex: none; }
 .console-workspace .rail nav button > .push { margin-left: auto; }
 .console-workspace .rail nav button:not(.selected):hover { background: var(--color-bg-surface-3); }
-.console-workspace .rail nav button.selected { position: relative; color: var(--app-accent); background: var(--app-accent-soft); }
+.console-workspace .rail nav button.selected { position: relative; color: var(--app-accent); background: var(--app-accent-soft); font-weight: 600; }
 .console-workspace .rail nav button.selected::before {
   content: '';
   position: absolute;
@@ -40,6 +61,12 @@
   background: var(--app-accent);
 }
 .console-workspace .rail nav button:active { transform: scale(.98); }
+.console-workspace .rail button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .console-workspace .rail nav button { transition: none; }
+  .console-workspace .rail nav button:active { transform: none; }
+}
 
 .workspace-content { min-width: 0; padding: var(--workspace-content-space) var(--workspace-gutter) 24px; }
 .workspace-content > :is(.panel, .workspace-view) { margin: 0; }
@@ -77,17 +104,25 @@
 @media (max-width: 860px) {
   .console-workspace { --workspace-content-space: 12px; }
   .console-workspace.has-rail { display: block; }
-  .console-workspace > .rail { display: block; padding: 12px 16px 8px; border-right: 0; border-bottom: 1px solid var(--app-border); }
+  .console-workspace > .rail {
+    display: block;
+    block-size: auto;
+    overflow: visible;
+    padding: 8px var(--workspace-gutter);
+    border-right: 0;
+    border-bottom: 1px solid var(--app-border);
+  }
   .console-workspace .navtitle { display: none; }
-  .console-workspace .rail .glass-local-nav {
+  .rail-track { padding: 0; }
+  .rail-links {
     display: flex;
     overflow-x: auto;
-    scroll-snap-type: x proximity;
+    padding: 4px;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
-  .console-workspace .rail nav::-webkit-scrollbar { display: none; }
-  .console-workspace .rail nav button { flex: none; white-space: nowrap; scroll-snap-align: start; }
+  .rail-links::-webkit-scrollbar { display: none; }
+  .console-workspace .rail nav button { flex: none; white-space: nowrap; }
   .console-workspace .rail nav button.selected::before, .console-workspace .rail nav button > .push { display: none; }
   .workspace-heading { margin: 17px 0 16px; }
 }

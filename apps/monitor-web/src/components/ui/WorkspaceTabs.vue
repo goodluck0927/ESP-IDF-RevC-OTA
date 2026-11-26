@@ -1,7 +1,6 @@
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import UiIcon from '../UiIcon.vue'
-import { liquidGlass as vLiquidGlass } from '../../liquid-glass'
 import { isTabNavigationKey, nextTabIndex } from '../../tabs-navigation.js'
 
 const props = defineProps({
@@ -20,11 +19,19 @@ function syncOrientation() {
 }
 
 function revealSelection() {
-  if (!narrow.value) return
-  const selected = list.value?.querySelector('[aria-selected="true"]')
+  if (!list.value) return
+  const selected = list.value.querySelector('[aria-selected="true"]')
   if (!selected) return
-  const strip = list.value.getBoundingClientRect()
   const tab = selected.getBoundingClientRect()
+  if (!narrow.value) {
+    const rail = list.value.closest('.rail')
+    if (!rail) return
+    const bounds = rail.getBoundingClientRect()
+    if (tab.top < bounds.top) rail.scrollTop += tab.top - bounds.top - 4
+    if (tab.bottom > bounds.bottom) rail.scrollTop += tab.bottom - bounds.bottom + 4
+    return
+  }
+  const strip = list.value.getBoundingClientRect()
   if (tab.left < strip.left) list.value.scrollLeft += tab.left - strip.left - 4
   if (tab.right > strip.right) list.value.scrollLeft += tab.right - strip.right + 4
 }
@@ -51,7 +58,7 @@ async function onKeydown(event) {
 </script>
 
 <template>
-  <nav ref="list" v-liquid-glass class="glass-surface glass-local-nav" role="tablist" :aria-label="label"
+  <nav ref="list" class="rail-links" role="tablist" :aria-label="label"
     :aria-orientation="narrow ? 'horizontal' : 'vertical'" @keydown="onKeydown">
     <button v-for="item in items" :id="`${idPrefix}-tab-${item.id}`" :key="item.id"
       type="button" role="tab" :aria-selected="modelValue === item.id" :tabindex="modelValue === item.id ? 0 : -1"
