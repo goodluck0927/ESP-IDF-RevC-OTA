@@ -15,7 +15,7 @@ RevC 智慧农业监控与控制系统。ESP32-C3 通过 RS485 采集传感器�
 | 给 ESP32-C3 远程更新固件 | [OTA 升级操作手册](docs/OTA升级操作手册.md) |
 | 了解系统组成、验证结果和剩余工作 | [项目总体总结](docs/项目总体总结.md) |
 | 查硬件、协议和开发验收基线 | [项目设计文档](docs/项目设计文档.md) |
-| 迁移 SQLite 数据，或备份、恢复 PostgreSQL | [PostgreSQL 迁移计划书](docs/PostgreSQL迁移计划书.md) |
+| 迁移 SQLite 数据，或备份、恢复 PostgreSQL | [PostgreSQL 部署与恢复](docs/部署说明书.md#postgresql) |
 | 查询版本和上线记录 | [C3 固件更新](docs/版本升级记录.md) · [网页端更新](docs/网页端版本升级记录.md) |
 
 ## 模块文档
@@ -32,11 +32,15 @@ RevC 智慧农业监控与控制系统。ESP32-C3 通过 RS485 采集传感器�
 | ESP8266 旧版固件 | [中文](firmware/esp8266-legacy/README.md) · [English](firmware/esp8266-legacy/README.en.md) |
 | 网页主机部署组件 | [中文](deploy/hosts/frontend/README.md) · [English](deploy/hosts/frontend/README.en.md) |
 
-## 服务分工
+## 系统连接
 
-- 网页主机通过 nginx 托管静态网页并代理 `/api/`。监控服务主机运行 `revc-console`，处理登录、设备控制、规则和 OTA 网页请求。
-- OTA 服务保存镜像和发布记录，管理当前生效版本，接收设备报告。它支持 SQLite 和 PostgreSQL，可按部署拓扑独立运行。
-- EMQX 转发设备消息。启用视觉功能时，GPU 主机运行 YOLO 推理服务。
+| 链路 | 职责 |
+| --- | --- |
+| 浏览器 → 网页主机 → 监控服务 | nginx 通过 HTTPS 提供 Vue 网页并代理 `/api/`。`revc-console` 负责登录、设备控制和规则。 |
+| RS485 传感器 → ESP32-C3 → EMQX | C3 通过 Modbus RTU 采集数据，经 MQTT 上报状态与遥测。 |
+| `revc-console` ↔ EMQX ↔ ESP8266 继电器 | 命令和设备回报使用独立设备主题。全局「自动化控制」开关选择继电器指令来源。 |
+| 网页或发布 CLI → OTA 服务 ← C3 | 网页通过控制后台代理管理员请求，设备经 HTTPS 下载固件并提交报告。OTA 发布记录和网关遥测可存入 SQLite 或 PostgreSQL。 |
+| 摄像头 → 监控服务 → GPU 推理服务 | 监控服务读取码流并提供直播，可选的 YOLO 服务从选定画面识别灯态。 |
 
 ## 开发入口
 

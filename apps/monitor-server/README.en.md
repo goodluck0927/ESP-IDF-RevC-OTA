@@ -32,7 +32,7 @@ Copy `config-templates/monitor-server.json` and `config-templates/devices.json` 
 
 Sensitive files include service tokens, device tokens, TLS private keys, and the database. Never commit them or write them to logs.
 
-Production configuration selects exactly one backend. Use `db_path` for SQLite, or `postgres_url_file` for an already migrated PostgreSQL database. The value is the absolute path to a restricted URL file. Local `--dev` uses SQLite by default and can select PostgreSQL with `REVC_OTA_POSTGRES_URL_FILE`. See the [migration and restore runbook](../../docs/postgresql-migration-plan.en.md).
+Production configuration selects exactly one backend. Use `db_path` for SQLite, or `postgres_url_file` for an already migrated PostgreSQL database. The value is the absolute path to a restricted URL file. Local `--dev` uses SQLite by default and can select PostgreSQL with `REVC_OTA_POSTGRES_URL_FILE`. See the [PostgreSQL setup and recovery](../../docs/deployment-guide.en.md#postgresql).
 
 ## Run
 
