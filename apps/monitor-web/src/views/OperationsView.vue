@@ -1,18 +1,17 @@
 <script setup>
-import { liquidGlass as vLiquidGlass } from '../liquid-glass'
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
+import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import '../styles/patterns.css'
-import { computed, nextTick, onMounted, ref } from 'vue'
-import UiIcon from '../components/UiIcon.vue'
+import { computed, onMounted, ref } from 'vue'
 import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
-import { isTabNavigationKey, nextTabIndex } from '../tabs-navigation.js'
 import { api } from '../stores/session'
 import { stamp } from '../format'
 
 const TABS = [
-  { id: 'energy', name: '能耗与用水' },
-  { id: 'strategy', name: '温室策略' },
-  { id: 'ticket', name: '运维工单' },
-  { id: 'health', name: '设备健康度' },
+  { id: 'energy', name: '能耗与用水', icon: 'droplet' },
+  { id: 'strategy', name: '温室策略', icon: 'leaf' },
+  { id: 'ticket', name: '运维工单', icon: 'file' },
+  { id: 'health', name: '设备健康度', icon: 'gauge' },
 ]
 
 const TICKET_STATUS = {
@@ -68,23 +67,6 @@ function beginOperation(key, label) {
 
 function endOperation(key) {
   busyTracker.finish(key)
-}
-
-// tablist 的 roving tabindex 与方向键导航：只有选中的 tab 可 Tab 到达，
-// 方向键在 tablist 内切换选中项并把焦点带走。
-const tabList = ref(null)
-
-async function onTabKeydown(event) {
-  if (!isTabNavigationKey(event.key)) return
-  // 方向键不应该同时让页面横向滚动。
-  event.preventDefault()
-  const current = TABS.findIndex(item => item.id === activeTab.value)
-  const target = nextTabIndex(current, event.key, TABS.length)
-  const next = TABS[target]
-  if (!next) return
-  activeTab.value = next.id
-  await nextTick()
-  tabList.value?.querySelector(`#ops-tab-${next.id}`)?.focus()
 }
 
 const energy = ref({ items: [], total: {}, reminders: [], groups: {}, note: '' })
@@ -279,23 +261,12 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <section class="panel opsview">
-    <div class="panelhead">
-      <div>
-        <h2>运营与维护</h2>
-        <p>能耗用水 · 温室策略 · 运维工单 · 设备健康度</p>
-      </div>
-      <UiIcon name="gauge" :size="18" />
-    </div>
-
-    <div v-liquid-glass class="glass-local-scene glass-content-tabs">
-      <span class="glass-material" aria-hidden="true"></span>
-      <nav ref="tabList" class="ops-tabs glass-tab-scroll" role="tablist" aria-label="运营视图切换" @keydown="onTabKeydown">
-        <button v-for="tab in TABS" :key="tab.id" :id="`ops-tab-${tab.id}`" type="button" role="tab" :aria-selected="activeTab === tab.id" :aria-controls="`ops-panel-${tab.id}`" :tabindex="activeTab === tab.id ? 0 : -1" :class="{ 'is-active': activeTab === tab.id }" @click="activeTab = tab.id">
-          {{ tab.name }}
-        </button>
-      </nav>
-    </div>
+  <WorkspaceFrame :title="TABS.find(item => item.id === activeTab)?.name"
+    description="查看资源消耗、温室策略、运维工单及设备健康。" navigation-title="运营功能">
+    <template #navigation>
+      <WorkspaceTabs v-model="activeTab" id-prefix="ops" label="运营功能" :items="TABS" />
+    </template>
+  <section class="workspace-module panel opsview">
 
     <p v-if="latestMessage && latestMessage.kind === 'error'" class="m-notice warning" role="alert">{{ latestMessage.text }}</p>
     <p v-else-if="latestMessage" class="m-notice" role="status" aria-live="polite">{{ latestMessage.text }}</p>
@@ -465,6 +436,7 @@ onMounted(loadAll)
     </template>
     </div>
   </section>
+  </WorkspaceFrame>
 </template>
 
 <style>

@@ -8,10 +8,11 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { StorageReader } from './storage.ts';
 
 export type OtaDatabase = Database.Database;
 
-const SCHEMA_V1 = `
+export const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS ota_releases (
   release_id TEXT PRIMARY KEY,
   chip TEXT NOT NULL,
@@ -97,7 +98,7 @@ CREATE TABLE IF NOT EXISTS audits (
  * list but are required by the A05 ordering boundary (effective time and
  * same-boot seq, §6.2 time source).
  */
-const SCHEMA_V2 = `
+export const SCHEMA_V2 = `
 CREATE TABLE IF NOT EXISTS telemetry_messages (
   message_id TEXT PRIMARY KEY,
   source_id TEXT NOT NULL,
@@ -202,11 +203,10 @@ export interface AuditEntry {
   detail: Record<string, unknown>;
 }
 
-export function writeAudit(db: OtaDatabase, entry: AuditEntry): void {
-  db.prepare(
+export async function writeAudit(db: StorageReader, entry: AuditEntry): Promise<void> {
+  await db.run(
     `INSERT INTO audits (actor, action, target, result, request_id, created_at_ms, detail_json)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
     entry.actor,
     entry.action,
     entry.target,
@@ -218,9 +218,9 @@ export function writeAudit(db: OtaDatabase, entry: AuditEntry): void {
 }
 
 /** Best-effort audit for rejected requests; failures are logged, never thrown. */
-export function writeAuditBestEffort(db: OtaDatabase, entry: AuditEntry): void {
+export async function writeAuditBestEffort(db: StorageReader, entry: AuditEntry): Promise<void> {
   try {
-    writeAudit(db, entry);
+    await writeAudit(db, entry);
   } catch (err) {
     console.error('[audit] failed to record audit entry', {
       action: entry.action,

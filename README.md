@@ -1,8 +1,8 @@
 # ESP-IDF-RevC-OTA
 
-[English](README.en.md) · [网页更新记录](docs/网页端版本升级记录.md)
+[English](README.en.md) · [LICENSE](LICENSE)
 
-全域物联网设备监测与远程控制系统（RevC）可用于工业车间、仓储、园区、实验室和农业温室，也支持自定义站点。ESP32-C3 通过 RS485 采集传感器数据，网页显示读数、设备状态和历史曲线。有权限的用户可以手动控制已接入的继电器，或按采集值设置自动控制规则。管理员可通过网络更新兼容的 C3 固件。
+全域物联网设备监测与远程控制系统（RevC）可用于工业车间、仓储、园区、实验室和农业温室，也支持自定义站点。ESP32-C3 通过 RS485 采集传感器数据，经 EMQX 上报；网页用于查看读数、设备状态和历史曲线，控制 ESP8266 执行器、管理自动化规则及发布 C3 固件；可选的 YOLO 服务识别摄像头画面灯态。发布与激活记录可存入 SQLite 或 PostgreSQL。
 
 ## 从这里开始
 
@@ -11,10 +11,12 @@
 | 已经有网页地址，想登录、看读数或控制设备 | [项目使用说明书](docs/项目使用说明书.md) |
 | 手边没有设备，想在 Windows 上试用网页 | [部署说明书第 2 节](docs/部署说明书.md#2-windows-本地演示) |
 | 负责安装或更新 Ubuntu 虚拟机上的服务 | [部署说明书](docs/部署说明书.md) |
+| 安装 EMQX、配置账号权限和接入网关 | [EMQX MQTT 部署](docs/部署说明书.md#emqx-mqtt-部署) |
+| 部署 YOLO 服务、配置灯泡检测并验收 | [YOLO 灯泡识别](docs/部署说明书.md#yolo-灯泡识别) |
 | 给 ESP32-C3 远程更新固件 | [OTA 升级操作手册](docs/OTA升级操作手册.md) |
 | 了解系统组成、验证结果和剩余工作 | [项目总体总结](docs/项目总体总结.md) |
 | 查硬件、协议和开发验收基线 | [项目设计文档](docs/项目设计文档.md) |
-| 了解 SQLite 到 PostgreSQL 的迁移安排 | [PostgreSQL 迁移计划书](docs/PostgreSQL迁移计划书.md) |
+| 迁移 SQLite 数据，或备份、恢复 PostgreSQL | [PostgreSQL 部署与恢复](docs/部署说明书.md#postgresql) |
 | 查询版本和上线记录 | [C3 固件更新](docs/版本升级记录.md) · [网页端更新](docs/网页端版本升级记录.md) |
 
 ## 模块文档
@@ -29,13 +31,23 @@
 | C3 固件 | [中文](firmware/c3/README.md) · [English](firmware/c3/README.en.md) |
 | ESP8266 继电器固件 | [中文](firmware/esp8266-relay/README.md) · [English](firmware/esp8266-relay/README.en.md) |
 | ESP8266 旧版固件 | [中文](firmware/esp8266-legacy/README.md) · [English](firmware/esp8266-legacy/README.en.md) |
-| VM 前端部署组件 | [中文](deploy/vm/frontend/README.md) · [English](deploy/vm/frontend/README.en.md) |
+| 网页主机部署组件 | [中文](deploy/hosts/frontend/README.md) · [English](deploy/hosts/frontend/README.en.md) |
 
 ## 系统怎么运行
 
 - ESP32-C3 通过 RS485 读取传感器，再通过 MQTT 把读数和设备状态发给后台。
-- 浏览器打开前端虚拟机上的网页。网页向后端查询读数或提交操作，设备执行后会回报结果。
+- 浏览器打开网页主机上的网页。网页向监控服务查询读数或提交操作，设备执行后会回报结果。
 - OTA 服务保存固件并告诉设备可以下载哪个版本。管理员可以在网页上查看每台设备的升级回报。`revc-ota` 提供对应的命令行操作。
+
+## 系统连接
+
+| 链路 | 职责 |
+| --- | --- |
+| 浏览器 → 网页主机 → 监控服务 | nginx 通过 HTTPS 提供 Vue 网页并代理 `/api/`。`revc-console` 负责登录、设备控制和规则。 |
+| RS485 传感器 → ESP32-C3 → EMQX | C3 通过 Modbus RTU 采集数据，经 MQTT 上报状态与遥测。 |
+| `revc-console` ↔ EMQX ↔ ESP8266 继电器 | 命令和设备回报使用独立设备主题。全局「自动化控制」开关选择继电器指令来源。 |
+| 网页或发布 CLI → OTA 服务 ← C3 | 网页通过控制后台代理管理员请求，设备经 HTTPS 下载固件并提交报告。OTA 发布记录和网关遥测可存入 SQLite 或 PostgreSQL。 |
+| 摄像头 → 监控服务 → GPU 推理服务 | 监控服务读取码流并提供直播，可选的 YOLO 服务从选定画面识别灯态。 |
 
 ## 开发入口
 
@@ -48,7 +60,7 @@ npm run build
 npm test
 ```
 
-[部署说明书](docs/部署说明书.md) 提供本地演示和两台虚拟机的完整步骤。
+[部署说明书](docs/部署说明书.md) 提供本地演示和网页与监控服务分开部署的完整步骤。
 
 ## 安全边界
 
@@ -56,3 +68,9 @@ npm test
 - 浏览器不读取或保存 service token；写操作要求登录、同源 Origin 和 CSRF。
 - 发布只保存候选版本，激活只移动 active 指针；设备实际上报 `applied` 后才算升级完成。
 - App OTA 必须匹配芯片、板型和分区布局，不使用 merged 整片镜像。
+
+## 许可证
+
+版权所有 (c) 2026 不知名网友。保留所有权利。仅授权天津电子信息学院智云工坊成员为内部交流、科研及学习目的访问和使用。未经事先书面许可，不得复制、修改、分发、发布、再许可，或向智云工坊以外的第三方披露软件的全部或部分内容。
+
+第三方组件遵循各自适用的许可。完整条款见 [LICENSE](LICENSE)。

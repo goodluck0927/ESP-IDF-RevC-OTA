@@ -7,11 +7,13 @@
  * (target, artifact_type, version) uniqueness are enforced in the DB.
  */
 import fs from 'node:fs';
+import path from 'node:path';
 import type { FastifyRequest } from 'fastify';
 import { OtaError } from './errors.ts';
 import { validateApplicationImage } from './esp-image.ts';
 import { cleanStaging, ensureArtifactRoot, moveStagedFile, newStagingPath, removeOrphanArtifactDir, saveStagedFileFromStream, sha256FileSync, type StagedFile } from './artifacts.ts';
-import { AUDIT_ACTIONS, nowMs, stableStringify, writeAudit, writeAuditBestEffort, type OtaDatabase } from './db.ts';
+import { AUDIT_ACTIONS, nowMs, stableStringify, writeAudit, writeAuditBestEffort } from './db.ts';
+import type { Storage, StorageReader } from './storage.ts';
 import { parseManifest, type ApplicationManifest } from './contracts-api.ts';
 
 export const MAX_ARTIFACT_BYTES = 3 * 1024 * 1024;
@@ -59,8 +61,8 @@ const INSERT_RELEASE = `INSERT INTO ota_releases
   (release_id, chip, board_id, partition_layout, artifact_type, version, manifest_json, artifact_dir, sha256, size, state, created_at_ms)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?)`;
 
-export function getReleaseRow(db: OtaDatabase, releaseId: string): ReleaseRow | undefined {
-  return db.prepare(SELECT_RELEASE_BY_ID).get(releaseId) as ReleaseRow | undefined;
+export async function getReleaseRow(db: StorageReader, releaseId: string): Promise<ReleaseRow | undefined> {
+  return db.get<ReleaseRow>(SELECT_RELEASE_BY_ID, releaseId);
 }
 
 function toView(row: ReleaseRow, stored: boolean): ImportedReleaseView {
@@ -84,13 +86,13 @@ function toView(row: ReleaseRow, stored: boolean): ImportedReleaseView {
  * Order: validate image bytes -> move file into artifact storage -> commit DB
  * row (idempotent replay re-attaches an existing identical file).
  */
-export function importRelease(
-  db: OtaDatabase,
+export async function importRelease(
+  db: Storage,
   artifactDir: string,
   manifestText: string,
   staged: StagedFile,
   requestId: string,
-): { statusCode: number; data: ImportedReleaseView } {
+): Promise<{ statusCode: number; data: ImportedReleaseView }> {
   // The shared contract parses JSON text directly (BOM stripping, JSON
   // size limit, invalid_json -> ContractError) and owns every manifest
   // field rule; failures map to the server's 422 MANIFEST_INVALID envelope.
@@ -135,14 +137,31 @@ export function importRelease(
   const manifestJson = stableStringify(manifest);
   const target = `${manifest.chip}|${manifest.board_id}|${manifest.partition_layout}|${manifest.artifact_type}`;
 
-  // Move first: a crash after rename and before commit heals on retry.
-  const move = moveStagedFile(artifactDir, staged.path, manifest.release_id, file.path);
-
-  const insert = db.transaction((): { statusCode: number; data: ImportedReleaseView } => {
-    const existing = getReleaseRow(db, manifest.release_id);
+  let promotion: ReturnType<typeof moveStagedFile> | undefined;
+  let auditConflict = false;
+  const insert = async (tx: StorageReader): Promise<{ statusCode: number; data: ImportedReleaseView }> => {
+    const existing = await getReleaseRow(tx, manifest.release_id);
+    // PostgreSQL readers can see the committed row during this transaction.
+    // Never make foreign bytes visible at a published release's missing path.
+    if (existing && existing.sha256 !== staged.sha256) {
+      if (fs.existsSync(path.join(artifactDir, manifest.release_id, file.path))) {
+        throw new OtaError(409, 'RELEASE_CONFLICT', 'an artifact with different content already exists for this release_id', {
+          release_id: manifest.release_id,
+          filename: file.path,
+        });
+      }
+      auditConflict = true;
+      throw new OtaError(409, 'RELEASE_CONFLICT', 'release_id already exists with different content', {
+        release_id: manifest.release_id,
+      });
+    }
+    // Move under the writer lock and before commit, so concurrent service
+    // imports cannot race the rename and a crash before commit heals on retry.
+    const move = moveStagedFile(artifactDir, staged.path, manifest.release_id, file.path);
+    promotion = move;
+    auditConflict = true;
     if (existing) {
       if (
-        existing.sha256 === staged.sha256 &&
         existing.size === staged.size &&
         existing.manifest_json === manifestJson &&
         existing.chip === manifest.chip &&
@@ -157,7 +176,7 @@ export function importRelease(
             release_id: manifest.release_id,
           });
         }
-        writeAudit(db, {
+        await writeAudit(tx, {
           actor: 'service',
           action: AUDIT_ACTIONS.releaseImport,
           target,
@@ -171,13 +190,14 @@ export function importRelease(
         release_id: manifest.release_id,
       });
     }
-    const tupleOwner = db.prepare(SELECT_RELEASE_BY_TUPLE).get(
+    const tupleOwner = await tx.get<ReleaseRow>(
+      SELECT_RELEASE_BY_TUPLE,
       manifest.chip,
       manifest.board_id,
       manifest.partition_layout,
       manifest.artifact_type,
       manifest.version,
-    ) as ReleaseRow | undefined;
+    );
     if (tupleOwner) {
       throw new OtaError(409, 'RELEASE_CONFLICT', 'another release already owns this target+artifact_type+version', {
         conflicting_release_id: tupleOwner.release_id,
@@ -189,7 +209,8 @@ export function importRelease(
       });
     }
     const createdAt = nowMs();
-    db.prepare(INSERT_RELEASE).run(
+    await tx.run(
+      INSERT_RELEASE,
       manifest.release_id,
       manifest.chip,
       manifest.board_id,
@@ -202,7 +223,7 @@ export function importRelease(
       staged.size,
       createdAt,
     );
-    writeAudit(db, {
+    await writeAudit(tx, {
       actor: 'service',
       action: AUDIT_ACTIONS.releaseImport,
       target,
@@ -226,44 +247,26 @@ export function importRelease(
         stored: true,
       },
     };
-  });
+  };
 
   try {
-    return insert.immediate();
+    return await db.write(insert);
   } catch (err) {
-    // The DB rejected the import; undo the move unless the surviving state
-    // owns the moved content.
-    if (move.moved) {
-      const survivingRow = getReleaseRow(db, manifest.release_id);
-      if (survivingRow === undefined) {
-        // No release row: the release never existed, drop the whole orphan
-        // directory left behind by the failed first import.
-        removeOrphanArtifactDir(artifactDir, manifest.release_id);
-      } else {
-        // A release row survived the failure (e.g. a conflicting re-import of
-        // a release whose stored artifact file had been lost externally): the
-        // rename already succeeded into the row's release directory, so keep
-        // the moved file only when its bytes match the row's recorded sha256
-        // (idempotent re-attach) and undo the move otherwise. Without this,
-        // conflicting bytes would remain on disk and be served under the
-        // row's own integrity headers.
-        let movedBytesMatchRow = false;
-        try {
-          movedBytesMatchRow = sha256FileSync(move.destPath) === survivingRow.sha256;
-        } catch {
-          /* file already gone: nothing to undo */
-        }
-        if (!movedBytesMatchRow) {
-          try {
-            fs.rmSync(move.destPath, { force: true });
-          } catch {
-            /* best effort cleanup */
-          }
-        }
+    const move = promotion;
+    if (move?.moved) {
+      try {
+        // Check the committed state after rollback. Hold the writer lock
+        // across the check and cleanup in case another import reused the file.
+        await db.write(async (tx) => {
+          await compensatePromotion(tx, artifactDir, manifest.release_id, move.destPath);
+        });
+      } catch {
+        // If committed ownership cannot be checked, leave the bytes for retry
+        // and preserve the original import error.
       }
     }
-    if (isConflictErrorForAudit(err)) {
-      writeAuditBestEffort(db, {
+    if (auditConflict && isConflictErrorForAudit(err)) {
+      await writeAuditBestEffort(db, {
         actor: 'service',
         action: AUDIT_ACTIONS.releaseImport,
         target,
@@ -273,6 +276,32 @@ export function importRelease(
       });
     }
     throw err;
+  }
+}
+
+async function compensatePromotion(
+  db: StorageReader,
+  artifactDir: string,
+  releaseId: string,
+  destPath: string,
+): Promise<void> {
+  const survivingRow = await getReleaseRow(db, releaseId);
+  if (survivingRow === undefined) {
+    removeOrphanArtifactDir(artifactDir, releaseId);
+    return;
+  }
+
+  // A surviving release may have recovered its missing artifact through
+  // re-attach. Remove the promoted file only if its bytes fail verification.
+  try {
+    if (sha256FileSync(destPath) === survivingRow.sha256) return;
+  } catch {
+    // If the file is already gone, removal below is a no-op.
+  }
+  try {
+    fs.rmSync(destPath, { force: true });
+  } catch {
+    /* best effort cleanup */
   }
 }
 

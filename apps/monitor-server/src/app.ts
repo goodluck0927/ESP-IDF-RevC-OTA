@@ -20,7 +20,8 @@ import {
   type ServiceAuth,
 } from './auth.ts';
 import { OtaError } from './errors.ts';
-import { openDatabase, type OtaDatabase } from './db.ts';
+import { openDatabase } from './db.ts';
+import { asStorage, openPostgres, type Storage } from './storage.ts';
 import {
   MAX_ARTIFACT_BYTES,
   MAX_MANIFEST_BYTES,
@@ -42,7 +43,9 @@ export interface OtaServerFastifyOptions {
 
 export interface CreateOtaServerOptions {
   /** Absolute or cwd-relative path of the SQLite database file. */
-  dbPath: string;
+  dbPath?: string;
+  /** Connection string loaded from private server-side configuration. */
+  postgresConnectionString?: string;
   /** Root directory for immutable release artifacts. */
   artifactDir: string;
   /** Publisher/CLI credential (design §16.3 X-Service-Token). */
@@ -54,7 +57,7 @@ export interface CreateOtaServerOptions {
 }
 
 export interface OtaServerRuntime {
-  db: OtaDatabase;
+  db: Storage;
   artifactDir: string;
   devices: readonly OtaServerDevice[];
 }
@@ -67,8 +70,10 @@ declare module 'fastify' {
 
 function validateLibraryOptions(options: CreateOtaServerOptions): void {
   const problems: string[] = [];
-  if (typeof options.dbPath !== 'string' || options.dbPath.length === 0) {
-    problems.push('dbPath must be a non-empty string');
+  const hasSqlitePath = typeof options.dbPath === 'string' && options.dbPath.length > 0;
+  const hasPostgresUrl = typeof options.postgresConnectionString === 'string' && options.postgresConnectionString.length > 0;
+  if (hasSqlitePath === hasPostgresUrl) {
+    problems.push('provide exactly one of dbPath and postgresConnectionString');
   }
   if (typeof options.artifactDir !== 'string' || options.artifactDir.length === 0) {
     problems.push('artifactDir must be a non-empty string');
@@ -124,7 +129,9 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
     assertCredentialsDistinct(options.serviceToken, options.devices);
   }
   const artifactDir = initializeArtifactStorage(options.artifactDir);
-  const db = openDatabase(options.dbPath);
+  const db = options.postgresConnectionString
+    ? await openPostgres(options.postgresConnectionString)
+    : asStorage(openDatabase(options.dbPath as string));
   const deviceIndex: DeviceIndex = buildDeviceIndex(options.devices);
   const serviceAuth: ServiceAuth = createServiceAuth(options.serviceToken);
 
@@ -187,7 +194,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
   };
 
   app.get('/healthz', async (_request: FastifyRequest, reply: FastifyReply) => {
-    db.prepare('SELECT 1').get();
+    await db.get('SELECT 1');
     return sendOk(reply, 200, { status: 'ok' });
   });
 
@@ -197,7 +204,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
     async (request: FastifyRequest, reply: FastifyReply) => {
       const upload = await readReleaseMultipart(request, artifactDir);
       try {
-        const result = importRelease(db, artifactDir, upload.manifestText, upload.staged, request.requestId);
+        const result = await importRelease(db, artifactDir, upload.manifestText, upload.staged, request.requestId);
         return sendOk(reply, result.statusCode, result.data);
       } finally {
         // The staged temp file is always dropped here: importRelease either
@@ -216,7 +223,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
       if (typeof releaseId !== 'string' || releaseId.length === 0) {
         throw new OtaError(400, 'BAD_REQUEST', 'release_id path parameter is required', {});
       }
-      const result = activateRelease(db, releaseId, request.body, request.requestId);
+      const result = await activateRelease(db, releaseId, request.body, request.requestId);
       return sendOk(reply, result.statusCode, result.data);
     },
   );
@@ -229,7 +236,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
       if (typeof activationId !== 'string' || activationId.length === 0) {
         throw new OtaError(400, 'BAD_REQUEST', 'activation_id path parameter is required', {});
       }
-      return sendOk(reply, 200, getActivationResult(db, activationId));
+      return sendOk(reply, 200, await getActivationResult(db, activationId));
     },
   );
 
@@ -241,11 +248,19 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
       if (typeof releaseId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,126}$/.test(releaseId) || releaseId.includes('..')) {
         throw new OtaError(400, 'BAD_REQUEST', 'release_id path parameter is invalid', {});
       }
-      const rows = app.ota.db.prepare(
+      const deviceId = (request.query as { device_id?: unknown }).device_id;
+      if (deviceId !== undefined && (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId))) {
+        throw new OtaError(400, 'BAD_REQUEST', 'device_id query parameter is invalid', {});
+      }
+      const filter = deviceId === undefined ? '' : ' AND device_id = ?';
+      const params = deviceId === undefined ? [releaseId] : [releaseId, deviceId];
+      const rows = await db.all(
         `SELECT attempt_id, status, device_id, release_id, artifact_type, version, code, detail,
                 running_slot, target_slot, old_version, boot_id, timestamp_ms, received_at_ms
-         FROM ota_reports WHERE release_id = ? ORDER BY received_at_ms DESC LIMIT 200`,
-      ).all(releaseId);
+         FROM ota_reports WHERE release_id = ?${filter}
+         ORDER BY received_at_ms DESC, attempt_id DESC, status DESC LIMIT 200`,
+        ...params,
+      );
       return sendOk(reply, 200, { release_id: releaseId, reports: rows });
     },
   );
@@ -287,7 +302,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
       if (!BOARD_ID_PATTERN.test(query['partition_layout'] as string)) {
         throw new OtaError(400, 'BAD_REQUEST', 'query parameter "partition_layout" is invalid', {});
       }
-      const view = getActiveView(
+      const view = await getActiveView(
         db,
         query['chip'] as string,
         query['board_id'] as string,
@@ -309,7 +324,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
           throw new OtaError(400, 'BAD_REQUEST', `missing required query parameter "${key}"`, { missing: key });
         }
       }
-      const outcome = getDeviceManifest(db, device, {
+      const outcome = await getDeviceManifest(db, device, {
         device_id: q['device_id'] as string,
         artifact_type: (q['artifact_type'] ?? '') as string,
         chip: q['chip'] as string,
@@ -340,7 +355,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
       if (typeof filename !== 'string' || filename.length === 0) {
         throw new OtaError(400, 'BAD_REQUEST', 'filename path parameter is required', {});
       }
-      serveDeviceArtifact(db, artifactDir, device, releaseId, filename, reply);
+      await serveDeviceArtifact(db, artifactDir, device, releaseId, filename, reply);
       return reply;
     },
   );
@@ -350,7 +365,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
     { preHandler: requireDeviceAuth },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const device = authenticateDevice(deviceIndex, request);
-      const result = appendDeviceReport(db, device, request.body, request.requestId);
+      const result = await appendDeviceReport(db, device, request.body, request.requestId);
       return sendOk(reply, 200, result);
     },
   );
@@ -360,7 +375,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
 
   app.addHook('onClose', async () => {
     if (db.open) {
-      db.close();
+      await db.close();
     }
   });
 

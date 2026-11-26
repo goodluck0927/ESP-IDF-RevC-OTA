@@ -1,7 +1,8 @@
 <script setup>
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
+import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import '../styles/theme-visual.css'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
-import UiIcon from '../components/UiIcon.vue'
 import { api } from '../stores/session'
 import { stamp } from '../format'
 import { readMjpeg } from '../vision-mjpeg'
@@ -12,23 +13,32 @@ import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-
 const ReconnectHint = defineAsyncComponent(() => import('../components/ui/ReconnectHint.vue'))
 
 const TABS = [
-  { id: 'camera', name: '摄像头链路' },
-  { id: 'inference', name: '推理编排' },
-  { id: 'event', name: '视觉事件' },
-  { id: 'review', name: '复核与统计' },
-  { id: 'media', name: '媒体与存储' },
-  { id: 'rules', name: '视觉规则' },
-  { id: 'truth', name: '设备真实状态' },
+  { id: 'camera', name: '摄像头链路', icon: 'camera' },
+  { id: 'inference', name: '推理编排', icon: 'nodes' },
+  { id: 'event', name: '视觉事件', icon: 'bell' },
+  { id: 'review', name: '复核与统计', icon: 'check' },
+  { id: 'media', name: '媒体与存储', icon: 'database' },
+  { id: 'rules', name: '视觉规则', icon: 'puzzle' },
+  { id: 'truth', name: '设备真实状态', icon: 'activity' },
 ]
 
 const CAMERA_STATUS = { online: '在线', offline: '离线', unknown: '未知', unconfigured: '未配置' }
 const HEALTH_STATUS = { online: '链路在线', offline: '链路断线', degraded: '链路降级', unknown: '链路未知' }
 const LAMP_INFERENCE_STATUS = {
+  calibration_mismatch: '画面尺寸与灯位标定不符',
   connecting: '正在连接', uncalibrated: '推理已连接 · 灯泡位置未标定', live: '实时识别',
   no_source: '未配置取流', disabled: '已停用', camera_unavailable: '摄像头暂不可用',
   inference_unavailable: '推理服务暂不可用', stale: '画面已过期',
 }
 const LAMP_STATE = { on: '点亮', off: '熄灭', unknown: '未知' }
+const LAMP_UNKNOWN_REASON = {
+  no_detection: '本帧未检出有效灯泡框',
+  outside_region: '灯位内无匹配框',
+  conflicting_detections: '检测结果冲突',
+  stabilizing: '等待连续识别确认',
+  occluded: '模型判为遮挡',
+  state_unclassified: '未识别出亮灭',
+}
 const INFERENCE_STATE = { running: '推理中', paused: '推理已暂停', stopped: '推理已停止', failed: '推理失败', unknown: '推理状态未知' }
 const EVENT_STATUS = {
   detected: '检测到目标',
@@ -148,6 +158,11 @@ let lampRequest
 let lampShown = false
 const lampSample = ref(null)
 const lampReadFailed = ref(false)
+const lampRows = computed(() => ['lamp1', 'lamp2'].map(id => ({
+  id,
+  state: 'unknown',
+  ...lampSample.value?.lamps?.find(lamp => lamp.id === id),
+})))
 let healthRequestRunning = false
 const models = ref([])
 const events = ref([])
@@ -821,20 +836,12 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="panel visionview">
-    <div class="panelhead">
-      <div>
-        <h2>视觉智能</h2>
-        <p>摄像头登记 · YOLO11 模型资产 · 视觉事件与人工复核</p>
-      </div>
-      <UiIcon name="camera" :size="18" />
-    </div>
-
-    <nav class="vision-tabs" role="tablist" aria-label="视觉智能视图切换">
-      <button v-for="tab in TABS" :key="tab.id" type="button" role="tab" :aria-selected="activeTab === tab.id" :class="{ 'is-active': activeTab === tab.id }" @click="activeTab = tab.id">
-        {{ tab.name }}
-      </button>
-    </nav>
+  <WorkspaceFrame :title="TABS.find(item => item.id === activeTab)?.name"
+    description="管理摄像头、推理、视觉事件和人工复核。" navigation-title="视觉功能">
+    <template #navigation>
+      <WorkspaceTabs v-model="activeTab" id-prefix="vision" label="视觉功能" :items="TABS" />
+    </template>
+  <section class="workspace-module panel visionview" role="tabpanel" :id="`vision-panel-${activeTab}`" :aria-labelledby="`vision-tab-${activeTab}`">
 
     <p v-if="latestMessage && latestMessage.kind === 'error'" class="m-notice warning" role="alert">{{ latestMessage.text }}</p>
     <p v-else-if="latestMessage" class="m-notice" role="status" aria-live="polite">{{ latestMessage.text }}</p>
@@ -859,9 +866,11 @@ onUnmounted(() => {
       <p class="vision-hint">{{ lampSample.cameraName }} · {{ lampSample.modelVersion }}</p>
       <p class="vision-hint" role="status">{{ lampReadFailed ? '状态暂不可用' : (LAMP_INFERENCE_STATUS[lampSample.status] || '状态未知') }}<template v-if="lampSample.frameAt"> · 最近画面 {{ stamp(lampSample.frameAt) }}</template></p>
       <div class="vision-row-actions">
-        <span v-for="(id, index) in ['lamp1', 'lamp2']" :key="id" class="pill"
-          :class="lampSample.lamps.find(lamp => lamp.id === id)?.state === 'on' ? 'good' : 'warn'">
-          灯泡 {{ index + 1 }} · {{ LAMP_STATE[lampSample.lamps.find(lamp => lamp.id === id)?.state] || '未知' }}
+        <span v-for="(lamp, index) in lampRows" :key="lamp.id" class="pill"
+          :class="lamp.state === 'on' ? 'good' : 'warn'">
+          灯泡 {{ index + 1 }} · {{ LAMP_STATE[lamp.state] || '未知' }}<template
+            v-if="lampSample.status === 'live' && lamp.state === 'unknown' && LAMP_UNKNOWN_REASON[lamp.reason]"
+          >（{{ LAMP_UNKNOWN_REASON[lamp.reason] }}）</template>
         </span>
       </div>
     </section>
@@ -1287,13 +1296,11 @@ onUnmounted(() => {
       </section>
     </template>
   </section>
+  </WorkspaceFrame>
 </template>
 
 <style scoped>
 .visionview { display: block; }
-.vision-tabs { display: flex; gap: 6px; padding: 0 18px 12px; overflow-x: auto; scroll-snap-type: x proximity; }
-.vision-tabs button { min-height: 44px; padding: 8px 14px; border: 1px solid var(--app-border); border-radius: 999px; background: var(--app-surface); color: var(--app-muted); font-size: var(--font-xs); white-space: nowrap; scroll-snap-align: start; }
-.vision-tabs button.is-active { color: var(--app-accent); border-color: var(--app-accent); background: var(--app-accent-soft); }
 .vision-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; padding: 0 18px 12px; }
 .vision-metric { display: grid; gap: 6px; padding: 14px 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface); }
 .vision-metric span { font-size: var(--font-xs); color: var(--app-muted); }
@@ -1328,7 +1335,6 @@ onUnmounted(() => {
 .vision-live-status .vision-hint { margin-bottom: 0; }
 #vision-live button[aria-pressed='true'] { background: var(--app-accent-soft); border-radius: 8px; font-weight: 600; }
 .vision-classes { white-space: normal !important; max-width: 240px; }
-@media (prefers-reduced-motion: reduce) { .vision-tabs { scroll-behavior: auto; } }
 .vision-block { padding: 4px 18px 18px; }
 .vision-block img { display: block; width: 100%; max-width: 960px; height: auto; }
 .vision-lamps .vision-row-actions { flex-wrap: wrap; gap: 8px; }

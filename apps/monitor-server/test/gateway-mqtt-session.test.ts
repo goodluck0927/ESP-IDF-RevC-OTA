@@ -18,7 +18,7 @@
  * no effects; invalid monotonic/wall clocks never reject start/rechallenge
  * (sanitized issueFailures/issue_failed, revoked pending challenges); and
  * QoS1 backlog delivered between verified CONNACK and SUBACK commits as
- * no-authority history with a synchronous manual ack.
+ * no-authority history with a manual ack after commit.
  *
  * Modeled transport assumptions: connect resolves only on verified
  * CONNACK, subscribe only on a QoS1 SUBACK grant, publish only on PUBACK,
@@ -41,6 +41,7 @@ import {
 } from '../src/gateway-mqtt-session.ts';
 import { gatewayMqttRoute, type GatewayChannel } from '../src/contracts-api.ts';
 import { applySchemaMigrations } from '../src/db.ts';
+import { asStorage, type Storage, type StorageValue } from '../src/storage.ts';
 import {
   getDeviceLatestRow,
   type TelemetryIngestOutcome,
@@ -78,7 +79,7 @@ function topicFor(gatewayId: string, channel: GatewayChannel): string {
 class FakeTransport implements GatewayMqttTransport {
   readonly clientId = 'fake-session-client';
   connected = false;
-  deliveryHandler: ((packet: MqttTransportPacket) => void) | null = null;
+  deliveryHandler: Parameters<GatewayMqttTransport['onDelivery']>[0] = null;
   disconnectListener: (() => void) | null = null;
   readonly subscriptions: MqttTransportSubscribeOptions[] = [];
   readonly publishes: MqttTransportPublishOptions[] = [];
@@ -91,7 +92,7 @@ class FakeTransport implements GatewayMqttTransport {
   private heldConnects: Array<() => void> = [];
   private heldPublishes: Array<() => void> = [];
 
-  onDelivery(handler: ((packet: MqttTransportPacket) => void) | null): void {
+  onDelivery(handler: Parameters<GatewayMqttTransport['onDelivery']>[0]): void {
     this.deliveryHandler = handler;
   }
 
@@ -147,12 +148,12 @@ class FakeTransport implements GatewayMqttTransport {
   }
 
   /** Deliver one packet through the installed wiring; returns whether it was manual-acked. */
-  push(topic: string, payload: Uint8Array, opts: { retained?: boolean } = {}): boolean {
+  async push(topic: string, payload: Uint8Array, opts: { retained?: boolean } = {}): Promise<boolean> {
     if (this.deliveryHandler === null) {
       throw new Error('no delivery handler installed');
     }
     let acked = false;
-    this.deliveryHandler({
+    await this.deliveryHandler({
       topic,
       payload,
       retained: opts.retained ?? false,
@@ -174,7 +175,12 @@ interface Harness {
   close(): void;
 }
 
-function session(overrides: { transport?: FakeTransport } = {}): Harness {
+interface SessionOverrides {
+  transport?: FakeTransport;
+  wrapStorage?: (storage: Storage) => Storage;
+}
+
+function session(overrides: SessionOverrides = {}): Harness {
   const db = new Database(':memory:');
   applySchemaMigrations(db);
   const transport = overrides.transport ?? new FakeTransport();
@@ -183,7 +189,7 @@ function session(overrides: { transport?: FakeTransport } = {}): Harness {
   const ses = createGatewayMqttSession({
     root: ROOT,
     gateways: GATEWAYS,
-    db,
+    db: overrides.wrapStorage?.(asStorage(db)) ?? db,
     transport,
     monotonicNow: () => clock.value,
     wallNow: () => wall.value,
@@ -191,7 +197,7 @@ function session(overrides: { transport?: FakeTransport } = {}): Harness {
   return { ses, db, transport, clock, wall, close: () => db.close() };
 }
 
-async function started(overrides: { transport?: FakeTransport } = {}): Promise<Harness> {
+async function started(overrides: SessionOverrides = {}): Promise<Harness> {
   const h = session(overrides);
   const result = await h.ses.start();
   assert.equal(result.kind, 'started');
@@ -283,7 +289,7 @@ function storedOf(outcome: SessionDeliveryOutcome): Extract<TelemetryIngestOutco
 async function confirmGw001(h: Harness): Promise<void> {
   const command = firstCommandOf(h);
   h.clock.value = 11_000;
-  const outcome = h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
+  const outcome = await h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
   assert.equal(outcome.boot?.kind, 'confirmed');
 }
 
@@ -375,7 +381,7 @@ test('connect -> challenge envelope -> status reply -> confirmed boot -> telemet
     assert.equal(publish.retain, false);
 
     // telemetry before confirmation: history only, acked
-    const pre = h.ses.handleDelivery(telemetryPacket(1));
+    const pre = await h.ses.handleDelivery(telemetryPacket(1));
     assert.equal(pre.channel, 'telemetry');
     assert.equal(pre.telemetry?.kind, 'committed');
     assert.equal(storedOf(pre).historyOnly, true);
@@ -384,20 +390,20 @@ test('connect -> challenge envelope -> status reply -> confirmed boot -> telemet
 
     // status reply confirms the boot on the monotonic window (wall clock unused)
     h.clock.value = 11_000;
-    const reply = h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
+    const reply = await h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
     assert.equal(reply.boot?.kind, 'confirmed');
     assert.equal(reply.ack, true);
 
-    const heartbeat = h.ses.handleDelivery(statusPacket({ boot_id: BOOT_A, heartbeat: true }));
+    const heartbeat = await h.ses.handleDelivery(statusPacket({ boot_id: BOOT_A, heartbeat: true }));
     assert.equal(heartbeat.ack, true);
     assert.equal(heartbeat.statusAnnouncementGatewayId, undefined);
-    const reconnect = h.ses.handleDelivery(statusPacket({ boot_id: BOOT_A }));
+    const reconnect = await h.ses.handleDelivery(statusPacket({ boot_id: BOOT_A }));
     assert.equal(reconnect.statusAnnouncementGatewayId, 'gw-001');
-    const reboot = h.ses.handleDelivery(statusPacket({ boot_id: 'f123456789abcdef', heartbeat: true }));
+    const reboot = await h.ses.handleDelivery(statusPacket({ boot_id: 'f123456789abcdef', heartbeat: true }));
     assert.equal(reboot.ack, true);
     assert.equal(reboot.statusAnnouncementGatewayId, 'gw-001');
 
-    const post = h.ses.handleDelivery(telemetryPacket(2));
+    const post = await h.ses.handleDelivery(telemetryPacket(2));
     assert.equal(post.telemetry?.kind, 'committed');
     assert.equal(storedOf(post).promotedLatest, true);
     assert.equal(getDeviceLatestRow(h.db, DEVICE)?.boot_id, BOOT_A);
@@ -413,7 +419,7 @@ test('connect -> challenge envelope -> status reply -> confirmed boot -> telemet
 test('malformed status frames are terminal drops; cross-gateway identities never parse', async () => {
   const h = await started();
   try {
-    const oversize = h.ses.handleDelivery({
+    const oversize = await h.ses.handleDelivery({
       topic: topicFor('gw-001', 'status'),
       payload: Buffer.alloc(MAX_STATUS_PAYLOAD_BYTES + 1, 0x20),
       retained: false,
@@ -422,7 +428,7 @@ test('malformed status frames are terminal drops; cross-gateway identities never
     assert.equal(oversize.reason, 'status_payload_too_large');
     assert.equal(oversize.ack, true);
 
-    const invalidUtf8 = h.ses.handleDelivery({
+    const invalidUtf8 = await h.ses.handleDelivery({
       topic: topicFor('gw-001', 'status'),
       payload: Buffer.from([0x7b, 0x22, 0x61, 0xff, 0x7d]),
       retained: false,
@@ -431,7 +437,7 @@ test('malformed status frames are terminal drops; cross-gateway identities never
     assert.equal(invalidUtf8.reason, 'status_invalid_utf8');
     assert.equal(invalidUtf8.ack, true);
 
-    const invalidJson = h.ses.handleDelivery({
+    const invalidJson = await h.ses.handleDelivery({
       topic: topicFor('gw-001', 'status'),
       payload: Buffer.from('{"schema_version": 1, ', 'utf8'),
       retained: false,
@@ -441,14 +447,14 @@ test('malformed status frames are terminal drops; cross-gateway identities never
     assert.equal(invalidJson.ack, true);
 
     // payload claims gw-002 while riding gw-001's exact status route
-    const crossGateway = h.ses.handleDelivery(
+    const crossGateway = await h.ses.handleDelivery(
       statusPacket({ source_id: 'gw-002', message_id: `gw-002:${BOOT_A}:5`, reply_to: firstCommandOf(h).command_id }),
     );
     assert.equal(crossGateway.reason, 'status_invalid_message');
     assert.equal(crossGateway.ack, true);
 
     // unrouted topics are terminal drops
-    const unrouted = h.ses.handleDelivery({
+    const unrouted = await h.ses.handleDelivery({
       topic: topicFor('gw-001', 'acks'),
       payload: Buffer.from('{}', 'utf8'),
       retained: false,
@@ -472,7 +478,7 @@ test('retained frames cannot promote; replays are dead; clock_invalid is the onl
   try {
     const command = firstCommandOf(h);
     // retained delivery of an otherwise perfect reply: terminal, challenge preserved
-    const retained = h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }, { retained: true }));
+    const retained = await h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }, { retained: true }));
     assert.equal(retained.boot?.kind, 'rejected');
     assert.equal(retained.boot?.reason, 'retained');
     assert.equal(retained.ack, true);
@@ -480,19 +486,19 @@ test('retained frames cannot promote; replays are dead; clock_invalid is the onl
 
     // a broken monotonic clock fails closed WITHOUT ack (challenge preserved for redelivery)
     h.clock.value = Number.NaN;
-    const broken = h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
+    const broken = await h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
     assert.equal(broken.boot?.kind, 'rejected');
     assert.equal(broken.boot?.reason, 'clock_invalid');
     assert.equal(broken.ack, false);
 
     // clock recovered: the redelivered same frame confirms
     h.clock.value = 12_000;
-    const recovered = h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
+    const recovered = await h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
     assert.equal(recovered.boot?.kind, 'confirmed');
     assert.equal(recovered.ack, true);
 
     // replay of the confirmed frame: consumed exactly once, terminal drop
-    const replay = h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
+    const replay = await h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }));
     assert.equal(replay.boot?.kind, 'rejected');
     assert.equal(replay.boot?.reason, 'no_pending_challenge');
     assert.equal(replay.ack, true);
@@ -511,20 +517,20 @@ test('telemetry retries without ack on an open DB transaction; connection loss s
     await confirmGw001(h);
 
     h.db.exec('BEGIN');
-    const busy = h.ses.handleDelivery(telemetryPacket(5));
+    const busy = await h.ses.handleDelivery(telemetryPacket(5));
     assert.equal(busy.channel, 'telemetry');
     assert.equal(busy.telemetry?.kind, 'store_unavailable');
     assert.equal(busy.ack, false); // never ack a retryable outcome
     h.db.exec('ROLLBACK');
 
-    const committed = h.ses.handleDelivery(telemetryPacket(5));
+    const committed = await h.ses.handleDelivery(telemetryPacket(5));
     assert.equal(committed.telemetry?.kind, 'committed');
     assert.equal(committed.ack, true);
 
     // wire loss: authority invalidated, deliveries held for reconnect
     h.transport.disconnectListener?.();
     assert.equal(h.ses.getSnapshot().state, 'disconnected');
-    const dropped = h.ses.handleDelivery(telemetryPacket(6));
+    const dropped = await h.ses.handleDelivery(telemetryPacket(6));
     assert.equal(dropped.reason, 'not_connected');
     assert.equal(dropped.ack, false);
     assert.equal(h.ses.getSnapshot().gateways[0]?.authoritativeBootId, null);
@@ -606,14 +612,14 @@ test('restart invalidates stale authority; old-generation replies die on the fre
 
     // a stale reply from the old generation is a terminal wrong_command drop
     h.clock.value = 11_000;
-    const stale = h.ses.handleDelivery(statusPacket({ reply_to: oldCommand.command_id }));
+    const stale = await h.ses.handleDelivery(statusPacket({ reply_to: oldCommand.command_id }));
     assert.equal(stale.boot?.kind, 'rejected');
     assert.equal(stale.boot?.reason, 'wrong_command');
     assert.equal(stale.ack, true);
     assert.equal(h.ses.getSnapshot().gateways[0]?.authoritativeBootId, null);
 
     // the current generation's reply confirms
-    const fresh = h.ses.handleDelivery(statusPacket({ reply_to: newCommand.command_id }));
+    const fresh = await h.ses.handleDelivery(statusPacket({ reply_to: newCommand.command_id }));
     assert.equal(fresh.boot?.kind, 'confirmed');
   } finally {
     h.close();
@@ -630,7 +636,7 @@ test('stop supersedes and revokes callbacks; a pending start aborts superseded w
     assert.equal(h.transport.disconnectListener, null);
     assert.equal(h.transport.connected, false);
     assert.equal(h.ses.getSnapshot().state, 'stopped');
-    const after = h.ses.handleDelivery(telemetryPacket(7));
+    const after = await h.ses.handleDelivery(telemetryPacket(7));
     assert.equal(after.reason, 'not_connected');
     assert.equal(after.ack, false);
   } finally {
@@ -660,18 +666,18 @@ test('the transport wiring manual-acks committed and terminal outcomes only', as
   const h = await started();
   try {
     await confirmGw001(h);
-    assert.equal(h.transport.push(topicFor('gw-001', 'telemetry'), Buffer.from(JSON.stringify(wire(3)), 'utf8')), true);
+    assert.equal(await h.transport.push(topicFor('gw-001', 'telemetry'), Buffer.from(JSON.stringify(wire(3)), 'utf8')), true);
 
     h.db.exec('BEGIN');
-    assert.equal(h.transport.push(topicFor('gw-001', 'telemetry'), Buffer.from(JSON.stringify(wire(4)), 'utf8')), false);
+    assert.equal(await h.transport.push(topicFor('gw-001', 'telemetry'), Buffer.from(JSON.stringify(wire(4)), 'utf8')), false);
     h.db.exec('ROLLBACK');
-    assert.equal(h.transport.push(topicFor('gw-001', 'telemetry'), Buffer.from(JSON.stringify(wire(4)), 'utf8')), true);
+    assert.equal(await h.transport.push(topicFor('gw-001', 'telemetry'), Buffer.from(JSON.stringify(wire(4)), 'utf8')), true);
 
     // terminal status drop acks; unrouted topic acks; retained status acks
-    assert.equal(h.transport.push(topicFor('gw-001', 'status'), Buffer.from([0x7b, 0xff])), true);
-    assert.equal(h.transport.push(topicFor('gw-001', 'acks'), Buffer.from('{}', 'utf8')), true);
+    assert.equal(await h.transport.push(topicFor('gw-001', 'status'), Buffer.from([0x7b, 0xff])), true);
+    assert.equal(await h.transport.push(topicFor('gw-001', 'acks'), Buffer.from('{}', 'utf8')), true);
     assert.equal(
-      h.transport.push(topicFor('gw-001', 'status'), Buffer.from(JSON.stringify(statusMessage({ reply_to: firstCommandOf(h, 1).command_id })), 'utf8'), { retained: true }),
+      await h.transport.push(topicFor('gw-001', 'status'), Buffer.from(JSON.stringify(statusMessage({ reply_to: firstCommandOf(h, 1).command_id })), 'utf8'), { retained: true }),
       true,
     );
     assert.equal(h.ses.getSnapshot().gateways[0]?.pendingChallenge, null); // consumed by nothing above
@@ -695,7 +701,7 @@ test('stale transport callbacks cannot process packets or disconnect the replace
     await h.ses.start(); // replacement generation owns the session now
     const rowsBefore = (h.db.prepare('SELECT COUNT(*) AS n FROM telemetry_messages').get() as { n: number }).n;
     let acked = false;
-    oldDelivery({ ...telemetryPacket(901), ack: () => { acked = true; } });
+    await oldDelivery({ ...telemetryPacket(901), ack: () => { acked = true; } });
     oldDisconnect();
     assert.equal(acked, false); // stale wiring neither processes nor acks
     const rowsAfter = (h.db.prepare('SELECT COUNT(*) AS n FROM telemetry_messages').get() as { n: number }).n;
@@ -721,7 +727,7 @@ test('a late SUBACK rejection from an old start cannot touch the replacement', a
     assert.equal(replacement.kind, 'started');
     const command = firstCommandOf(h);
     h.clock.value = 11_000;
-    assert.equal(h.ses.handleDelivery(statusPacket({ reply_to: command.command_id })).boot?.kind, 'confirmed');
+    assert.equal((await h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }))).boot?.kind, 'confirmed');
     rejectOld?.(); // the old cycle's subscribe finally rejects
     const result = await old;
     assert.equal(result.kind, 'superseded');
@@ -745,7 +751,7 @@ test('a late publish rejection cannot revoke a newer confirmed challenge', async
     assert.equal((await h.ses.start()).kind, 'started'); // replacement generation
     const command = firstCommandOf(h, 2);
     h.clock.value = 11_000;
-    assert.equal(h.ses.handleDelivery(statusPacket({ reply_to: command.command_id })).boot?.kind, 'confirmed');
+    assert.equal((await h.ses.handleDelivery(statusPacket({ reply_to: command.command_id }))).boot?.kind, 'confirmed');
     rejectOld?.(); // the old rechallenge's publish finally rejects
     const result = await old;
     assert.equal(result.kind, 'superseded');
@@ -794,7 +800,7 @@ test('pending QoS1 telemetry delivered during the SUBACK wait commits as history
     h.transport.subscribe = async (options) => {
       if (observedAck === undefined) {
         const packet = telemetryPacket(902); // backlog drains right after verified CONNACK
-        observedAck = h.transport.push(packet.topic, packet.payload);
+        observedAck = await h.transport.push(packet.topic, packet.payload);
       }
       return original(options);
     };
@@ -804,6 +810,58 @@ test('pending QoS1 telemetry delivered during the SUBACK wait commits as history
     const latest = h.db.prepare('SELECT COUNT(*) AS n FROM device_latest').get() as { n: number };
     assert.deepEqual({ rows: rows.n, latest: latest.n }, { rows: 1, latest: 0 }); // history only, no boot authority
   } finally {
+    h.close();
+  }
+});
+
+
+test('a boot change during the latest read fences promotion even if the boot ID returns', async () => {
+  let reportLatestRead!: () => void;
+  const latestRead = new Promise<void>((resolve) => { reportLatestRead = resolve; });
+  let releaseLatestRead!: () => void;
+  const readGate = new Promise<void>((resolve) => { releaseLatestRead = resolve; });
+  const h = await started({
+    wrapStorage: (storage) => ({
+      ...storage,
+      write(work) {
+        return storage.write((tx) => work({
+          ...tx,
+          async get<T>(sql: string, ...params: StorageValue[]) {
+            const row = await tx.get<T>(sql, ...params);
+            if (sql.startsWith('SELECT * FROM device_latest')) {
+              reportLatestRead();
+              await readGate;
+            }
+            return row;
+          },
+        }));
+      },
+    }),
+  });
+  try {
+    await confirmGw001(h);
+    const delivery = h.ses.handleDelivery(telemetryPacket(3));
+    await Promise.race([
+      latestRead,
+      delivery.then(() => assert.fail('delivery completed before reaching the latest read')),
+    ]);
+    for (const bootId of ['f123456789abcdef', BOOT_A]) {
+      const challenge = await h.ses.rechallenge('gw-001');
+      assert.equal(challenge.kind, 'issued');
+      const status = statusPacket({ boot_id: bootId, reply_to: challenge.command_id });
+      assert.equal((await h.ses.handleDelivery(status)).boot?.kind, 'confirmed');
+    }
+    releaseLatestRead();
+    const result = await delivery;
+    assert.equal(result.ack, true);
+    assert.equal(storedOf(result).historyOnly, true);
+    assert.equal(storedOf(result).promotedLatest, false);
+    assert.equal(getDeviceLatestRow(h.db, DEVICE), undefined);
+    assert.equal(storedOf(await h.ses.handleDelivery(telemetryPacket(4))).promotedLatest, true);
+  } finally {
+    releaseLatestRead();
+    await asStorage(h.db).get('SELECT 1'); // drain an in-flight direct delivery on assertion failure
+    await h.ses.stop();
     h.close();
   }
 });

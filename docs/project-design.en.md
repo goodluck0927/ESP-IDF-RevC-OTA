@@ -23,7 +23,7 @@ The key choices are fixed as follows: **the C3 uses ESP-IDF and C/C++; applicati
 
 - [Project Overview](project-overview.en.md): long-term conclusions, milestones, and acceptance status.
 - [Project User Guide](project-user-guide.en.md): operator workflows.
-- [Deployment Guide](deployment-guide.en.md): deployment and recovery for two Ubuntu VMs.
+- [Deployment Guide](deployment-guide.en.md): deployment and recovery for the Ubuntu web and console hosts.
 
 The main sections of this design document are:
 
@@ -111,6 +111,8 @@ Real-time coverage includes all five sensors, the C3's own health, and the outpu
 100 ms is a requestable period, not a hard guarantee for all five endpoints. At 9600 8N1, pure transmission for an 8-byte request plus 7/9-byte response is approximately 15.6/17.7 ms respectively. Five endpoints totaling about 79 bytes require about 82.3 ms; conservatively adding two 3.5-character gaps per transaction gives about 36.5 ms, for a basic round of about 118.8 ms before device processing and channel-switch overhead. Start with a 200 ms admission interval, then shorten it only when there is no persistent backlog, the error rate does not rise, and the devices support it. Otherwise display the actual period, scheduling delay, and bottleneck; do not silently reduce frequency. Slow devices must not prevent other endpoints from reporting faster according to their own capability.
 
 ## 3 Overall Architecture and Technology Choices
+
+The diagram and table describe the version 3.0 design baseline. The current implementation uses EMQX, ESP-IDF 6.1, and a Vue web application. The Python `revc-console` service handles web control. The Node `monitor-server` handles OTA and optional gateway telemetry ingestion. Use the deployment and component guides to select production settings, database backends, and software versions. [Deployment Guide](deployment-guide.en.md) · [C3 Firmware](../firmware/c3/README.en.md) · [Monitor Server](../apps/monitor-server/README.en.md)
 
 ```mermaid
 flowchart TB
@@ -378,6 +380,8 @@ The server may resend at most once, using the same ID and content before expiry.
 The device validation order is fixed: authentication/Topic and target identity → command_id and command-content hash → for a first command, boot, clock, deadline, mode, configuration, and parameters. The same ID/content directly returns the original result without re-execution, does not report a stale configuration merely because the version has already incremented, and does not extend the lease again. The same ID with different content returns BAD_PARAMS and records a protocol conflict. A restart may clear the deduplication table, but actions from an old boot must still be rejected by first-time validation.
 
 ### 8.3 Control Arbitration
+
+The console backend stores the current Automation Control setting. When it is off, authorized users can control relays manually. When it is on, only automation rules can issue relay commands. Switching modes cancels commands from the previous mode that have yet to be handed to MQTT and stops waiting for their acknowledgments. Commands already handed to MQTT may still execute. Check a fresh device report for the actual output. The table below describes the device-lease design baseline. [Project User Guide](project-user-guide.en.md)
 
 | Mode | Controller | Constraints |
 | --- | --- | --- |
@@ -791,27 +795,27 @@ Maintenance tokens, device tokens, sessions, Broker credentials, and service tok
 
 ## 18 Deployment and Delivery Structure
 
-The web deployment separates the frontend and the backend onto two Ubuntu VMs. The MQTT Broker and the OTA service may be deployed independently or coexist with the backend VM following the laboratory topology; this document records no real addresses, credentials, topics, or device registrations.
+The web host serves the frontend and the console host runs the backend. EMQX and the OTA service may be deployed independently or coexist with the console host following the laboratory topology; this document records no real addresses, credentials, topics, or device registrations.
 
 | Component | Deployment location | Responsibility |
 | --- | --- | --- |
-| Static frontend | nginx on the frontend VM | Serves `apps/monitor-web/dist` and reverse-proxies `/api/` to the backend |
-| Control backend | `revc-console.service` on the backend VM | Login, device API, rules, operation records, and the OTA web proxy |
-| OTA service | Restricted backend or a separate service | Artifact publication, active pointer, activation records, device reports, and SQLite |
-| MQTT Broker | Restricted broker node | TLS, authentication, exact topic ACLs, and device message forwarding |
+| Static frontend | nginx on the web host | Serves `apps/monitor-web/dist` and reverse-proxies `/api/` to the backend |
+| Control backend | `revc-console.service` on the console host | Login, device API, rules, operation records, and the OTA web proxy |
+| OTA service | Restricted backend or a separate service | Artifact publication, active pointer, activation records, and device reports, backed by SQLite or PostgreSQL |
+| EMQX | MQTT host | Authentication, exact-topic authorization, and device message forwarding. See [EMQX MQTT deployment](deployment-guide.en.md#emqx-mqtt-deployment) for listeners. |
 | Operator computer | Browser, USB tools, and CLI | Uses only authorized entry points and never handles service tokens directly |
 
 systemd manages automatic restart and startup; nginx must forward `Host`, `X-Forwarded-For`, and `X-Forwarded-Proto`. The frontend serves build artifacts only and must not contain `.dev`, tokens, private keys, databases, or raw logs.
 
 ```text
 apps/monitor-web/       Monitoring web UI, control API, and OTA proxy
-apps/monitor-server/    OTA API, device API, SQLite, and optional MQTT ingestion
+apps/monitor-server/    OTA API, device API, SQLite/PostgreSQL, and optional MQTT ingestion
 packages/contracts/     MQTT/HTTP types, validators, and error codes
 firmware/c3/            ESP-IDF C/C++, CMake, partitions, NVS, collection, and application OTA
 firmware/esp8266-relay/ Single-board, single-topic relay firmware
 tools/ota-cli/          Artifact packing, publication, activation, and status queries
 tools/modbus-simulator/ Modbus RTU simulation and cross-validation vectors
-deploy/                 Virtual-machine frontend, reverse proxy, and deployment helpers
+deploy/                 Web host, reverse proxy, and inference deployment files
 ```
 
 Actual deployment also includes restricted runtime directories:

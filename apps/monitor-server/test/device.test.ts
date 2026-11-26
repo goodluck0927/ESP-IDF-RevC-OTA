@@ -287,9 +287,7 @@ test('reports append idempotently and late progress never overwrites terminal', 
     assert.equal(lateBody.data.terminal_status, 'applied');
 
     // The terminal result stays queryable and unchanged.
-    const rows = ctx.app.ota.db
-      .prepare('SELECT status FROM ota_reports WHERE attempt_id = ? ORDER BY received_at_ms, rowid')
-      .all(attemptId) as { status: string }[];
+    const rows = await ctx.app.ota.db.all('SELECT status FROM ota_reports WHERE attempt_id = ? ORDER BY received_at_ms, rowid', attemptId) as { status: string }[];
     assert.deepEqual(
       rows.map((r) => r.status),
       ['downloading', 'applied', 'pending_verify'],
@@ -342,9 +340,7 @@ test('failed reports follow the shared contract: code is optional and stored as 
     assert.equal(res.statusCode, 200);
     const stored = res.json() as { data: { result: string; attempt_id: string; status: string } };
     assert.equal(stored.data.result, 'stored');
-    const row = ctx.app.ota.db
-      .prepare('SELECT code FROM ota_reports WHERE attempt_id = ? AND status = ?')
-      .get(stored.data.attempt_id, 'failed') as { code: string | null };
+    const row = await ctx.app.ota.db.get('SELECT code FROM ota_reports WHERE attempt_id = ? AND status = ?', stored.data.attempt_id, 'failed') as { code: string | null };
     assert.equal(row.code, null);
 
     const ok = await ctx.app.inject({

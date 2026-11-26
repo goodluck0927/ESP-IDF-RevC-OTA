@@ -33,7 +33,7 @@ const loading = ref(true)
 const backendError = ref('')
 const error = ref('')
 const notice = ref('')
-const activeTab = ref('alerts')
+defineProps({ activeTab: { type: String, required: true } })
 const settings = ref({ ...DEFAULT_SETTINGS })
 const notes = ref({})
 const owners = ref({})
@@ -224,17 +224,6 @@ async function loadSettings() {
       <UiIcon name="bell" :size="18" />
     </div>
 
-    <div class="notify-tabs" role="tablist" aria-label="通知视图切换">
-      <button type="button" role="tab" :aria-selected="activeTab === 'alerts'" :class="{ 'is-active': activeTab === 'alerts' }" @click="activeTab = 'alerts'">
-        告警值班
-      </button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'inbox'" :class="{ 'is-active': activeTab === 'inbox' }" @click="activeTab = 'inbox'">
-        通知收件箱
-      </button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'policy'" :class="{ 'is-active': activeTab === 'policy' }" @click="activeTab = 'policy'">
-        通知策略
-      </button>
-    </div>
 
     <p v-if="backendError" class="m-notice warning" role="status">通知服务：{{ backendError }}</p>
     <p v-if="error" class="m-notice warning" role="alert">{{ error }}</p>
@@ -354,29 +343,8 @@ async function loadSettings() {
   .notify-row, .notify-status { transition: none; }
 }
 
-.notify-tabs {
-  display: flex;
-  gap: 8px;
-  padding: 0 18px 12px;
-}
 
-.notify-tabs button {
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-pill);
-  background: var(--app-surface);
-  color: var(--app-muted);
-  cursor: pointer;
-  font-size: var(--font-sm);
-  transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
-}
 
-.notify-tabs button.is-active {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-}
 
 .notify-body {
   display: grid;

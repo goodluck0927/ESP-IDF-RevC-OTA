@@ -102,9 +102,9 @@ async function submit() {
 </script>
 
 <style>
-.login-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at 20% 10%, var(--app-accent-soft, #e7efe9) 0%, var(--app-background) 55%); }
+.login-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--color-bg-page); }
 .login-page { min-height: 100dvh; padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); }
-.login-panel { width: min(420px, 100%); background: var(--app-surface); border: 1px solid var(--app-border); border-radius: var(--radius-xl); padding: 32px; box-shadow: var(--shadow-dialog); }
+.login-panel { width: min(420px, 100%); background: var(--app-surface); border: 1px solid var(--app-border); border-radius: var(--radius-xl); padding: 32px; box-shadow: var(--shadow-card); }
 .login-brand { display: flex; gap: 12px; align-items: center; margin-bottom: 24px; animation: login-enter 200ms ease-out both; }
 .login-form { animation: login-enter 200ms 45ms ease-out both; }
 .login-hint { animation: login-enter 200ms 90ms ease-out both; }

@@ -1,5 +1,5 @@
 [data-theme="compact"] .panelhead { padding: 10px 12px 8px; }
-[data-theme="compact"] .content { padding-top: 12px; }
+[data-theme="compact"] .console-workspace { --workspace-content-space: 12px; }
 [data-theme="compact"] th, [data-theme="compact"] td { padding-top: 5px; padding-bottom: 5px; }
 [data-theme="compact"] .vision-form { gap: 6px; }
 
@@ -17,11 +17,8 @@
 [data-theme="wallboard"] .account-menu { display: none; }
 [data-theme="wallboard"] .workspace-bar { min-height: 64px; }
 [data-theme="wallboard"] .wallboard-clock { display: flex; }
-[data-theme="wallboard"] .content { max-width: none; }
 [data-theme="wallboard"] .metric strong,
 [data-theme="wallboard"] .vision-metric strong { font-size: var(--font-size-display); }
-[data-theme="wallboard"] .workspace { grid-template-columns: minmax(0, 1fr); }
-[data-theme="wallboard"] .rail { display: none; }
 [data-theme="wallboard"] .vision-form,
 [data-theme="wallboard"] .vision-row-actions,
 [data-theme="wallboard"] .vision-filter,

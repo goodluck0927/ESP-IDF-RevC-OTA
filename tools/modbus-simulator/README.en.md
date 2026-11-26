@@ -2,11 +2,8 @@
 
 Languages: [中文](./README.md) | **English**
 
-Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
-
 A zero-dependency Node ES module. Following Sections 4.3/5 of the
-[Project Design](../../docs/project-design.en.md) and the W2 scope in the
-[Project Overview](../../docs/project-overview.en.md),
+[Project Design](../../docs/project-design.en.md),
 it simulates on the host the five Modbus RTU endpoints on the RevC gateway
 J9/J11. Given an RTU request frame and explicit port/baud rate, it returns
 simulated response bytes and **deterministic virtual-time delay metadata**. It
@@ -156,7 +153,7 @@ time; invalid values throw:
   enforce guard ranges (test decoding exists only for fixture assertions).
   Decoding and guard ranges belong to the C driver/codec (W2-C). Frame-level
   semantics are shown in the synthetic raw-value table above.
-- No serial, network, VM, service, hardware access, or real sleeps. Delay is
+- No serial, network, external services, hardware access, or real sleeps. Delay is
   metadata interpreted by the caller on a virtual timeline.
 - Only the five designed endpoints on J9/J11 @9600 8N1 are modeled. There is
   no scanning, address changing, or register writing.
@@ -166,8 +163,11 @@ time; invalid values throw:
 ## Running Tests
 
 ```sh
-node --test tools/modbus-simulator/*.test.mjs
+node --test "tools/modbus-simulator/*.test.mjs"
 ```
 
-Node ≥ 22 (`node --test` glob argument). Verified locally on v26.2.0; all 22
-tests pass.
+Run from the repository root with Node.js 22.20.0 or later, as required by the project. All 22 tests passed locally on v26.2.0.
+
+## License
+
+Copyright (c) 2026 不知名网友. All rights reserved. [LICENSE](../../LICENSE).

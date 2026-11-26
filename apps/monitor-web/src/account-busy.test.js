@@ -323,15 +323,15 @@ test('两步验证的既有逻辑不变', () => {
   }
 })
 
-test('页面结构、样式类名与主题偏好逻辑不变', () => {
+test('账户页使用共享侧栏并保留密码、会话和主题控件', () => {
   for (const className of [
-    'class="panel accountview"',
-    'class="account-grid"',
-    'class="account-column"',
+    '<WorkspaceTabs v-model="activeTab"',
+    'role="tabpanel"',
+    'class="panel account-card"',
     'class="system-form"',
     'class="system-field"',
     'class="system-form-actions"',
-    'class="system-row"',
+    'class="system-row account-session-row"',
     'class="system-row-actions"',
     'class="system-danger"',
     'class="m-button primary"',
@@ -342,7 +342,7 @@ test('页面结构、样式类名与主题偏好逻辑不变', () => {
   }
   assert.ok(accountSource.includes('@submit.prevent="changePassword"'), '修改密码表单提交方式不变')
   assert.ok(accountSource.includes('@click="revoke(item)"'), '撤销按钮的点击入口不变')
-  // 主题偏好是独立的一套提示位，本轮不碰。
+  // 显示偏好保留独立的操作提示。
   assert.ok(accountSource.includes('themeBusy.value'), '主题 busy 逻辑不变')
   assert.ok(accountSource.includes('themeNotice.value'), '主题提示逻辑不变')
   assert.ok(accountSource.includes('themeError.value'), '主题错误提示逻辑不变')

@@ -1,68 +1,23 @@
-# RevC 数据契约（@revc/contracts）
+# @revc/contracts
 
 语言：**中文** | [English](./README.en.md)
 
-相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md)
+共享 TypeScript 类型和运行时校验器，覆盖 C3 应用 OTA、网关遥测、设备清单和状态快照。校验器无运行时依赖和 I/O，解析时返回规范化的冻结副本。OTA manifest 与激活请求对未知字段报错，设备报告允许扩展字段。协议背景见 [项目设计文档](../../docs/项目设计文档.md)。
 
-RevC M0 应用 OTA 流程共享的 TypeScript（ESM）数据契约和纯运行时校验器。实现
-[项目设计文档](../../docs/项目设计文档.md) §16.2–16.4 的 manifest、激活和设备报告结构，并执行 §17 的校验规则
-以及 §20.2（O05）的拒绝矩阵。
+## 导出入口
 
-- **零运行时依赖。** 仅把 `typescript` 和 `@types/node` 作为类型检查用的
-  devDependencies。
-- **纯校验器。** 不导入固件运行时、不依赖服务端框架、不执行 I/O。每个解析函数接受原始
-  JSON 文本或已解析对象，返回深度冻结且规范化的副本；输入对象不会被修改。
-- **默认严格，设计明确允许时才放宽。** manifest 和激活请求拒绝未知字段；设备报告忽略
-  未知字段（设计 §6.2：设备发起的消息可以携带额外可选字段）。
-- **不包含固件二进制。** 测试中的哈希全部为合成值；本包不声称包含真实 ESP-IDF 固件。
+| 范围 | 常用导出 |
+| --- | --- |
+| OTA | `parseApplicationManifest`、`parseActivationRequest`、`parseOtaReport` |
+| 兼容和版本比较 | `parseCompatibilityTarget`、`compatibilityKey`、`PARTITION_LAYOUTS`、`parseSemVer`、`compareSemVer` |
+| MQTT | `parseGatewayEnvelope`、`gatewayMqttRoute`、`parseGatewayTelemetryAtTopic`、`parseGatewayInventoryAtTopic`、`parseGatewayStatusAtTopic` |
 
-## 导出内容
-
-类型：`ApplicationManifest`、`ApplicationManifestFile`、`ActivationRequest`、
-`CompatibilityTarget`、`PartitionLayout`、`PartitionLayoutInfo`、`Chip`、
-`ArtifactType`、`OtaReport`、`OtaReportStatus`、`OtaSlot`、`SemVer`、
-`ContractErrorCode`。
-
-函数：
-
-- `parseApplicationManifest(input: unknown): ApplicationManifest` — 设计 §16.2
-  发布 manifest（schema_version 1）。
-- `parseActivationRequest(input: unknown): ActivationRequest` — 设计 §16.3
-  激活请求体。
-- `parseOtaReport(input: unknown): OtaReport` — 设计 §16.4 设备报告。
-- `parseCompatibilityTarget(value: unknown, field?, context?): CompatibilityTarget`
-  — 结构化 chip/board_id/partition_layout 元组（严格模式：拒绝未知字段）。
-- `compatibilityKey(target: CompatibilityTargetSource, artifactType: ArtifactType): string`
-  — 规范 active 指针键，例如
-  `"application:esp32c3:revc-v1:legacy-c3-4m-v1"`。只从 `target` 读取
-  **`chip` / `board_id` / `partition_layout`**（忽略 manifest 的其他字段），并像
-  `parseCompatibilityTarget` 一样严格校验这三个值。因此可直接用已解析的
-  `ApplicationManifest` 生成键。
-- `compareSemVer(a: string, b: string): -1 | 0 | 1` 和
-  `parseSemVer(value: string, field?): SemVer` — SemVer 2.0.0 优先级。
-
-常量：`PARTITION_LAYOUTS`、`PARTITION_LAYOUT_APP_SLOT_MARGIN_BYTES`、
-`SUPPORTED_CHIPS`、`SUPPORTED_ARTIFACT_TYPES`、`OTA_REPORT_STATUSES`，以及
-`ContractError` 类（`code` 加可选 `field`）。
-
-## 错误模型
-
-```ts
-class ContractError extends Error {
-  readonly code: ContractErrorCode; // 机器可读
-  readonly field: string | undefined; // 出错字段；嵌套字段使用点路径
-}
-```
-
-错误码：`invalid_input`（顶层结构错误或 JSON 超限）、`invalid_json`、
-`missing_field`、`unknown_field`（严格对象）、`invalid_field`、`invalid_semver`、
-`invalid_uuid`、`unsupported_artifact_type`、`unsupported_schema_version`、
-`file_too_large`、`invalid_file_url`。
+解析失败抛出 `ContractError`。完整导出及类型见 [src/index.ts](./src/index.ts)。
 
 ## 关键校验规则（M0 范围）
 
 - **制品类型。** 只允许 `application`。显式拒绝 `profile_bundle`
-  （`unsupported_artifact_type`），它在采集框架之后交付（设计 §16.5）。
+  （`unsupported_artifact_type`）。
 - **分区布局。** 恰好两种，且绝不可互换：
   - `legacy-c3-4m-v1` — 兼容应用更新的基线布局（ota_0
     0x20000/0x1f0000，ota_1 0x210000/0x1f0000）。此布局未定义 storage 分区。
@@ -115,20 +70,17 @@ const key = compatibilityKey(manifest, manifest.artifact_type);
 ```
 
 本包从 TypeScript 源码消费（`exports` → `./src/index.ts`）；使用 `tsx` 运行消费方
-（或使用 Node ≥ 23 的类型剥离）。
+（或使用 Node.js 22.20 及以上版本的内置类型剥离）。
 
-## 命令
+## 验证
+
+从仓库根目录使用 Node.js 22.20 或更新版本。类型检查需要已安装工作区依赖。测试使用合成工件信息和消息。
 
 ```sh
-# 在 packages/contracts 中运行（或：npm test -w @revc/contracts）
-node --test "test/*.test.ts"     # 89 个测试
-npm run typecheck                # tsc --noEmit -p tsconfig.json（需安装 devDependencies）
+npm test -w @revc/contracts
+npm run typecheck -w @revc/contracts
 ```
 
-测试在 Node ≥ 22.20 上通过内置 TypeScript 类型剥离使用 `node:test`（已在
-Node 24.19.0 验证）。所有夹具使用合成哈希/ID；不含真实凭据或固件镜像。
+## 许可证
 
-## 依赖策略
-
-无运行时依赖。`typescript@^5.9` 和 `@types/node@^24` 仅为 devDependencies；根工作区
-安装由 apps worker（OpenCode）负责，本包从不在仓库根目录执行 `npm install`。
+版权所有 (c) 2026 不知名网友。保留所有权利。[LICENSE](../../LICENSE)。

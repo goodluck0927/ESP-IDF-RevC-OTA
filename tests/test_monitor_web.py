@@ -1,6 +1,8 @@
 """Web console regression: auth gates around the API, command delegation, and sensor ingest rules."""
 from pathlib import Path
+from contextlib import nullcontext
 from io import BytesIO
+from queue import Queue
 import os
 import ssl
 import sys
@@ -8,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / 'tools'))
@@ -17,6 +19,7 @@ sys.path.insert(0, str(PROJECT / 'tests'))
 import relay
 import runtime as console
 import server
+from automation_control import AutomationControl, ControlModeConflict
 import platform_store as console_platform
 from ota_proxy import OtaGateway, OtaProxyError, build_multipart
 from legacy_admin import login_admin
@@ -106,8 +109,8 @@ class FakeOta:
         self.calls.append(('active', target))
         return {'release_id': 'rel-test', 'version': '1.2.3', **target, 'artifact_type': 'application'}
 
-    def reports(self, release_id):
-        self.calls.append(('reports', release_id))
+    def reports(self, release_id, device_id=None):
+        self.calls.append(('reports', release_id, device_id))
         return {'release_id': release_id, 'reports': [{'status': 'applied'}]}
 
 
@@ -163,7 +166,7 @@ class AuthFlowTest(unittest.TestCase):
         self.assertEqual(refreshed.get_json()['csrf'], csrf)
         dashboard = self.client.get('/api/dashboard')
         self.assertEqual(dashboard.status_code, 200)
-        self.assertEqual(dashboard.get_json(), self.rt.snapshot_result)
+        self.assertEqual(dashboard.get_json(), dict(self.rt.snapshot_result, automationControlEnabled=False))
 
     def test_security_headers_and_cache_policy_are_present(self):
         response = self.client.get('/api/session')
@@ -283,6 +286,155 @@ class CommandDelegationTest(unittest.TestCase):
                 self.assertEqual(rt.calls, [('command', 'lamp1', 'on')])
 
 
+class AutomationControlApiTest(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.platform = console_platform.PlatformStore(directory / 'platform')
+        self.platform.enable_admin_two_factor()
+        self.runtime = FakeRuntime(event={'ok': True})
+        self.runtime.profiles.add('lamp2')
+        self.app = server.create_app(self.runtime, PASSWORD, platform=self.platform, state_dir=directory / 'state')
+        self.client = self.app.test_client()
+        login = login_admin(self.client, PASSWORD, self.platform)
+        self.headers = {'Origin': ORIGIN, 'X-Console-CSRF': login.get_json()['csrf']}
+
+    def set_mode(self, enabled):
+        return self.client.put('/api/automation-control', json={'enabled': enabled}, headers=self.headers)
+
+    def command(self, role):
+        return self.client.post(f'/api/devices/{role}/command', json={'action': 'on'}, headers=self.headers)
+
+    def test_mode_is_global_persisted_and_enforced_for_manual_commands(self):
+        self.assertIs(self.client.get('/api/dashboard').get_json()['automationControlEnabled'], False)
+        self.assertEqual(self.set_mode(True).get_json(), {'enabled': True})
+        self.assertIs(AutomationControl(self.platform.directory).get(), True)
+        self.assertIs(self.client.get('/api/dashboard').get_json()['automationControlEnabled'], True)
+        self.runtime.calls.clear()
+        for role in ('lamp1', 'lamp2'):
+            response = self.command(role)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.get_json()['code'], 'AUTOMATION_CONTROL_ENABLED')
+        self.assertEqual(self.runtime.calls, [])
+        self.assertEqual(self.set_mode(False).get_json(), {'enabled': False})
+        for role in ('lamp1', 'lamp2'):
+            self.assertEqual(self.command(role).status_code, 200)
+        self.assertEqual(self.runtime.calls, [('command', 'lamp1', 'on'), ('command', 'lamp2', 'on')])
+
+    def test_mode_requires_settings_permission_and_csrf(self):
+        self.assertEqual(self.set_mode(1).status_code, 400)
+        self.assertEqual(self.client.put('/api/automation-control', json={'enabled': True},
+                                         headers={'Origin': ORIGIN}).status_code, 403)
+        account = {'name': 'relay-operator', 'role': 'operator', 'password': 'fixture-password-123'}
+        created = self.client.post('/api/users', json=account, headers=self.headers)
+        self.assertEqual(created.status_code, 200)
+        operator = self.app.test_client()
+        login = operator.post('/api/login', json={'username': account['name'], 'password': account['password']},
+                              headers={'Origin': ORIGIN})
+        self.assertEqual(login.status_code, 200)
+        refused = operator.put('/api/automation-control', json={'enabled': True},
+                               headers={'Origin': ORIGIN, 'X-Console-CSRF': login.get_json()['csrf']})
+        self.assertEqual(refused.status_code, 403)
+        self.assertIs(AutomationControl(self.platform.directory).get(), False)
+
+    def test_mode_change_succeeds_while_a_command_is_in_flight(self):
+        def command_in_progress(role, action):
+            response = self.set_mode(True)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json(), {'enabled': True})
+            return {'ok': True}
+
+        with patch.object(self.runtime, 'command', side_effect=command_in_progress):
+            self.assertEqual(self.command('lamp1').status_code, 200)
+        self.assertEqual(self.command('lamp1').get_json()['code'], 'AUTOMATION_CONTROL_ENABLED')
+
+    def test_cancelled_manual_operation_ends_without_waiting_for_initial_report(self):
+        profile = {'role': 'lamp1'}
+        runtime = console.ConsoleRuntime({'lamp1': (profile, 'fixture')})
+        runtime.devices['lamp1'].update(connected=True, state='off', seen=console.now_ms())
+        app = server.create_app(runtime, PASSWORD, platform=self.platform,
+                                state_dir=self.platform.directory.parent / 'state')
+        self.client = app.test_client()
+        self.headers['X-Console-CSRF'] = login_admin(self.client, PASSWORD, self.platform).get_json()['csrf']
+        waiting = threading.Event()
+        result = Queue()
+        client = Mock()
+
+        class ReportQueue(Queue):
+            def get(self, *args, **kwargs):
+                waiting.set()
+                return super().get(*args, **kwargs)
+
+        with patch.object(relay, 'connection', return_value=nullcontext((client, ReportQueue()))), \
+                patch.object(relay, 'require_dedicated_route'), \
+                patch.object(console, 'read_profiles', return_value=runtime.profiles):
+            def request_command():
+                with app.test_client(use_cookies=False) as control_client:
+                    cookie = self.client.get_cookie(server.COOKIE)
+                    headers = {**self.headers, 'Cookie': f'{cookie.key}={cookie.value}'}
+                    result.put(control_client.post('/api/devices/lamp1/command', json={'action': 'on'}, headers=headers))
+
+            worker = threading.Thread(target=request_command, daemon=True)
+            worker.start()
+            self.assertTrue(waiting.wait(2))
+            self.assertEqual(self.set_mode(True).status_code, 200)
+            response = result.get(timeout=2)
+            worker.join(timeout=2)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.get_json()['code'], 'CONTROL_MODE_CHANGED')
+            client.publish.assert_not_called()
+            self.assertEqual(list(runtime.events), [])
+
+    def test_legacy_second_publish_is_cancelled_after_first_handoff(self):
+        mode = AutomationControl(self.platform.directory)
+        mode.set(True)
+        permit = mode.admit(automatic=True)
+        client = Mock()
+        profile = {'device_id': 'fixture', 'auto_topic': 'fixture/auto', 'control_topic': 'fixture/control'}
+        reports = Queue()
+        reports.put((time.monotonic() + 1, {'mode': 'auto'}))
+        receipt_wait = threading.Event()
+        done = Queue()
+
+        def publish(*_args, **_kwargs):
+            receipt_wait.set()
+            return client.receipt
+
+        client.receipt.is_published.return_value = True
+        client.publish.side_effect = publish
+
+        def operate():
+            try:
+                relay.operate(profile, 'fixture', 'on', permit=permit)
+            except ControlModeConflict as error:
+                done.put(error.code)
+
+        with patch.object(relay, 'connection', return_value=nullcontext((client, reports))), \
+                patch.object(relay, 'require_dedicated_route'):
+            worker = threading.Thread(target=operate, daemon=True)
+            worker.start()
+            self.assertTrue(receipt_wait.wait(2))
+            mode.set(False)
+            mode.set(True)
+            self.assertEqual(done.get(timeout=2), 'CONTROL_MODE_CHANGED')
+            worker.join(timeout=2)
+        client.publish.assert_called_once()
+        self.assertEqual(client.publish.call_args.args[0], profile['auto_topic'])
+
+    def test_corrupt_mode_pauses_manual_controls_until_repaired(self):
+        AutomationControl(self.platform.directory).path.write_text('invalid', encoding='utf-8')
+        app = server.create_app(self.runtime, PASSWORD, platform=self.platform,
+                                state_dir=self.platform.directory.parent / 'state')
+        self.client = app.test_client()
+        login = login_admin(self.client, PASSWORD, self.platform)
+        self.headers['X-Console-CSRF'] = login.get_json()['csrf']
+        self.assertIsNone(self.client.get('/api/dashboard').get_json()['automationControlEnabled'])
+        response = self.command('lamp1')
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()['code'], 'CONTROL_MODE_UNAVAILABLE')
+        self.assertEqual(self.set_mode(False).status_code, 200)
+        self.assertEqual(self.command('lamp1').status_code, 200)
+
+
 class LoginThrottleTest(unittest.TestCase):
     def test_eight_failures_lock_out_the_ninth_attempt(self):
         client = server.create_app(FakeRuntime(), PASSWORD).test_client()
@@ -343,8 +495,12 @@ class OtaApiTest(unittest.TestCase):
         self.assertEqual(self.client.get('/api/ota/activations/123e4567-e89b-42d3-a456-426614174000').status_code, 200)
         query = '/api/ota/active?chip=esp32c3&board_id=revc-v1&partition_layout=legacy-c3-4m-v1'
         self.assertEqual(self.client.get(query).status_code, 200)
-        self.assertEqual(self.client.get('/api/ota/releases/rel-test/reports').status_code, 200)
-        self.assertEqual([call[0] for call in self.ota.calls], ['activate', 'activation', 'active', 'reports'])
+        url = '/api/ota/releases/rel-test/reports'
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(f'{url}?device_id=dev-1').status_code, 200)
+        self.assertIn(('reports', 'rel-test', 'dev-1'), self.ota.calls)
+        self.assertEqual(self.client.get(f'{url}?device_id=dev-1&device_id=dev-2').status_code, 400)
+        self.assertEqual([call[0] for call in self.ota.calls], ['activate', 'activation', 'active', 'reports', 'reports'])
 
     def test_upstream_failures_are_structured(self):
         self.ota.publish = lambda *_: (_ for _ in ()).throw(OtaProxyError(409, 'RELEASE_CONFLICT', 'release exists'))
@@ -832,7 +988,7 @@ class RuleChainViewTest(unittest.TestCase):
         # 规则编辑改为“待提交暂存 + PATCH”模式，调用带变更 ID 与启用状态。
         self.assertIn("await api(`rules/${change.id}`", component)
         self.assertIn("id: 'rules'", automation)
-        self.assertIn('<RuleChain v-else-if="section === \'rules\'"', automation)
+        self.assertRegex(automation, r'<RuleChain\s+v-else-if="section === \'rules\'"')
 
 
 class RuleApiTest(unittest.TestCase):
@@ -1194,6 +1350,29 @@ class AutomationExecutionTest(unittest.TestCase):
         self.operate.assert_called_once()
         self.assertEqual(self.rt.rule_events[0]['target'], 'fan')
         self.assertTrue(self.rt.rule_events[0]['ok'])
+
+    def test_rule_commands_require_current_automatic_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            platform = console_platform.PlatformStore(state / 'platform')
+            server.create_app(self.rt, PASSWORD, platform=platform, state_dir=state)
+            mode = self.rt.automation_control
+            self.assertIs(mode.get(), True)  # Preserve already enabled rules on the first upgrade.
+            self.assertIs(AutomationControl(platform.directory, default=False).get(), True)
+            self.rt.devices['fan'].update(connected=True, state='off', seen=console.now_ms())
+            self.operate.return_value = {'state': 'off', 'seq': 3, 'session': 'a' * 16}
+            old_generation = mode.automatic_generation()
+            mode.set(False)
+            self.receive(31)
+            self.assertEqual(self.rt.snapshot()['sensors'][0]['readings']['temperature'], 31)
+            self.operate.assert_not_called()
+            mode.set(True)
+            self.rt.evaluate_rules(self.rt.rules, {'temperature': 31}, console.now_ms(), generation=old_generation)
+            self.operate.assert_not_called()
+            self.assertEqual(list(self.rt.rule_events), [])
+            self.receive(32)
+            self.operate.assert_called_once()
+            self.assertTrue(self.rt.rule_events[0]['ok'])
 
     def test_non_matching_sample_does_not_trigger(self):
         self.receive(29.5)

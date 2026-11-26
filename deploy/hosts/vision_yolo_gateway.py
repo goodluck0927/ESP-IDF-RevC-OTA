@@ -59,11 +59,29 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, result)
 
 
+def has_emitting_core(image, box):
+    """Check for a saturated light core inside a detected downward-facing bulb."""
+    height, width = image.shape[:2]
+    left, top, right, bottom = (round(edge * scale) for edge, scale in zip(box, (width, height, width, height)))
+    span = right - left
+    if span < 12 or bottom - top < 20 or left < span // 2 or right + span // 2 > width:
+        return False
+    middle = (top + bottom) // 2
+    margin = span // 10
+    mask = (image[middle:bottom, left - span // 2:right + span // 2].min(axis=2) >= 248)
+    flank = span // 2
+    return bool(mask[:, flank + margin:flank + span - margin].mean() >= 0.60
+                and mask[:, :flank].mean() <= 0.10 and mask[:, -flank:].mean() <= 0.10
+                and (image[top:top + (bottom - top) // 3, left:right].min(axis=2) >= 248).mean() <= 0.20)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for option in ('bind', 'peer', 'cert', 'key', 'ca', 'weights', 'sha256'):
         parser.add_argument('--' + option, required=True)
     parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--imgsz', type=int, choices=(640, 1280), default=640)
+    parser.add_argument('--verify-emission', action='store_true', help='Verify localized glowing cores for calibrated LED bulbs')
     args = parser.parse_args()
     with Path(args.weights).open('rb') as checkpoint:
         if hashlib.file_digest(checkpoint, 'sha256').hexdigest() != args.sha256:
@@ -80,7 +98,7 @@ def main():
                 'bulb', 'household_lamp', 'flame', 'object']
     if model.task != 'detect' or list(model.names.values()) != expected:
         raise SystemExit('Unexpected checkpoint task or classes')
-    settings = dict(device=0, imgsz=640, conf=0.25, max_det=100, verbose=False, save=False)
+    settings = dict(device=0, imgsz=args.imgsz, conf=0.25, max_det=100, verbose=False, save=False)
     model.predict(np.zeros((576, 704, 3), dtype=np.uint8), **settings)
 
     def predict(jpeg):
@@ -93,10 +111,14 @@ def main():
         for coords, confidence, class_id in zip(result.boxes.xyxyn.tolist(),
                                                 result.boxes.conf.tolist(), result.boxes.cls.tolist()):
             x1, y1, x2, y2 = (min(1.0, max(0.0, value)) for value in coords)
-            detections.append({'label': result.names[int(class_id)], 'confidence': confidence,
-                               'bbox': [x1, y1, x2, y2]})
+            label = result.names[int(class_id)]
+            box = [x1, y1, x2, y2]
+            detection = {'label': label, 'confidence': confidence, 'bbox': box}
+            if args.verify_emission and label in ('bulb_on', 'bulb_off') and has_emitting_core(image, box):
+                detection['emitting'] = True
+            detections.append(detection)
         return 200, {'sha256': args.sha256, 'width': width, 'height': height,
-                     'inferenceMs': round(result.speed['inference'], 1), 'detections': detections}
+                     'inputSize': args.imgsz, 'inferenceMs': round(result.speed['inference'], 1), 'detections': detections}
 
     with Gateway((args.bind, args.port), Handler) as server:
         server.peer = args.peer

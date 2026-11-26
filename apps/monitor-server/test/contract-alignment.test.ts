@@ -51,7 +51,7 @@ async function seedActiveRelease(ctx: TestContext, releaseId: string, version: s
 }
 
 async function assertNoResidue(ctx: TestContext, releaseId: string): Promise<void> {
-  const row = ctx.app.ota.db.prepare('SELECT * FROM ota_releases WHERE release_id = ?').get(releaseId);
+  const row = await ctx.app.ota.db.get('SELECT * FROM ota_releases WHERE release_id = ?', releaseId);
   assert.equal(row, undefined, 'no release row must survive a rejected import');
   assert.equal(fs.existsSync(path.join(ctx.artifactDir, releaseId)), false, 'no artifact directory must survive');
   const staging = path.join(ctx.artifactDir, STAGING_DIR_NAME);
@@ -246,9 +246,7 @@ test('SRV-08: firmware-shaped attempt ids (boot_id-seq) store, replay idempotent
     assert.equal(lateBody.data.late_progress, true);
     assert.equal(lateBody.data.terminal_status, 'applied');
 
-    const rows = ctx.app.ota.db
-      .prepare('SELECT status FROM ota_reports WHERE attempt_id = ? ORDER BY received_at_ms, rowid')
-      .all(attemptId) as { status: string }[];
+    const rows = await ctx.app.ota.db.all('SELECT status FROM ota_reports WHERE attempt_id = ? ORDER BY received_at_ms, rowid', attemptId) as { status: string }[];
     assert.deepEqual(rows.map((r) => r.status), ['downloading', 'applied', 'pending_verify']);
   } finally {
     await ctx.close();
