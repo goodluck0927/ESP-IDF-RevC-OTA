@@ -12,7 +12,7 @@ The repository also includes site views, notifications, reports, scenes and rule
 
 ## 1. Current Conclusion
 
-The project now has a runnable smart-agriculture monitoring and OTA chain:
+The All-Domain IoT Device Monitoring and Remote Control System supports data acquisition, monitoring, device control, and OTA updates for sites such as industrial workshops, warehouses, campuses, laboratories, and greenhouses. Each site can configure its own areas and devices.
 
 - The ESP32-C3 gateway acquires data from five endpoints through RS485 and reports status and telemetry over MQTT with TLS.
 - Three ESP8266 relay boards correspond to lamp 1, lamp 2, and the fan, using independent topics for manual switching and status reporting.

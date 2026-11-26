@@ -1,0 +1,277 @@
+{
+  "schema": "revc.performance-budget.v1",
+  "generatedAt": "2026-11-21T07:22:19.681Z",
+  "budgets": {
+    "initialJS": 112640,
+    "initialCSS": 28672,
+    "images": 30720,
+    "totalFirstLoad": 163840,
+    "maxAsyncChunk": 61440,
+    "asyncTotal": 491520
+  },
+  "metrics": {
+    "initialJS": 105896,
+    "initialCSS": 18971,
+    "images": 417,
+    "totalFirstLoad": 125284,
+    "maxAsyncChunk": 47778,
+    "asyncTotal": 490867
+  },
+  "assets": {
+    "initial": [
+      {
+        "path": "assets/index-DFrRf9FU.js",
+        "bytes": 105896,
+        "gzipBytes": 43076
+      },
+      {
+        "path": "assets/index-CIIAfFOX.css",
+        "bytes": 18971,
+        "gzipBytes": 4628
+      }
+    ],
+    "asyncChunks": [
+      {
+        "path": "assets/VisionView-CEUxzEMi.js",
+        "bytes": 47778
+      },
+      {
+        "path": "assets/Dashboard-DRlVpkpx.js",
+        "bytes": 35907
+      },
+      {
+        "path": "assets/OtaUpgrade-BMmt4_0J.js",
+        "bytes": 34486
+      },
+      {
+        "path": "assets/FieldOpsView-QSG-FSWg.js",
+        "bytes": 29461
+      },
+      {
+        "path": "assets/SystemView-CSeuDm6V.js",
+        "bytes": 26587
+      },
+      {
+        "path": "assets/PlatformView-kD0uTUH5.js",
+        "bytes": 21863
+      },
+      {
+        "path": "assets/OperationsView-COk-M_46.js",
+        "bytes": 19239
+      },
+      {
+        "path": "assets/Dashboard-Co69P3tJ.css",
+        "bytes": 18439
+      },
+      {
+        "path": "assets/AnalysisView-CZNDCVMK.js",
+        "bytes": 14024
+      },
+      {
+        "path": "assets/RuleChain-DetyJNaN.js",
+        "bytes": 13674
+      },
+      {
+        "path": "assets/ReportView-B7WmC9Gt.js",
+        "bytes": 13670
+      },
+      {
+        "path": "assets/SceneView-Clf2v8bp.js",
+        "bytes": 13211
+      },
+      {
+        "path": "assets/EnvironmentTrend-BtT-3Jhl.js",
+        "bytes": 12764
+      },
+      {
+        "path": "assets/AccountView-BYWsasCj.js",
+        "bytes": 11587
+      },
+      {
+        "path": "assets/NotifyView-Br7Oo6UF.js",
+        "bytes": 10467
+      },
+      {
+        "path": "assets/ObservabilityPanel-CigeYMAZ.js",
+        "bytes": 9943
+      },
+      {
+        "path": "assets/OtaUpgrade-DB5oErpL.css",
+        "bytes": 9387
+      },
+      {
+        "path": "assets/scenes-DdgoNwj1.js",
+        "bytes": 8886
+      },
+      {
+        "path": "assets/UserManagement-BnZvGbl3.js",
+        "bytes": 8647
+      },
+      {
+        "path": "assets/DeviceView-DTftEQCW.js",
+        "bytes": 8377
+      },
+      {
+        "path": "assets/NotificationCenter-YyxBG_ou.js",
+        "bytes": 8011
+      },
+      {
+        "path": "assets/RegionMap-BcMEs9T-.js",
+        "bytes": 8003
+      },
+      {
+        "path": "assets/scene-editor-qQWBOlNt.js",
+        "bytes": 7260
+      },
+      {
+        "path": "assets/PlatformView-gNO5qNH2.css",
+        "bytes": 6880
+      },
+      {
+        "path": "assets/summary-nCNY4n-8.js",
+        "bytes": 6141
+      },
+      {
+        "path": "assets/RuleChain-We4r94EF.css",
+        "bytes": 5961
+      },
+      {
+        "path": "assets/RegionMap-C3U9ayXr.css",
+        "bytes": 4768
+      },
+      {
+        "path": "assets/SceneView-CywtZuKj.css",
+        "bytes": 4312
+      },
+      {
+        "path": "assets/system-CvoerWHr.css",
+        "bytes": 4258
+      },
+      {
+        "path": "assets/NotifyView-Bsh02m4u.css",
+        "bytes": 4232
+      },
+      {
+        "path": "assets/NotificationCenter-Ce-PXt_t.css",
+        "bytes": 4002
+      },
+      {
+        "path": "assets/ObservabilityPanel-TqkVp4g4.css",
+        "bytes": 3941
+      },
+      {
+        "path": "assets/VisionView-Bm8YW1MD.css",
+        "bytes": 3851
+      },
+      {
+        "path": "assets/CommandPalette-jidmpMQz.js",
+        "bytes": 3785
+      },
+      {
+        "path": "assets/scene-execution-timeline-BA0w8_Cz.css",
+        "bytes": 3137
+      },
+      {
+        "path": "assets/FieldOpsView-BCJDflyP.css",
+        "bytes": 3135
+      },
+      {
+        "path": "assets/EnvironmentTrend-BD8hvSf_.css",
+        "bytes": 3045
+      },
+      {
+        "path": "assets/LoginView-Dr_EiLEt.js",
+        "bytes": 2975
+      },
+      {
+        "path": "assets/AnalysisView-CcMb6HVp.css",
+        "bytes": 2958
+      },
+      {
+        "path": "assets/quality-marks-DmaFDO0s.js",
+        "bytes": 2958
+      },
+      {
+        "path": "assets/data-quality-DTjZksZe.js",
+        "bytes": 2702
+      },
+      {
+        "path": "assets/DeviceDetailPanel-DUB-cfTs.js",
+        "bytes": 2622
+      },
+      {
+        "path": "assets/format-B1LpDa6Z.js",
+        "bytes": 2579
+      },
+      {
+        "path": "assets/DeviceView-DdNAKEli.css",
+        "bytes": 2481
+      },
+      {
+        "path": "assets/AccountView-BXohH7mN.css",
+        "bytes": 2240
+      },
+      {
+        "path": "assets/theme-visual-lnY6HFAq.css",
+        "bytes": 2120
+      },
+      {
+        "path": "assets/DeviceDetailPanel-D5khMJEo.css",
+        "bytes": 1970
+      },
+      {
+        "path": "assets/SystemView-C64qEOno.css",
+        "bytes": 1739
+      },
+      {
+        "path": "assets/CommandPalette-Bw2iiItt.css",
+        "bytes": 1573
+      },
+      {
+        "path": "assets/LoginView-BcgvLUAf.css",
+        "bytes": 1520
+      },
+      {
+        "path": "assets/scene-execution-timeline-C7Gy9rsR.js",
+        "bytes": 1517
+      },
+      {
+        "path": "assets/scene-editor-B3i_ZZvF.css",
+        "bytes": 1452
+      },
+      {
+        "path": "assets/OperationsView-CJEIUrxU.css",
+        "bytes": 1375
+      },
+      {
+        "path": "assets/ReportView-BIWPyJDD.css",
+        "bytes": 1351
+      },
+      {
+        "path": "assets/UserManagement-BY7IZjbM.css",
+        "bytes": 902
+      },
+      {
+        "path": "assets/ReconnectHint-CgZMih5L.js",
+        "bytes": 660
+      },
+      {
+        "path": "assets/ReconnectHint-DUpzE3wG.css",
+        "bytes": 53
+      },
+      {
+        "path": "assets/patterns-CFH66Evc.css",
+        "bytes": 1
+      }
+    ]
+  },
+  "checks": {
+    "initialJS": true,
+    "initialCSS": true,
+    "images": true,
+    "totalFirstLoad": true,
+    "maxAsyncChunk": true,
+    "asyncTotal": true
+  },
+  "overall": "PASS"
+}

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [Web changelog](docs/web-changelog.en.md)
 
-The RevC ESP32-C3 smart-agriculture monitoring and control system includes C3 firmware, MQTT/RS485 telemetry, a monitoring web application, an OTA backend, a release CLI, and virtual-machine deployment tooling. The web frontend and backend are deployed on two Ubuntu virtual machines. In the console, administrators can preflight files, store a release, activate it for a compatibility target, and query activation records and device reports.
+The All-Domain IoT Device Monitoring and Remote Control System (RevC) supports workshops, warehouses, campuses, laboratories, greenhouses, and custom sites. An ESP32-C3 gateway collects readings over RS485 and reports them through MQTT. Authorized users can view readings, device status, and trends, operate connected relays, and set automation rules. The repository includes firmware, a web console, an OTA backend, a release CLI, and deployment tooling for separate frontend and backend Ubuntu virtual machines. Administrators can check firmware files, publish a candidate, activate it for a compatibility target, and query activation records and device reports.
 
 ## Start here
 
