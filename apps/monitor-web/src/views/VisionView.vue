@@ -1,7 +1,8 @@
 <script setup>
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
+import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import '../styles/theme-visual.css'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
-import UiIcon from '../components/UiIcon.vue'
 import { api } from '../stores/session'
 import { stamp } from '../format'
 import { readMjpeg } from '../vision-mjpeg'
@@ -12,13 +13,13 @@ import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-
 const ReconnectHint = defineAsyncComponent(() => import('../components/ui/ReconnectHint.vue'))
 
 const TABS = [
-  { id: 'camera', name: '摄像头链路' },
-  { id: 'inference', name: '推理编排' },
-  { id: 'event', name: '视觉事件' },
-  { id: 'review', name: '复核与统计' },
-  { id: 'media', name: '媒体与存储' },
-  { id: 'rules', name: '视觉规则' },
-  { id: 'truth', name: '设备真实状态' },
+  { id: 'camera', name: '摄像头链路', icon: 'camera' },
+  { id: 'inference', name: '推理编排', icon: 'nodes' },
+  { id: 'event', name: '视觉事件', icon: 'bell' },
+  { id: 'review', name: '复核与统计', icon: 'check' },
+  { id: 'media', name: '媒体与存储', icon: 'database' },
+  { id: 'rules', name: '视觉规则', icon: 'puzzle' },
+  { id: 'truth', name: '设备真实状态', icon: 'activity' },
 ]
 
 const CAMERA_STATUS = { online: '在线', offline: '离线', unknown: '未知', unconfigured: '未配置' }
@@ -835,20 +836,12 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="panel visionview">
-    <div class="panelhead">
-      <div>
-        <h2>视觉智能</h2>
-        <p>摄像头登记 · YOLO11 模型资产 · 视觉事件与人工复核</p>
-      </div>
-      <UiIcon name="camera" :size="18" />
-    </div>
-
-    <nav class="vision-tabs" role="tablist" aria-label="视觉智能视图切换">
-      <button v-for="tab in TABS" :key="tab.id" type="button" role="tab" :aria-selected="activeTab === tab.id" :class="{ 'is-active': activeTab === tab.id }" @click="activeTab = tab.id">
-        {{ tab.name }}
-      </button>
-    </nav>
+  <WorkspaceFrame :title="TABS.find(item => item.id === activeTab)?.name"
+    description="管理摄像头、推理、视觉事件和人工复核。" navigation-title="视觉功能">
+    <template #navigation>
+      <WorkspaceTabs v-model="activeTab" id-prefix="vision" label="视觉功能" :items="TABS" />
+    </template>
+  <section class="workspace-module panel visionview" role="tabpanel" :id="`vision-panel-${activeTab}`" :aria-labelledby="`vision-tab-${activeTab}`">
 
     <p v-if="latestMessage && latestMessage.kind === 'error'" class="m-notice warning" role="alert">{{ latestMessage.text }}</p>
     <p v-else-if="latestMessage" class="m-notice" role="status" aria-live="polite">{{ latestMessage.text }}</p>
@@ -1303,13 +1296,11 @@ onUnmounted(() => {
       </section>
     </template>
   </section>
+  </WorkspaceFrame>
 </template>
 
 <style scoped>
 .visionview { display: block; }
-.vision-tabs { display: flex; gap: 6px; padding: 0 18px 12px; overflow-x: auto; scroll-snap-type: x proximity; }
-.vision-tabs button { min-height: 44px; padding: 8px 14px; border: 1px solid var(--app-border); border-radius: 999px; background: var(--app-surface); color: var(--app-muted); font-size: var(--font-xs); white-space: nowrap; scroll-snap-align: start; }
-.vision-tabs button.is-active { color: var(--app-accent); border-color: var(--app-accent); background: var(--app-accent-soft); }
 .vision-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; padding: 0 18px 12px; }
 .vision-metric { display: grid; gap: 6px; padding: 14px 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface); }
 .vision-metric span { font-size: var(--font-xs); color: var(--app-muted); }
@@ -1344,7 +1335,6 @@ onUnmounted(() => {
 .vision-live-status .vision-hint { margin-bottom: 0; }
 #vision-live button[aria-pressed='true'] { background: var(--app-accent-soft); border-radius: 8px; font-weight: 600; }
 .vision-classes { white-space: normal !important; max-width: 240px; }
-@media (prefers-reduced-motion: reduce) { .vision-tabs { scroll-behavior: auto; } }
 .vision-block { padding: 4px 18px 18px; }
 .vision-block img { display: block; width: 100%; max-width: 960px; height: auto; }
 .vision-lamps .vision-row-actions { flex-wrap: wrap; gap: 8px; }

@@ -1,4 +1,5 @@
 <script setup>
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
 import { computed, onMounted, ref } from 'vue'
 import { api, session } from '../stores/session.js'
 import { can } from '../permissions.js'
@@ -84,14 +85,11 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="workspace-view platform-view">
-    <header class="view-head">
-      <div>
-        <h2>平台总览</h2>
-        <p>组织 → 站点 → 区域 → 设备的层级视图，支持授权隔离与跨站点对比。</p>
-      </div>
+  <WorkspaceFrame title="平台总览" description="按组织、站点和区域查看设备，并比较各站点的运行情况。">
+    <template #actions>
       <button class="m-button" type="button" :disabled="loading" @click="load">刷新</button>
-    </header>
+    </template>
+  <section class="workspace-view platform-view">
     <p v-if="error" class="notice bad" role="alert">{{ error }}</p>
     <p v-if="comparisonError" class="notice bad" role="alert">{{ comparisonError }}</p>
     <div v-if="!initialized" class="panel">
@@ -165,6 +163,7 @@ onMounted(load)
       <HierarchyAccessPanel :hierarchy="hierarchy" @changed="load" @error="comparisonError = $event" />
     </template>
   </section>
+  </WorkspaceFrame>
 </template>
 
 <style scoped src="../styles/platform.css"></style>

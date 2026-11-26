@@ -1,8 +1,9 @@
 <script setup>
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
+import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import { liquidGlass as vLiquidGlass } from '../liquid-glass'
-import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
-import { isTabNavigationKey, nextTabIndex } from '../tabs-navigation.js'
 const RuleChain = defineAsyncComponent(() => import('./RuleChain.vue'))
 const NotifyView = defineAsyncComponent(() => import('./NotifyView.vue'))
 const SceneEditor = defineAsyncComponent(() => import('../components/scene/scene-editor.vue'))
@@ -47,29 +48,14 @@ const props = defineProps({
   context: { type: Object, default: () => ({}) },
 })
 
-// 自动化中心内三个子功能：场景编排、规则链、通知与值班。
+// 通知相关页面与场景、规则共用工作区侧栏。
 const sections = [
-  { id: 'scenes', name: '场景编排', description: '多步骤条件与动作编排' },
-  { id: 'rules', name: '规则链', description: '传感器条件触发的继电器动作' },
-  { id: 'notify', name: '通知与值班', description: '告警生命周期、通知策略与值班记录' },
+  { id: 'scenes', name: '场景编排', icon: 'puzzle', description: '多步骤条件与动作编排' },
+  { id: 'rules', name: '规则链', icon: 'nodes', description: '传感器条件触发的继电器动作' },
+  { id: 'alerts', name: '告警值班', icon: 'bell', description: '确认告警、跟进处理和查看恢复记录。' },
+  { id: 'inbox', name: '通知收件箱', icon: 'file', description: '查看系统通知和未读记录。' },
+  { id: 'policy', name: '通知策略', icon: 'settings', description: '配置重复提醒、告警升级和免打扰。' },
 ]
-
-// tablist 的 roving tabindex 与方向键导航：只有选中的 tab 可 Tab 到达，
-// 方向键在 tablist 内切换选中项并把焦点带走。
-const tabList = ref(null)
-
-async function onTabKeydown(event) {
-  if (!isTabNavigationKey(event.key)) return
-  // 方向键不应该同时让页面横向滚动。
-  event.preventDefault()
-  const current = sections.findIndex(item => item.id === section.value)
-  const target = nextTabIndex(current, event.key, sections.length)
-  const next = sections[target]
-  if (!next) return
-  section.value = next.id
-  await nextTick()
-  tabList.value?.querySelector(`#automation-tab-${next.id}`)?.focus()
-}
 
 watch(() => props.context.metric, metric => {
   // 深链同时指向场景时以场景为准：场景页优先，避免被 metric 切到规则链。
@@ -353,26 +339,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-liquid-glass class="glass-local-scene glass-content-tabs">
-    <span class="glass-material" aria-hidden="true"></span>
-    <nav ref="tabList" class="automation-tabs glass-tab-scroll" role="tablist" aria-label="自动化中心子功能" @keydown="onTabKeydown">
-      <button
-        v-for="item in sections"
-        :key="item.id"
-        :id="`automation-tab-${item.id}`"
-        type="button"
-        role="tab"
-        :aria-selected="section === item.id"
-        :aria-controls="`automation-panel-${item.id}`"
-        :tabindex="section === item.id ? 0 : -1"
-        :class="{ 'is-active': section === item.id }"
-        @click="section = item.id"
-      >
-        <span>{{ item.name }}</span>
-        <small>{{ item.description }}</small>
-      </button>
-    </nav>
-  </div>
+  <WorkspaceFrame :title="sections.find(item => item.id === section)?.name"
+    :description="sections.find(item => item.id === section)?.description" navigation-title="自动化功能">
+    <template #navigation>
+      <WorkspaceTabs v-model="section" id-prefix="automation" label="自动化功能" :items="sections" />
+    </template>
 
   <section
     class="panel glass-scene-panel"
@@ -537,52 +508,20 @@ onMounted(async () => {
   />
   <NotifyView
     v-else
+    :active-tab="section"
     role="tabpanel"
     :id="`automation-panel-${section}`"
     :aria-labelledby="`automation-tab-${section}`"
   />
+  </WorkspaceFrame>
 </template>
 
 <style scoped>
-.automation-tabs button {
-  flex: 0 0 auto;
-  min-height: 44px;
-  display: grid;
-  gap: 2px;
-  padding: 6px 14px;
-  border: 1px solid var(--app-border);
-  background: var(--app-surface);
-  color: var(--app-muted);
-  font-size: var(--font-xs);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
-}
 
-.automation-tabs button:hover {
-  background: var(--app-hover);
-}
 
-.automation-tabs button.is-active {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-}
 
-.automation-tabs button span {
-  font-size: var(--font-sm);
-  font-weight: 600;
-}
 
-.automation-tabs button small,
-.scene-item-main small {
-  color: var(--app-meta);
-  font-size: var(--font-xs);
-}
 
-.automation-tabs button.is-active small {
-  color: var(--app-accent);
-}
 
 .scene-toolbar {
   padding-block-start: 12px;
@@ -684,7 +623,7 @@ onMounted(async () => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .automation-tabs button, .scene-item { transition: none; }
+  .scene-item { transition: none; }
 }
 
 .scene-delete {

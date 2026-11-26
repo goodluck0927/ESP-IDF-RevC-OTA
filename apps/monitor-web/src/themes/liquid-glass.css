@@ -66,64 +66,15 @@
 /* Interior controls share the header material. Dense data stays on the solid panel. */
 .glass-local-scene:has(> .glass-material) { position: relative; z-index: 0; }
 .glass-workspace .datebox.glass-local-scene,
-.glass-workspace .panel-actions.glass-local-scene,
-.glass-content-tabs {
+.glass-workspace .panel-actions.glass-local-scene {
   padding: 4px 8px;
   border: 1px solid var(--glass-border);
   border-radius: 24px;
 }
-.glass-content-tabs { min-width: 0; margin: 0 18px 16px; padding: 0; }
-.glass-content-tabs:has(.automation-tabs) { margin-inline: 0; }
-.glass-content-tabs > .glass-material { clip-path: inset(0 round 23px); }
-.glass-content-tabs .glass-tab-scroll {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 6px;
-  min-width: 0;
-  overflow-x: auto;
-  scroll-padding-inline: 8px;
-  scrollbar-width: none;
-  padding: 6px 8px;
-  margin: 0;
-}
-.glass-tab-scroll > button { flex: 0 0 auto; white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) {
-  .system-tabs button { transition: none; }
-}
-
-.system-tabs button {
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-pill);
-  background: var(--app-surface);
-  color: var(--app-muted);
-  cursor: pointer;
-  font-size: var(--font-sm);
-  transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
-}
-
-.system-tabs button.is-active {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-}
-
-.glass-workspace .rail.glass-local-scene {
-  padding-inline: 12px;
-}
 .grant-toolbar button { border-radius: var(--radius-pill); min-height: 44px; }
 @media (max-width: 670px) {
   .glass-workspace .datebox.glass-local-scene { flex-wrap: wrap; }
-  .glass-workspace .rail .glass-local-nav { mask-image: none; }
 }
-.glass-workspace .rail .glass-local-nav { padding: 4px; border-radius: 20px; }
-.glass-workspace .rail .glass-local-nav button,
-.glass-content-tabs button { border-radius: var(--radius-pill); min-height: 44px; }
-.glass-workspace .rail .glass-local-nav button:not(.selected),
-.glass-content-tabs button:not(.is-active) { background: transparent; }
-.glass-workspace .rail .glass-local-nav button:hover,
-.glass-content-tabs button:hover { background: var(--color-accent-soft); }
 .glass-workspace .controlbody .m-field { min-width: 0; width: 100%; }
 .glass-workspace .controlbody .m-field select { width: 100%; max-width: 100%; }
 .glass-workspace .metric { border-radius: 24px; }

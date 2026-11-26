@@ -6,9 +6,6 @@ import { fileURLToPath } from 'node:url'
 import { isTabNavigationKey, nextTabIndex } from './tabs-navigation.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const analysisSource = readFileSync(join(here, 'views', 'AnalysisView.vue'), 'utf8')
-const operationsSource = readFileSync(join(here, 'views', 'OperationsView.vue'), 'utf8')
-const sceneSource = readFileSync(join(here, 'views', 'SceneView.vue'), 'utf8')
 
 test('ArrowRight 与 ArrowDown 前进一个并在末尾回绕到 0', () => {
   assert.equal(nextTabIndex(0, 'ArrowRight', 4), 1)
@@ -80,51 +77,25 @@ test('isTabNavigationKey 只认四个方向键与 Home / End', () => {
   }
 })
 
-const VIEWS = [
-  { name: 'AnalysisView', source: analysisSource, prefix: 'analysis' },
-  { name: 'OperationsView', source: operationsSource, prefix: 'ops' },
-  { name: 'SceneView', source: sceneSource, prefix: 'automation' },
-]
+const tabsSource = readFileSync(join(here, 'components', 'ui', 'WorkspaceTabs.vue'), 'utf8')
 
-for (const view of VIEWS) {
-  test(`${view.name} 真正使用共享的 tabs-navigation helper`, () => {
-    assert.ok(
-      view.source.includes("from '../tabs-navigation.js'"),
-      '必须引用共享的 tabs-navigation 模块',
-    )
-    assert.ok(view.source.includes('nextTabIndex('), '必须调用 nextTabIndex 计算目标索引')
-    assert.ok(view.source.includes('isTabNavigationKey('), '必须用 isTabNavigationKey 判定导航键')
-    assert.ok(view.source.includes('nextTick('), '切换后要等一个 tick 再移动焦点')
-  })
+test('共享侧栏声明 tab 语义、键盘导航和焦点管理', () => {
+  for (const token of ['role="tablist"', 'role="tab"', ':aria-orientation=', ':aria-controls=', ':aria-selected=', ':tabindex=', '@keydown=', 'isTabNavigationKey(', 'nextTabIndex(', 'event.preventDefault()', 'await nextTick()', '.focus(']) {
+    assert.ok(tabsSource.includes(token), token)
+  }
+})
 
-  test(`${view.name} 的 tab 具备完整的 ARIA 关联`, () => {
-    assert.ok(view.source.includes('role="tablist"'), 'tablist 角色不能丢')
-    assert.ok(view.source.includes('role="tab"'), 'tab 角色不能丢')
-    assert.ok(view.source.includes('role="tabpanel"'), '内容区必须声明 tabpanel')
-    assert.ok(
-      view.source.includes(`:aria-controls="\`${view.prefix}-panel-`),
-      '每个 tab 都要用 aria-controls 指向对应面板',
-    )
-    assert.ok(
-      view.source.includes(`:aria-labelledby="\`${view.prefix}-tab-`),
-      '面板要用 aria-labelledby 指向当前 tab',
-    )
-    assert.ok(
-      view.source.includes(`:id="\`${view.prefix}-tab-`),
-      '每个 tab 都要有稳定 id',
-    )
-    assert.ok(
-      view.source.includes(':tabindex='),
-      'roving tabindex 必须存在',
-    )
-  })
-
-  test(`${view.name} 在 tablist 上监听键盘并阻止默认滚动`, () => {
-    assert.ok(view.source.includes('@keydown='), 'tablist 必须监听 keydown')
-    assert.ok(
-      view.source.includes('event.preventDefault()'),
-      '命中导航键时要阻止页面横向滚动',
-    )
-    assert.ok(view.source.includes('.focus()'), '切换后要把焦点移到新的 tab')
+for (const [name, prefix] of [
+  ['AnalysisView', 'analysis'], ['OperationsView', 'ops'], ['SceneView', 'automation'],
+  ['FieldOpsView', 'field'], ['VisionView', 'vision'], ['SystemView', 'system'],
+]) {
+  test(name + ' 使用共享侧栏并关联内容面板', () => {
+    const source = readFileSync(join(here, 'views', name + '.vue'), 'utf8')
+    assert.ok(source.includes('<template #navigation>'))
+    assert.ok(source.includes('id-prefix="' + prefix + '"'))
+    assert.ok(source.includes('role="tabpanel"'))
+    assert.ok(source.includes(':id="`' + prefix + '-panel-'))
+    assert.ok(source.includes(':aria-labelledby="`' + prefix + '-tab-'))
+    assert.ok(!source.includes('role="tablist"'))
   })
 }

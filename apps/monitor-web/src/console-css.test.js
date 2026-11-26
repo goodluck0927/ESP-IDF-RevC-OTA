@@ -100,8 +100,8 @@ test('面板栅格不改变按钮内部的排布方式', () => {
 })
 
 test('侧栏当前项具有完整的背景与文字选中态', () => {
-  const rules = rulesOf(readFileSync(join(here, 'views', 'Dashboard.vue'), 'utf8'))
-  const selected = rules.find(rule => rule.selector === '.rail nav button.selected')
+  const rules = rulesOf(readFileSync(join(here, 'styles', 'workspace.css'), 'utf8'))
+  const selected = rules.find(rule => rule.selector === '.console-workspace .rail nav button.selected')
   assert.equal(selected?.properties.background, 'var(--app-accent-soft)')
   assert.equal(selected?.properties.color, 'var(--app-accent)')
 })

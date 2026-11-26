@@ -1,7 +1,8 @@
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onMounted, ref } from 'vue'
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
+import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
-import { isTabNavigationKey, nextTabIndex } from '../tabs-navigation.js'
 const EnvironmentTrend = defineAsyncComponent(() => import('../components/EnvironmentTrend.vue'))
 const ReconnectHint = defineAsyncComponent(() => import('../components/ui/ReconnectHint.vue'))
 const ReportView = defineAsyncComponent(() => import('./ReportView.vue'))
@@ -56,23 +57,6 @@ const TABS = [
   { id: 'trend', name: '趋势与异常', icon: 'trend' },
   { id: 'report', name: '报表中心', icon: 'file' },
 ]
-
-// tablist 的 roving tabindex 与方向键导航：只有选中的 tab 可 Tab 到达，
-// 方向键在 tablist 内切换选中项并把焦点带走。
-const tabList = ref(null)
-
-async function onTabKeydown(event) {
-  if (!isTabNavigationKey(event.key)) return
-  // 方向键不应该同时让页面横向滚动。
-  event.preventDefault()
-  const current = TABS.findIndex(item => item.id === tab.value)
-  const target = nextTabIndex(current, event.key, TABS.length)
-  const next = TABS[target]
-  if (!next) return
-  tab.value = next.id
-  await nextTick()
-  tabList.value?.querySelector(`#analysis-tab-${next.id}`)?.focus()
-}
 
 const RANGES = [
   { key: '10m', label: '最近 10 分钟', ms: 10 * 60_000 },
@@ -251,24 +235,12 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="analysis-view">
-    <nav ref="tabList" class="analysis-tabs" role="tablist" aria-label="数据分析子视图" @keydown="onTabKeydown">
-      <button
-        v-for="item in TABS"
-        :key="item.id"
-        :id="`analysis-tab-${item.id}`"
-        type="button"
-        role="tab"
-        class="analysis-tab"
-        :class="{ selected: tab === item.id }"
-        :aria-selected="tab === item.id"
-        :aria-controls="`analysis-panel-${item.id}`"
-        :tabindex="tab === item.id ? 0 : -1"
-        @click="tab = item.id"
-      >
-        <UiIcon :name="item.icon" :size="16" />
-        <span>{{ item.name }}</span>
-      </button>
+  <WorkspaceFrame :title="TABS.find(item => item.id === tab)?.name"
+    description="查看环境读数、设备健康和定时报表。" navigation-title="分析功能">
+    <template #navigation>
+      <WorkspaceTabs v-model="tab" id-prefix="analysis" label="分析功能" :items="TABS" />
+    </template>
+    <template #actions>
       <span class="analysis-sync">
         <span class="pill status-pill" :class="source.connected.value ? 'good' : 'bad'">
           <i class="dot" />{{ source.connected.value ? '实时同步中' : '连接中断' }}
@@ -277,7 +249,7 @@ onMounted(async () => {
         <span v-if="source.stale.value" class="pill status-pill amber"><i class="dot" />离线快照</span>
         <ReconnectHint :connected="source.connected.value" :reconnect="source.reconnect.value" />
       </span>
-    </nav>
+    </template>
 
     <div class="analysis-panels" role="tabpanel" :id="`analysis-panel-${tab}`" :aria-labelledby="`analysis-tab-${tab}`">
     <template v-if="tab === 'trend'">
@@ -460,61 +432,33 @@ onMounted(async () => {
       :now="now"
     />
     </div>
-  </div>
+  </WorkspaceFrame>
 </template>
 
 <style scoped>
-.analysis-view {
-  display: grid;
-  gap: 16px;
-}
 /* tabpanel 包裹层：保持原先「多个面板之间 16px 间距」的排布。 */
 .analysis-panels {
   display: grid;
   gap: 16px;
   min-width: 0;
 }
-.analysis-tabs {
-  display: flex;
-  align-items: center;
+.analysis-panels .emptychart {
+  display: grid;
+  place-content: center;
+  justify-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 10px 14px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-lg);
-  background: var(--app-surface);
+  min-height: 145px;
+  padding: 18px;
+  text-align: center;
+  color: var(--app-meta);
 }
-.analysis-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--app-muted);
-  font-size: 13px;
-  cursor: pointer;
-  transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease, transform 180ms ease;
-}
-.analysis-tab:hover {
-  background: var(--app-hover);
-}
-.analysis-tab:active {
-  transform: scale(0.98);
-}
-.analysis-tab.selected {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-  font-weight: 600;
-}
+.analysis-panels .rulefeedback { margin: 0 18px 8px; font-size: 13px; }
+
 .analysis-sync {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
+  flex-wrap: wrap;
   font-size: 12px;
   color: var(--app-meta);
 }

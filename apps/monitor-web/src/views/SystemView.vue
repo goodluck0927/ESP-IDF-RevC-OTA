@@ -1,8 +1,8 @@
 <script setup>
-import { liquidGlass as vLiquidGlass } from '../liquid-glass'
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
+import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import '../styles/system.css'
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
-import UiIcon from '../components/UiIcon.vue'
 const ObservabilityPanel = defineAsyncComponent(() => import('../components/maturity/ObservabilityPanel.vue'))
 const OtaUpgrade = defineAsyncComponent(() => import('./OtaUpgrade.vue'))
 import { api, session } from '../stores/session'
@@ -47,6 +47,20 @@ const DEFAULT_SETTINGS = {
 
 const activeTab = ref('roles')
 const showOta = computed(() => Boolean(session.user) && session.role === 'admin')
+const systemTabs = computed(() => [
+  { id: 'roles', name: '角色与权限', icon: 'shield' },
+  { id: 'audit', name: '审计日志', icon: 'file' },
+  { id: 'webhooks', name: 'Webhook', icon: 'nodes' },
+  { id: 'settings', name: '系统设置', icon: 'settings' },
+  { id: 'selfcheck', name: '系统自检', icon: 'gauge' },
+  { id: 'flags', name: '功能开关', icon: 'power' },
+  { id: 'governance', name: '系统治理', icon: 'database' },
+  ...(showOta.value ? [{ id: 'ota', name: 'OTA 升级', icon: 'download' }] : []),
+  { id: 'maturity', name: '成熟度监控', icon: 'activity' },
+])
+watch(showOta, allowed => {
+  if (!allowed && activeTab.value === 'ota') activeTab.value = 'roles'
+})
 const activeSystemSection = ref('')
 const roles = ref(ROLES)
 const audit = ref([])
@@ -380,29 +394,12 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="panel">
-    <div class="panelhead">
-      <div>
-        <h2>系统管理</h2>
-        <p>当前角色：{{ currentRole?.name || '管理员' }} · 用户、审计、Webhook 与设置</p>
-      </div>
-      <UiIcon name="settings" :size="18" />
-    </div>
-
-    <div v-liquid-glass class="glass-local-scene glass-content-tabs">
-      <span class="glass-material" aria-hidden="true"></span>
-      <div class="system-tabs glass-tab-scroll" role="tablist" aria-label="系统管理视图切换">
-        <button type="button" role="tab" :aria-selected="activeTab === 'roles'" :class="{ 'is-active': activeTab === 'roles' }" @click="activeTab = 'roles'">角色与权限</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'audit'" :class="{ 'is-active': activeTab === 'audit' }" @click="activeTab = 'audit'">审计日志</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'webhooks'" :class="{ 'is-active': activeTab === 'webhooks' }" @click="activeTab = 'webhooks'">Webhook</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'settings'" :class="{ 'is-active': activeTab === 'settings' }" @click="activeTab = 'settings'">系统设置</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'selfcheck'" :class="{ 'is-active': activeTab === 'selfcheck' }" @click="activeTab = 'selfcheck'">系统自检</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'flags'" :class="{ 'is-active': activeTab === 'flags' }" @click="activeTab = 'flags'">功能开关</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'governance'" :class="{ 'is-active': activeTab === 'governance' }" @click="activeTab = 'governance'">系统治理</button>
-        <button v-if="showOta" type="button" role="tab" :aria-selected="activeTab === 'ota'" :class="{ 'is-active': activeTab === 'ota' }" @click="activeTab = 'ota'">OTA 升级</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'maturity'" :class="{ 'is-active': activeTab === 'maturity' }" @click="activeTab = 'maturity'">成熟度监控</button>
-      </div>
-    </div>
+  <WorkspaceFrame :title="systemTabs.find(item => item.id === activeTab)?.name"
+    description="管理角色、审计、系统设置和固件升级。" navigation-title="系统功能">
+    <template #navigation>
+      <WorkspaceTabs v-model="activeTab" id-prefix="system" label="系统功能" :items="systemTabs" />
+    </template>
+  <section class="workspace-module panel" role="tabpanel" :id="`system-panel-${activeTab}`" :aria-labelledby="`system-tab-${activeTab}`">
 
     <p v-if="backendError" class="m-notice warning" role="status">系统服务：{{ backendError }}</p>
     <p v-if="error" class="m-notice warning" role="alert">{{ error }}</p>
@@ -710,6 +707,7 @@ onMounted(async () => {
       </p>
     </div>
   </section>
+  </WorkspaceFrame>
 </template>
 
 <style scoped>

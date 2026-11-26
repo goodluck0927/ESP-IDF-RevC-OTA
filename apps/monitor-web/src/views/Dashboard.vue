@@ -1,4 +1,5 @@
 <script setup>
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
 import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
@@ -591,9 +592,8 @@ onUnmounted(() => {
 })
 </script>
 <template>
-  <div class="workspace glass-workspace">
-    <aside class="rail glass-local-scene">
-      <div class="navtitle">监控功能</div>
+  <WorkspaceFrame class="glass-workspace" navigation-title="监控功能">
+    <template #navigation>
       <nav ref="railNav" v-liquid-glass class="glass-surface glass-local-nav" aria-label="监控功能导航">
         <button
           v-for="p in pages"
@@ -609,10 +609,9 @@ onUnmounted(() => {
           <UiIcon v-else-if="current === p.id" class="push" name="chevron" :size="12"/>
         </button>
       </nav>
-    </aside>
-
-    <main class="content">
-      <div class="heading">
+    </template>
+    <template #heading>
+      <header class="workspace-heading heading">
         <div>
           <h1>{{ page.name }}</h1>
           <p>{{ page.description }}</p>
@@ -633,7 +632,8 @@ onUnmounted(() => {
           </button>
           <button class="m-button small" @click="openGuide"><UiIcon name="info" :size="13"/>接入说明</button>
         </div>
-      </div>
+      </header>
+    </template>
 
       <div v-if="error || !network.online || stale" class="connbanner" role="status">
         <span class="connbanner-icon"><UiIcon name="wifi" :size="18"/></span>
@@ -898,8 +898,7 @@ onUnmounted(() => {
         </span>
         <span>本次服务运行已接收 {{ reports }} 条回报</span>
       </footer>
-    </main>
-  </div>
+  </WorkspaceFrame>
 
   <Transition name="toast">
     <aside v-if="toast.show" class="toast" :class="toast.tone" role="status" aria-live="polite">
@@ -951,25 +950,13 @@ onUnmounted(() => {
 
 <style>
 .m-field { display: grid; gap: 7px; font-size: 13px; }
-.workspace { display: grid; grid-template-columns: 202px minmax(0, 1fr); min-height: 100vh; }
-.rail { display: flex; flex-direction: column; border-right: 1px solid var(--color-border); padding: 28px 14px 21px; background: var(--color-bg-surface-2); }
-.navtitle { color: var(--app-meta); font-size: 12px; padding: 0 12px 10px; }
-.rail nav { display: grid; gap: 4px; position: relative; }
-.rail nav button { display: flex; align-items: center; text-align: left; gap: 10px; min-height: 44px; padding: 10px 12px; border-radius: 7px; background: transparent; color: var(--app-muted); transition: background-color 160ms ease, color 160ms ease, transform 160ms ease; }
-.rail nav button:hover { background: var(--color-bg-surface-3); }
-.rail nav button.selected { position: relative; color: var(--app-accent); background: var(--app-accent-soft); }
-.rail nav button.selected::before { content: ''; position: absolute; left: 0; width: 3px; height: 22px; border-radius: 0 3px 3px 0; background: var(--app-accent); }
-.rail nav button:active { transform: scale(.98); }
 .push, .counter { margin-left: auto; }
 .counter { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; color: var(--status-delay-fg); background: var(--status-delay-bg); }
-.content { min-width: 0; padding: 22px clamp(16px, 2.4vw, 40px) 14px; }
 .heading, .livebar, .panelhead, .panelnote, .foot, .datebox, .output, .chartfilters, .listrow { display: flex; align-items: center; }
 .heading, .livebar, .panelhead, .output, .foot { justify-content: space-between; gap: 12px; }
 .datebox, .foot, .livebar, .panelhead p, .heading p, .m-field, .chartfilters label, .panelnote, .blank, .listrow small, .connlabel { color: var(--app-muted); }
 .livebar, .foot, .datebox, .connlabel { font-size: 12px; }
 .heading { margin: 26px 0 24px; }
-.heading h1 { font-size: clamp(22px, 2.3vw, 29px); font-weight: 650; letter-spacing: -.02em; }
-.heading p { font-size: 13px; margin-top: 5px; }
 .datebox { gap: 12px; }
 .connlabel { white-space: nowrap; }
 .connbanner { display: flex; align-items: center; gap: 12px; border: 1px solid var(--app-border); background: var(--color-bg-surface-3); border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
@@ -1091,24 +1078,13 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
 .dialognote svg { flex: none; color: var(--app-accent); }
 .dialogfoot { display: flex; justify-content: flex-end; margin-top: 16px; }
 @media (max-width: 1120px) {
-  .workspace { grid-template-columns: 170px minmax(0, 1fr); }
-  .rail { padding-inline: 10px; }
   .metrics { gap: 8px; }
   .metric-card { padding: 13px !important; }
-  .content { padding-inline: 17px; }
   .panels.overview { grid-template-columns: minmax(0, 1fr) 215px; }
   .datebox { gap: 7px; }
   .chartfilters { gap: 4px; }
 }
 @media (max-width: 860px) {
-  .workspace { display: block; }
-  .rail { position: static; height: auto; display: block; padding: 12px 16px 8px; border-right: 0; border-bottom: 1px solid var(--app-border); }
-  .navtitle { display: none; }
-  .rail nav { display: flex; gap: 4px; overflow-x: auto; scroll-snap-type: x proximity; overscroll-behavior-x: contain; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent); padding-bottom: 3px; }
-  .rail nav button { min-height: 44px; padding: 10px 12px; white-space: nowrap; font-size: 13px; scroll-snap-align: start; transition: background-color 180ms ease, color 180ms ease, transform 180ms ease; }
-  .rail nav button.selected::before, .rail nav::-webkit-scrollbar { display: none; }
-  .rail nav button > .push { display: none; }
-  .content { padding-top: 12px; }
   .heading { margin: 17px 0 10px; }
   .metric-value strong { font-size: 25px !important; }
 }
@@ -1124,15 +1100,12 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
   .controlbody .relay-actions { grid-column: 1 / -1; }
   .controlbody .feedback { grid-column: 1 / -1; margin: 0; }
   .datebox .datetext { display: none; }
-  .content { padding-inline: 12px; }
   .livebar span:last-child { font-size: 11px; }
   .chartfilters label { font-size: 10px; }
   .foot { flex-wrap: wrap; }
   .metric-card { padding: 10px !important; }
   .metric-bottom { min-height: 18px !important; }
   .metric-value { margin: 3px 0 !important; }
-  .rail nav svg { width: 14px; }
-  .rail nav button { gap: 4px; }
   .metric-caption { font-size: 10px !important; }
   .datebox .m-button { white-space: nowrap; }
   th, td { padding: 8px 10px; }
@@ -1319,7 +1292,7 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
   .toast { top: 12px; right: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace, .page-enter, .status-pill.good .dot, .device-row, .table-row-enter-active,
+  .page-enter, .status-pill.good .dot, .device-row, .table-row-enter-active,
   .table-row-leave-active, .toast-enter-active, .toast-leave-active, .dialoghead { animation: none; transition: none; }
 }
 </style>

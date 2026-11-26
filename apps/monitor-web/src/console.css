@@ -174,7 +174,7 @@ small {
 
 /* 切换内容和状态反馈采用一次性动效，首帧保持可读。 */
 @media (prefers-reduced-motion: no-preference) {
-  .app-shell > :is(.workspace-view, .panel, .analysis-view) {
+  .app-shell > .console-workspace > .workspace-content {
     animation: content-appear 160ms ease-out;
   }
 
