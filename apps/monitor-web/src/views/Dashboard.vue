@@ -226,7 +226,7 @@ function navigate(id) {
   current.value = id
   window.scrollTo({ top: 0, behavior: 'instant' })
   nextTick(() => {
-    railNav.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' })
+    railNav.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   })
 }
 watch(() => props.hasAnalysisWorkspace, available => {
@@ -594,7 +594,7 @@ onUnmounted(() => {
 <template>
   <WorkspaceFrame class="glass-workspace" navigation-title="监控功能">
     <template #navigation>
-      <nav ref="railNav" v-liquid-glass class="glass-surface glass-local-nav" aria-label="监控功能导航">
+      <nav ref="railNav" class="rail-links" aria-label="监控功能导航">
         <button
           v-for="p in pages"
           :key="p.id"
