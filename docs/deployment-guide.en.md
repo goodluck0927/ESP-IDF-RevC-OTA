@@ -2,7 +2,19 @@
 
 Language / 语言 · [简体中文](部署说明书.md) · **English**
 
-Choose the **Windows local demo** to build and sign in to the console on one computer without devices. For shared access, choose the **Ubuntu team deployment**. The web host serves the web app over HTTPS and the monitoring service host runs the console backend. Connect an existing OTA authority or install one on the monitoring service host. Acceptance checks are read-only. For device updates, see the [OTA Upgrade Manual](ota-upgrade-manual.en.md).
+Choose the **Windows local demo** to build and sign in to the console on one computer without devices. For shared access, choose the **Ubuntu team deployment**. The web host serves the web app over HTTPS and the monitoring service host runs the console backend. Connect an existing OTA authority or install one on the monitoring service host. Start with the read-only acceptance checks. For device updates, see the [OTA Upgrade Manual](ota-upgrade-manual.en.md).
+
+## Deployment order
+
+| Situation | Follow these steps |
+| --- | --- |
+| Local trial | [Prerequisites](#1-prerequisites) → [Windows local demo](#2-windows-local-demo) → [User guide](project-user-guide.en.md) |
+| First Ubuntu installation | [Hosts and release packages](#3-plan-the-ubuntu-hosts-and-build-the-release-packages) → [Monitoring and OTA services](#4-install-the-monitoring-service-and-optional-ota-service) → [Web files and nginx](#5-install-static-files-and-nginx-on-the-web-host) → [Read-only acceptance](#6-ubuntu-read-only-acceptance-checks) |
+| Connect devices | [EMQX](#emqx-mqtt-deployment) → [C3 build and flash](../firmware/c3/README.en.md) → [Relay firmware and connection](../firmware/esp8266-relay/README.en.md) → [Register devices and rules](project-user-guide.en.md) |
+| Add a database or vision service | [PostgreSQL initialization and recovery](#postgresql) · [YOLO deployment, calibration and four-state checks](#yolo-lamp-detection) |
+| Maintain a live installation | [Upgrade and rollback](#7-upgrade-and-rollback) · [Troubleshooting](#8-troubleshooting) · [Firmware OTA](ota-upgrade-manual.en.md) |
+
+Prepare the selected database before starting the OTA service in Section 4.3. Before connecting devices, verify DNS, network access, and certificate trust from each service host. Follow the dedicated acceptance steps for relay operation and firmware updates.
 
 ## 1. Prerequisites
 
@@ -53,16 +65,17 @@ Write-Host (Join-Path $env:CONSOLE_STATE_DIR 'admin.password')
 | Browser → Web host | `https://<web-host>/` | nginx redirects `80` to `443`, serves static files, and proxies `/api/`. The browser uses the web certificate's trust chain. |
 | Web host → Monitoring service host | `http://<monitor-private-ip>:5173` | Python console backend. This example uses an isolated network and a firewall rule allowing only the web host to reach the port. |
 | Monitoring service host → OTA service host | `https://<ota-host>:8433` | Optional. Verify using the OTA CA. Allow the actual listening port from authorized clients. |
-| OTA service host → Database host | `<db-host>:5432` | Optional PostgreSQL storage. Cross-host connections verify TLS and the server name. See the [migration and recovery runbook](postgresql-migration-plan.en.md). |
+| OTA service host → Database host | `<db-host>:5432` | Optional PostgreSQL storage. Cross-host connections verify TLS and the server name. See the [PostgreSQL setup and recovery](#postgresql). |
 | Monitoring service host → GPU inference host | `https://<gpu-host>:8765/predict` | Optional lamp detection over mutual TLS. Camera RTSP settings reside on the monitoring service host. |
 | C3 gateway and telemetry receivers → EMQX | `mqtts://<mqtt-host>:8883` | Telemetry and status requests. For relay connections on an isolated network, see [EMQX MQTT deployment](#emqx-mqtt-deployment). |
 
 `server.py` serves HTTP. When the connection between the hosts requires encryption, deploy a trusted TLS reverse proxy on the monitoring service host and bind Python to loopback. Use the repository nginx template's HTTPS upstream on the web host. Set `proxy_ssl_name` to match the certificate, enable `proxy_ssl_server_name on` for DNS hostnames, and configure the CA file and `proxy_ssl_verify on`. The OTA service uses its own HTTPS trust chain. The example colocates the monitoring and OTA services. For separate hosts, follow Section 4.2 on the OTA service host and the other steps in Section 4 on the monitoring service host. Create `/opt/revc-app/current` separately on the OTA service host from the source archive and install its Node dependencies there. The OTA service only needs the source archive. Run the OTA and monitoring systemd commands in Section 4.3 on their respective hosts.
 
-Run the following from the repository root in a fresh shell on the Ubuntu build host. The nginx template generated below replaces site-specific hosts in the checkout copy with reserved example names. Package the source and `dist` from the same Git commit. Record the commit, release ID, and both SHA-256 hashes.
+Run the following from the repository root in a fresh shell on the Ubuntu build host. Use a clean checkout of the intended commit if the initial status check detects local changes. The nginx template generated below replaces site-specific hosts in the checkout copy with reserved example names. Package the source and `dist` from the same Git commit. Record the commit, release ID, and both SHA-256 hashes.
 
 ```sh
 set -eu
+test -z "$(git status --porcelain)"
 npm ci
 npm run typecheck
 npm test
@@ -99,11 +112,24 @@ tar -czf "$PACKAGE_DIR/revc-web-dist.tar.gz" -C "$PWD/apps/monitor-web" dist \
     grep -Fx "$member" "$PACKAGE_DIR/revc-web-dist.contents" || exit 1
   done
 ) || exit 1
-sha256sum "$PACKAGE_DIR/revc-code.tar.gz" "$PACKAGE_DIR/revc-web-dist.tar.gz"
+(
+  cd "$PACKAGE_DIR"
+  for archive in revc-code.tar.gz revc-web-dist.tar.gz; do
+    sha256sum "$archive" > "$archive.sha256"
+    sha256sum -c "$archive.sha256"
+  done
+) || exit 1
 printf 'Packages: %s\n' "$PACKAGE_DIR"
 ```
 
 Transfer both archives to the monitoring service host, the static archive to the web host, and the source archive to a separate OTA service host if used with SCP or an equivalent tool. On each receiving host, use a directory writable only by the deployment account. Check hashes and list archive contents first, then run the extraction commands from that directory. The static archive contains `dist/` and `nginx-revc-web.conf`. The source archive includes the OTA and device registry templates under `config-templates/`. Stop if verification fails.
+
+Transfer each archive with its matching `.sha256` file. In the restricted receiving directory, run the checks for the packages that host received.
+
+```sh
+sha256sum -c revc-code.tar.gz.sha256
+sha256sum -c revc-web-dist.tar.gz.sha256
+```
 
 The source archive includes the bilingual license at its root. The static archive includes it at `dist/LICENSE`. Include the project license with standalone distributions of project firmware, tools, or YOLO deployment materials. Keep the license notices supplied with third-party components. [LICENSE](../LICENSE)
 
@@ -150,7 +176,20 @@ sudo install -d -m 0750 -o root -g revc-ota /etc/revc-ota
 sudo install -d -m 0750 -o revc-ota -g revc-ota /var/lib/revc-ota /var/lib/revc-ota/artifacts
 ```
 
-Copy the templates to `/etc/revc-ota/` as `server.json` and `devices.json`. Remove `_comment` from both JSON files and use absolute paths. With SQLite, the service account needs write access to the parent of `db_path`. For a migrated PostgreSQL database, replace `db_path` with `postgres_url_file` and follow the [PostgreSQL migration plan](postgresql-migration-plan.en.md). Both backends require write access to `artifact_dir` and read access to service configuration, tokens, registry, and TLS files. The service token needs at least 32 characters. Give each device a unique device token of at least 24 characters. Register the actual compatibility targets and partition layouts. [OTA service template](../config-templates/monitor-server.json) · [Device registry template](../config-templates/devices.json)
+On a dedicated OTA host, unpack the source archive into a new release directory and create `current` on the first installation. Continue with the OTA configuration and unit in this section. On a host that already has the monitoring service, reuse the release created in 4.1.
+
+```sh
+set -eu
+RELEASE_ID='replace-with-release-id'
+APP_RELEASE="/opt/revc-app/releases/$RELEASE_ID"
+sudo install -d -m 0755 -o "$(id -un)" "$APP_RELEASE"
+tar -xzf revc-code.tar.gz -C "$APP_RELEASE" --no-same-owner
+sudo ln -s "$APP_RELEASE" /opt/revc-app/current
+```
+
+Copy the templates to `/etc/revc-ota/` as `server.json` and `devices.json`. Remove `_comment` from both JSON files and use absolute paths. With SQLite, the service account needs write access to the parent of `db_path`. For a migrated PostgreSQL database, replace `db_path` with `postgres_url_file` and follow the [PostgreSQL setup and recovery](#postgresql). Both backends require write access to `artifact_dir` and read access to service configuration, tokens, registry, and TLS files. The service token needs at least 32 characters. Give each device a unique device token of at least 24 characters. Register the actual compatibility targets and partition layouts. [OTA service template](../config-templates/monitor-server.json) · [Device registry template](../config-templates/devices.json)
+
+Create `service_token_file` with one strong random token. Grant `root:revc-ota` read access and mode `0640` on the OTA host. Install the same token in `OTA_SERVICE_TOKEN_FILE` on the monitoring service host with the monitoring service group and mode `0640`. Keep device tokens separate and provision each one through the C3 maintenance flow. Grant the OTA account access to the registry and TLS files and check directory traversal permissions. [C3 configuration](../firmware/c3/README.en.md)
 
 For direct TLS, set `listen_host` to an address on the OTA service host reachable by authorized clients, `listen_port` to `8433`, and `public_url` to `https://<ota-host>:8433` with a hostname covered by the certificate and reachable by devices. Set `tls_cert_file` and `tls_key_file`. The template ports are examples. Match them to the actual endpoint. You can omit the optional `mqtt_config_file` for a first install.
 
@@ -193,11 +232,18 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
+On the OTA service host, run the following for a new installation after the selected database is ready. For migration or recovery, use the PostgreSQL read and write gates.
+
 ```sh
 sudo systemctl daemon-reload
-# Run the next two lines only if you installed a local OTA service.
 sudo systemctl enable --now revc-ota.service
 sudo systemctl is-active revc-ota.service
+```
+
+On the monitoring service host, start the console backend.
+
+```sh
+sudo systemctl daemon-reload
 sudo systemctl enable --now revc-console.service
 sudo systemctl is-active revc-console.service
 ```
@@ -261,7 +307,7 @@ curl --cacert /path/to/ota-ca.pem -si 'https://<ota-host>:8433/device/v1/ota/man
 
 ## 7. Upgrade and rollback
 
-1. Record the live `current` targets, release hashes, and service settings. Back up the console state, private configuration, and systemd and nginx settings. If OTA is installed, also back up SQLite and the artifacts directory. Stop the relevant writers in a maintenance window and take a consistent snapshot of the database and artifacts. For PostgreSQL, follow the [migration and restore plan](postgresql-migration-plan.en.md). Copying an open SQLite main file can miss data from the WAL. Check that the backup restores in an isolated environment.
+1. Record the live `current` targets, release hashes, and service settings. Back up the console state, private configuration, and systemd and nginx settings. If OTA is installed, also back up SQLite and the artifacts directory. Stop the relevant writers in a maintenance window and take a consistent snapshot of the database and artifacts. For PostgreSQL, follow the [PostgreSQL setup and recovery](#postgresql). Copying an open SQLite main file can miss data from the WAL. Check that the backup restores in an isolated environment.
 2. Extract the release, install dependencies, and run preliminary checks in a new release directory. Keep the previous release and the separate state directories. For a frontend-only update, switch `current` on the web host. For an update to both hosts, check the compatibility of the old and new APIs and state formats before switching both during the maintenance window. Retain applicable old hashed `assets/` for already-open tabs.
 3. Switch `current` atomically via a temporary symlink in the same directory. This example is for the web host. Verify that the target contains `dist/index.html` and that the temporary link name is free. Use the same approach for `/opt/revc-app/current` on the monitoring service host and restart affected backend services. Reload systemd configuration when unit files change.
 
@@ -285,6 +331,251 @@ curl --cacert /path/to/ota-ca.pem -si 'https://<ota-host>:8433/device/v1/ota/man
 | `401` or `403` | Check sign-in, cookies, permissions, same-origin Origin, write requests' `X-Console-CSRF` header, and admin two-step verification. |
 | OTA `503` or TLS validation failure | Check the address, port, certificate SAN, CA, system clock, token file permissions, and OTA service logs. Repair the trust chain and retest. |
 | No live readings or device controls are unavailable | This is expected with an empty configuration. For connected devices, check broker TLS, authorized topics, bindings, data freshness, and device reports. |
+
+## PostgreSQL
+
+This section covers the database behind `monitor-server`. Console accounts, rules and camera settings stay in `CONSOLE_STATE_DIR`. The OTA images stay in `artifact_dir`, which must be backed up at the same freeze point as the database. Keep exactly one writable OTA service instance during a migration or recovery.
+
+| Situation | Procedure |
+| --- | --- |
+| New installation using SQLite | Keep `db_path` and follow [Install the optional OTA service](#42-install-the-ota-service-optional). The service initializes SQLite on startup. |
+| New installation using PostgreSQL | Prepare the database roles and an empty UTF-8 target in 9.1. Initialize it with an empty SQLite v2 snapshot in 9.2, grant runtime access in 9.3, and verify the service in 9.6. |
+| Existing SQLite service | Complete 9.1–9.3, then reopen traffic using 9.6. Record the freeze and first-write times. |
+| Existing PostgreSQL service | Use 9.5 for backup and restore. Use 9.4 to choose evidence-preserving rollback steps if cutover fails. |
+
+### 9.1 Ubuntu prerequisites and roles
+
+On a fresh Ubuntu database host, install the distribution PostgreSQL package. For an existing instance, continue with configuration and connection checks. Locate the active configuration files and back them up before editing.
+
+```sh
+sudo apt update
+sudo apt install postgresql
+sudo systemctl enable --now postgresql
+sudo -u postgres psql -d postgres -X -c 'SHOW config_file' -c 'SHOW hba_file'
+```
+
+Set the private listening address and TLS in the instance's `postgresql.conf`. Install the certificate chain and private key with permissions that let the database process read them. Replace the example address and paths.
+
+```ini
+listen_addresses = 'localhost,<db-private-ip>'
+ssl = on
+ssl_cert_file = '/secure/path/postgres-server.crt'
+ssl_key_file = '/secure/path/postgres-server.key'
+```
+
+Authorize the actual databases, roles and client addresses in `pg_hba.conf`. Place the rules before any broader matching rules. Add separate rules for the recovery database and restrict network access and the firewall to these clients.
+
+```text
+hostssl revc_ota revc_runtime <ota-host-address>/32 scram-sha-256
+hostssl revc_ota revc_owner   <maintenance-host-address>/32 scram-sha-256
+```
+
+Use `/128` for a single IPv6 address. Restart the active instance in the maintenance window after changing its listening address, then follow the role and connection checks below. Use the same address in both rules if the authorized maintenance tools run on the OTA host.
+
+- **Database host.** Enable PostgreSQL TLS and limit network access to the OTA service host and authorized import and backup hosts. Configure `hostssl` and SCRAM authentication in `pg_hba.conf` for the relevant sources, databases, and roles. Issue a certificate that covers the connection hostname and install the full certificate chain. Verify DNS, connectivity, certificate trust, and hostname matching from the actual client hosts first.
+- **OTA service host.** Run `npm ci` in the full release directory at `/opt/revc-app/current` with the Node.js and npm versions required by the repository. Keep `tsx` and verify that `better-sqlite3` loads on the host. Prepare `sqlite3`, the PostgreSQL client tools, GNU `tar`, and `sha256sum`. Use a `pg_dump` major version at least as new as the source server, use the matching `pg_restore` version, and restore to the same server major version or a compatible version tested in rehearsal.
+- **Separate identities.** `revc_owner` owns the database and handles import, backup, restore, and grants. `revc_runtime` is the application login. It needs neither superuser or database-creation privileges nor membership in the owner role. Run the role creation example as an administrator on the database host and enter each role's password at the prompt. For existing roles, verify attributes and memberships before reuse.
+
+```sh
+sudo -u postgres psql -d postgres -X -v ON_ERROR_STOP=1 <<'SQL'
+SET password_encryption TO 'scram-sha-256';
+CREATE ROLE revc_owner LOGIN;
+CREATE ROLE revc_runtime LOGIN;
+\password revc_owner
+\password revc_runtime
+SQL
+```
+
+Create a dedicated empty UTF-8 database on the database host. The example uses `revc_ota` for import. For recovery, set `revc_db` to `revc_ota_recovery` and run this database creation block again. A fresh database lets the importer check the target and avoids overwriting an existing database during restore.
+
+```sh
+set -eu
+revc_db=revc_ota
+sudo -u postgres psql -d postgres -X -v ON_ERROR_STOP=1 -v revc_db="$revc_db" <<'SQL'
+CREATE DATABASE :"revc_db" OWNER revc_owner ENCODING 'UTF8' TEMPLATE template0;
+REVOKE ALL ON DATABASE :"revc_db" FROM PUBLIC;
+SQL
+sudo -u postgres psql -d "$revc_db" -X -v ON_ERROR_STOP=1 \
+  -c 'REVOKE CREATE ON SCHEMA public FROM PUBLIC'
+```
+
+- **Node.js connection files.** Prepare the owner file at `/etc/revc-ota/private/postgres-owner.url` and the runtime file at `/etc/revc-ota/postgres-app.url`. Each file contains one `postgresql://<user>:<encoded-password>@<db-host>:5432/<database>` URL with percent-encoded special characters in credentials. Leave out query parameters and fragments. Restrict the owner file to the import operator and the runtime file to authorized maintainers and the OTA service account. Example permissions are `0600` and `root:revc-ota 0640`, respectively. Restrict parent directories as well. Use only file paths in commands and tickets.
+- **CA and libpq.** Node.js verifies certificates for cross-host PostgreSQL connections and uses the local connection policy for loopback addresses. Use a DNS name that matches the certificate for cross-host URLs. If using a private CA, keep its PEM file readable by the Node.js account and under the control of a trusted maintainer. The account running `psql`, `pg_dump`, and `pg_restore` also needs a private `~/.pg_service.conf` and a `0600` password file. Define `revc-import-owner`, `revc-source-owner`, and `revc-restore-owner` with `host`, `port`, `dbname`, `user`, `sslmode=verify-full`, `sslrootcert`, and `passfile`. Point them at the prepared import database, frozen PostgreSQL source, and new recovery database respectively. Add password file entries for the actual connections. Start with `psql --dbname='service=revc-import-owner' -X -c '\conninfo'` under the applicable account to check the target and TLS. Verify libpq connectivity, the cross-host Node.js import, and startup under the runtime role separately.
+
+### 9.2 Decision before stopping writes and Ubuntu import
+
+- **Proceed to the maintenance window** once a representative snapshot import, restore, and application startup have been rehearsed, measured durations meet the window and recovery objectives, and disk can hold the snapshot, artifacts, and new database. Check network access, TLS for both clients, roles, and CA paths in advance. Identify writes through the web proxy, direct device connections, maintenance scripts, background services, and MQTT. Prepare a way to block each path and reconcile or replay its backlog. For in-flight OTA, wait for a terminal status or record the devices, attempt IDs, and report retry limits. Keep the old service writable and reschedule if a critical prerequisite fails.
+- **Confirm that writes are frozen.** Record the UTC freeze time, last verifiable report and telemetry positions, and pending replay range. Block writes through the proxy and direct device endpoint. Stop independent writers and OTA MQTT consumption, drain accepted writes, stop the old `revc-ota.service`, and verify that no other process can update the database or artifacts. If a writer is found during checks, finish fencing it and take a new snapshot and artifact backup.
+
+Run this Bash example on the OTA service host as an operator authorized to read SQLite, the artifacts, and the owner URL file. Create `/var/backups/revc-ota` in advance with write access restricted to the operator. Substitute the actual `db_path` and `artifact_dir` and prepare the release and dependencies using the deployment guide. The SQLite CLI `.backup` creates a standalone snapshot that includes committed WAL data. Also keep the frozen service settings and release version in the restricted backup, and confirm that the import database and snapshot belong to the same cutover.
+
+```sh
+set -eu
+umask 077
+revc_source=/var/lib/revc-ota/ota.sqlite3
+revc_artifacts=/var/lib/revc-ota/artifacts
+revc_owner_url=/etc/revc-ota/private/postgres-owner.url
+revc_snapshot_dir=$(mktemp -d /var/backups/revc-ota/sqlite.XXXXXXXX)
+revc_snapshot="$revc_snapshot_dir/ota-final.sqlite3"
+test -r "$revc_source"
+test -r "$revc_owner_url"
+sqlite3 -batch -bail -readonly "$revc_source" ".backup '$revc_snapshot'"
+revc_integrity=$(sqlite3 -batch -bail -readonly "$revc_snapshot" 'PRAGMA integrity_check;')
+revc_fk_errors=$(sqlite3 -batch -bail -readonly "$revc_snapshot" 'PRAGMA foreign_key_check;')
+test "$revc_integrity" = ok
+test -z "$revc_fk_errors"
+tar -C "$(dirname "$revc_artifacts")" -czf "$revc_snapshot_dir/artifacts.tar.gz" "$(basename "$revc_artifacts")"
+(cd "$revc_snapshot_dir" && sha256sum ota-final.sqlite3 artifacts.tar.gz > SHA256SUMS)
+printf 'Snapshot and artifact backup: %s\n' "$revc_snapshot_dir"
+cd /opt/revc-app/current
+# Private CA only. Omit this export when the Node.js default trust store suffices.
+export NODE_EXTRA_CA_CERTS=/etc/revc-ota/postgres-ca.pem
+node --import tsx apps/monitor-server/scripts/migrate-sqlite-to-postgres.mjs \
+  "$revc_snapshot" "$revc_owner_url" > "$revc_snapshot_dir/import-report.json"
+cat "$revc_snapshot_dir/import-report.json"
+```
+
+The report includes the schema version, counts and SHA-256 values for the seven tables, and `nextAuditId`. Check the exit status and report. Record elapsed time for import, reconciliation, and artifact backup. If the result is uncertain, check the target state first. Retry only against a fresh dedicated database and retain the frozen snapshot and failure evidence.
+
+For a fresh installation with no existing data or writers, run this from `/opt/revc-app/current` instead of taking the frozen source backup above. Use the owner URL file prepared in 9.1. For a private CA set `NODE_EXTRA_CA_CERTS` before the import as shown above. `openDatabase` creates and closes a new SQLite schema-v2 snapshot. After import step 9.3 grants the runtime role access.
+
+```sh
+set -eu
+umask 077
+revc_init=$(mktemp -d)
+node --import tsx --input-type=module -e '
+  import { openDatabase } from "./apps/monitor-server/src/db.ts";
+  openDatabase(process.argv[1]).close();
+' "$revc_init/empty.sqlite3"
+node --import tsx apps/monitor-server/scripts/migrate-sqlite-to-postgres.mjs \
+  "$revc_init/empty.sqlite3" /etc/revc-ota/private/postgres-owner.url
+```
+
+#### Local Windows rehearsal
+
+On a Windows development machine, run `npm ci` from the repository root. Prepare a SQLite v2 snapshot and separate owner and runtime URL files, each pointing to the same disposable target database with its respective role.
+
+```powershell
+$revcSnapshot = (Resolve-Path -LiteralPath 'C:\revc-backup\ota-final.sqlite3' -ErrorAction Stop).Path
+$revcOwnerUrl = (Resolve-Path -LiteralPath 'C:\revc-private\postgres-owner.url' -ErrorAction Stop).Path
+node --import tsx apps/monitor-server/scripts/migrate-sqlite-to-postgres.mjs "$revcSnapshot" "$revcOwnerUrl"
+if ($LASTEXITCODE -ne 0) { throw 'SQLite to PostgreSQL import failed' }
+```
+
+Apply the runtime grants in 9.3 before starting the local service.
+
+```powershell
+$revcAppUrl = (Resolve-Path -LiteralPath 'C:\revc-private\postgres-app.url' -ErrorAction Stop).Path
+$env:REVC_OTA_POSTGRES_URL_FILE = $revcAppUrl
+try {
+    npm run dev:ota
+    if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL development server failed' }
+} finally {
+    Remove-Item Env:REVC_OTA_POSTGRES_URL_FILE
+}
+```
+
+### 9.3 Grants and production configuration
+
+Have the target database owner apply these grants after import or restore and offline reconciliation. Use `revc-import-owner` for import and set `revc_target_service` to `revc-restore-owner` for recovery. Verify which database the libpq service name points to before running the block. Substitute the runtime role name in the SQL if it differs.
+
+```sh
+set -eu
+revc_target_service=revc-import-owner
+psql --dbname="service=$revc_target_service" -X -v ON_ERROR_STOP=1 --single-transaction -f - <<'SQL'
+SELECT current_database() AS revc_target_db \gset
+GRANT CONNECT ON DATABASE :"revc_target_db" TO revc_runtime;
+GRANT USAGE ON SCHEMA public TO revc_runtime;
+GRANT SELECT ON public.revc_schema_version TO revc_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.ota_releases, public.ota_active,
+  public.ota_activations, public.ota_reports, public.audits,
+  public.telemetry_messages, public.device_latest TO revc_runtime;
+GRANT USAGE, SELECT ON SEQUENCE public.audits_id_seq TO revc_runtime;
+SQL
+```
+
+In `/etc/revc-ota/server.json` on the OTA service host, replace `db_path` with `"postgres_url_file": "/etc/revc-ota/postgres-app.url"`. Configure exactly one backend. Keep the existing `artifact_dir` for the initial cutover and verify read/write access for the OTA service account. Retain the production HTTPS, service token, and device registry settings. If the database uses a private CA, add this environment setting in a systemd drop-in for `revc-ota.service`. Run `sudo systemctl daemon-reload` and use the controlled startup or restart in Section 9.6 so Node.js reads the CA at process startup.
+
+```ini
+[Service]
+Environment=NODE_EXTRA_CA_CERTS=/etc/revc-ota/postgres-ca.pem
+```
+
+### 9.4 Rollback decision
+
+| PostgreSQL state after the freeze | Action |
+| --- | --- |
+| Write paths stayed closed and the database contains only imported records | Stop the new service. Restore the old release, SQLite configuration, frozen snapshot, and matching artifacts. Keep the originals and restore writable copies. Reopen traffic using Section 9.6. |
+| PostgreSQL accepted a new release, activation, report, telemetry sample, or audit write, or the state is uncertain | Keep writes frozen. Preserve the current PostgreSQL database with artifacts from the same freeze point. Restore to a fresh database using Section 9.5, then reopen traffic using Section 9.6. If rolling back the application version, use a build that supports the restored PostgreSQL schema. |
+
+After any write path or MQTT consumption is enabled, assume new writes may exist until the evidence confirms otherwise. Use PostgreSQL backups for production recovery. The current importer provides no PostgreSQL-to-SQLite recovery procedure.
+
+### 9.5 PostgreSQL backup and restore
+
+Repeat the fencing and drain steps in Section 9.2 and keep the sole writing instance stopped. Run the following on the OTA service host under an operator with access to the backup directory, the artifacts, and the owner connection settings. Confirm that `revc-source-owner` points at the frozen source. Set the actual `artifact_dir` in the example and carry its basename through the restore step. Capture the database archive and artifacts at the same freeze point. Keep the backup, matching service settings, release version, and freeze position in restricted storage.
+
+```sh
+set -eu
+umask 077
+sudo systemctl stop revc-ota.service
+revc_artifacts=/var/lib/revc-ota/artifacts
+revc_backup=$(mktemp -d /var/backups/revc-ota/postgres.XXXXXXXX)
+printf 'Backup directory: %s\n' "$revc_backup"
+cat > "$revc_backup/reconcile.sql" <<'SQL'
+SELECT 'schema_version', version FROM public.revc_schema_version WHERE singleton = 1;
+SELECT 'ota_releases', count(*) FROM public.ota_releases;
+SELECT 'ota_active', count(*) FROM public.ota_active;
+SELECT 'ota_activations', count(*) FROM public.ota_activations;
+SELECT 'ota_reports', count(*) FROM public.ota_reports;
+SELECT 'audits', count(*) FROM public.audits;
+SELECT 'telemetry_messages', count(*) FROM public.telemetry_messages;
+SELECT 'device_latest', count(*) FROM public.device_latest;
+SELECT 'audit_max_id', coalesce(max(id)::text, '(none)') FROM public.audits;
+SELECT 'audit_sequence', last_value, is_called FROM public.audits_id_seq;
+SQL
+psql --dbname='service=revc-source-owner' -X -v ON_ERROR_STOP=1 -At \
+  -f "$revc_backup/reconcile.sql" > "$revc_backup/source-check.txt"
+pg_dump --dbname='service=revc-source-owner' --format=custom --no-acl \
+  --file="$revc_backup/ota.pgcustom"
+pg_restore --list "$revc_backup/ota.pgcustom" > "$revc_backup/ota.contents"
+tar -C "$(dirname "$revc_artifacts")" -czf "$revc_backup/artifacts.tar.gz" "$(basename "$revc_artifacts")"
+(cd "$revc_backup" && sha256sum ota.pgcustom ota.contents artifacts.tar.gz reconcile.sql source-check.txt > SHA256SUMS)
+```
+
+Confirm that `revc-restore-owner` points at the fresh `revc_ota_recovery` database from Section 9.1 and that its server major version is compatible. Set `revc_backup` to the actual backup directory. Run as an operator allowed to create a new directory under `/var/lib/revc-ota`. Retain the source database and artifacts. If the original `artifact_dir` ended in a name other than `artifacts`, set `revc_artifact_leaf` to that final directory name as recorded by `tar -tzf` in the backup.
+
+```sh
+set -eu
+umask 077
+revc_backup=/var/backups/revc-ota/postgres.REPLACE_ME
+(cd "$revc_backup" && sha256sum -c SHA256SUMS)
+revc_artifact_leaf=artifacts
+revc_restore_root=$(mktemp -d /var/lib/revc-ota/recovery.XXXXXXXX)
+pg_restore --dbname='service=revc-restore-owner' --no-owner --no-acl \
+  --exit-on-error --single-transaction "$revc_backup/ota.pgcustom"
+psql --dbname='service=revc-restore-owner' -X -v ON_ERROR_STOP=1 -At \
+  -f "$revc_backup/reconcile.sql" > "$revc_restore_root/restored-check.txt"
+cmp "$revc_backup/source-check.txt" "$revc_restore_root/restored-check.txt"
+tar --no-same-owner -xzf "$revc_backup/artifacts.tar.gz" -C "$revc_restore_root"
+test -d "$revc_restore_root/$revc_artifact_leaf"
+printf 'Recovered artifacts: %s/%s\n' "$revc_restore_root" "$revc_artifact_leaf"
+```
+
+Expect `cmp` to produce no output and return 0. This verifies the schema version, seven table counts, maximum audit ID, and audit sequence `last_value` and `is_called`. Preserve the sequence state for the next audit insert. Then compare active targets and release IDs, recent device reports, per-device latest state, and historical samples. Check the size and SHA-256 of `artifact_dir/<release_id>/<filename>` against each manifest. Give the OTA service account the required directory traversal and artifact read/write access. After reconciliation, apply the grants in Section 9.3 and point the runtime URL file and `artifact_dir` at the recovered pair. If the frozen source is inaccessible, use the last tested matching database and artifact backup with an accepted recovery point, and record the recovery point, data gap, and data that can actually be replayed.
+
+### 9.6 Read and write gates for cutover or recovery
+
+1. **Read-only checks.** Keep write methods blocked at the web proxy and direct OTA endpoint, including publish, activate, and `POST /device/v1/ota/reports`. Keep normal device polling fenced so devices cannot start an upgrade while reports are blocked. Keep a private copy of the full configuration. Temporarily remove `mqtt_config_file` from the `server.json` used by the unit and start the sole instance with `sudo systemctl start revc-ota.service`. From authorized test clients, verify TLS, `GET /healthz` returning `200`, allowed and rejected requests, active and manifest behavior by compatibility target, downloaded file hashes, existing reports, latest telemetry, and history. Check telemetry through its existing service endpoints. If read checks fail, keep writes frozen and follow Section 9.4.
+2. **Controlled writes.** Record the UTC time the first gate opens and confirm exactly one writable instance. Allow HTTP writes only for an isolated test target first. Verify publish, activate, report persistence, and retry deduplication. Restore `mqtt_config_file` and restart the same instance with `sudo systemctl restart revc-ota.service`, using the approved MQTT client ID. Verify that new or authorized replayed messages are acknowledged after database commit. Check the oldest backlog and the latest sample, and record any gap that cannot be replayed. Count these test writes in the rollback decision.
+3. **Normal traffic.** Reopen normal device reads and reports and administrator writes after the controlled tests and service metrics pass. During the observation window, check error rates, ACK latency, backlog, active pointers, and latest samples. If a critical check fails, re-fence the relevant writers, preserve evidence, and follow Section 9.4.
+
+### Production acceptance
+
+On November 24, 2026, the local development service switched to PostgreSQL. An isolated rehearsal verified the import, runtime grants, service startup, and backup and restore to a second empty database. Production cutover and device acceptance remain open.
+
+During reconciliation, verify release manifests and file digests, active targets, activation IDs, device reports, latest samples, telemetry history, and the audit sequence. After reopening traffic, check service errors, MQTT acknowledgment latency, and the observed backlog.
+
+Measure the final snapshot, import, reconciliation, service recovery, and rollback times on representative data before scheduling production. Production capacity, live MQTT, restore timing and cross-host TLS still need acceptance.
 
 ## EMQX MQTT deployment
 
@@ -395,6 +686,15 @@ openssl s_client -connect mqtt.example.invalid:8883 \
 - Before changing the broker, back up its version, configuration, and authentication and authorization data. To roll back, restore the previous working listener, access rules, and application settings. Recheck TLS, exact topics, and fresh messages after clients reconnect.
 
 [EMQX website](https://www.emqx.com/zh) · [Ubuntu installation](https://docs.emqx.com/en/emqx/latest/get-started/deploy/install-ubuntu.html) · [TLS](https://docs.emqx.com/en/emqx/latest/guides/network/emqx-mqtt-tls.html) · [Built-in database authentication](https://docs.emqx.com/en/emqx/latest/guides/access-control/authn/mnesia.html) · [Authorization](https://docs.emqx.com/en/emqx/latest/guides/access-control/authz/authz.html) · [ACL file](https://docs.emqx.com/en/emqx/latest/guides/access-control/authz/file.html)
+
+## Mosquitto TLS certificate maintenance
+
+Mosquitto is a separate MQTT broker. In a two-host deployment it can run on the web host alongside nginx, while the monitoring service on the backend host subscribes to C3 telemetry. Confirm the actual broker host and listener from the deployment configuration before servicing it.
+
+1. From the monitoring host, verify the MQTT listener using the configured CA and the broker identity used by clients. Check the expiration of the served certificate and the trusted CA separately. If C3 sets `mqtt.use_ota_ca`, check both MQTT and OTA endpoints before changing the shared trust material.
+2. Before replacing a broker certificate, back up the current certificate and preserve its ownership and permissions. Verify that the candidate has the required DNS or IP SANs, matches the broker private key, and chains to the chosen CA. If the CA changes, install and test overlapping trust on C3 and the monitoring service before switching the broker. Check OTA separately if its trust is shared.
+3. Activate the certificate using the broker's supported reload procedure. From the monitoring host, verify the served certificate, reconnect to MQTT, and check fresh, non-retained and non-replayed C3 telemetry. Verify valid temperature, humidity, and both illuminance readings when those sensors are installed. If activation fails, restore the previous certificate if it is still valid and verify the listener again.
+4. Schedule certificate expiration checks and send their alerts to the operator. Test automatic certificate issuance, reload, and post-reload verification separately. Plan CA replacement while the current CA is still valid and the clients can be updated. Store signing keys and site-specific recovery materials outside the repository.
 
 ## YOLO lamp detection
 

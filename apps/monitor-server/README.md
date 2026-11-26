@@ -32,7 +32,7 @@
 
 敏感文件包括 service token、设备 token、TLS 私钥和数据库；不得提交到仓库或写入日志。
 
-生产配置二选一。SQLite 使用 `db_path`，已迁移的 PostgreSQL 使用 `postgres_url_file`，值为受限连接文件的绝对路径。本机 `--dev` 默认使用 SQLite，也可用 `REVC_OTA_POSTGRES_URL_FILE` 指定 PostgreSQL。详见 [迁移及恢复说明](../../docs/PostgreSQL迁移计划书.md)。
+生产配置二选一。SQLite 使用 `db_path`，已迁移的 PostgreSQL 使用 `postgres_url_file`，值为受限连接文件的绝对路径。本机 `--dev` 默认使用 SQLite，也可用 `REVC_OTA_POSTGRES_URL_FILE` 指定 PostgreSQL。详见 [PostgreSQL 部署与恢复](../../docs/部署说明书.md#postgresql)。
 
 ## 运行
 

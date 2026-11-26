@@ -8,7 +8,7 @@ This document is the long-term overall conclusion for the ESP-IDF-RevC-OTA proje
 
 The C3 gateway sends sensor readings to the backend for the web console to display. The console service accepts manual or rule commands according to the current control mode and displays the relay report. Live video and inference have separate connection and readiness states. A standalone OTA service distributes firmware.
 
-The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend supports SQLite and PostgreSQL. The local development database has been migrated. Production cutover and device verification are tracked in the [PostgreSQL migration plan](postgresql-migration-plan.en.md).
+The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend supports SQLite and PostgreSQL. The local development database has been migrated. Production cutover and device verification are tracked in the [PostgreSQL setup and recovery](deployment-guide.en.md#postgresql).
 
 ## 1. Current Conclusion
 

@@ -15,7 +15,7 @@ RevC monitors and controls smart-agriculture equipment. The ESP32-C3 collects RS
 | Update ESP32-C3 firmware remotely | [OTA Upgrade Manual](docs/ota-upgrade-manual.en.md) |
 | Review components, verified behavior, and remaining work | [Project Overview](docs/project-overview.en.md) |
 | Look up hardware, protocols, and engineering acceptance criteria | [Project Design](docs/project-design.en.md) |
-| Migrate SQLite data or back up and restore PostgreSQL | [PostgreSQL Migration Plan](docs/postgresql-migration-plan.en.md) |
+| Migrate SQLite data or back up and restore PostgreSQL | [PostgreSQL setup and recovery](docs/deployment-guide.en.md#postgresql) |
 | Look up versions and deployment records | [C3 Firmware Changelog](docs/version-changelog.en.md) · [Web Changelog](docs/web-changelog.en.md) |
 
 ## Module Documentation
@@ -32,11 +32,15 @@ RevC monitors and controls smart-agriculture equipment. The ESP32-C3 collects RS
 | Legacy ESP8266 firmware | [中文](firmware/esp8266-legacy/README.md) · [English](firmware/esp8266-legacy/README.en.md) |
 | Web host deployment component | [中文](deploy/hosts/frontend/README.md) · [English](deploy/hosts/frontend/README.en.md) |
 
-## Service responsibilities
+## System connections
 
-- The web host serves static files through nginx and proxies `/api/`. The monitoring host runs `revc-console` for sign-in, device control, rules, and web OTA requests.
-- The OTA service stores images and release records, manages the active version, and receives device reports. It supports SQLite and PostgreSQL and can run on a separate host.
-- EMQX routes device messages. When vision is enabled, the GPU host runs the YOLO inference service.
+| Connection | Responsibility |
+| --- | --- |
+| Browser → web host → monitoring service | nginx serves the Vue application over HTTPS and proxies `/api/` to `revc-console`. The console handles sign-in, device control and rules. |
+| RS485 sensors → ESP32-C3 → EMQX | The C3 reads Modbus RTU sensors and reports status and telemetry over MQTT. |
+| `revc-console` ↔ EMQX ↔ ESP8266 relays | Commands and device reports use dedicated device topics. The global Automation Control switch selects the source for relay commands. |
+| Browser or release CLI → OTA service ← C3 | The web console proxies administrator requests. Devices download firmware and report results over HTTPS. OTA release records and gateway telemetry can use SQLite or PostgreSQL. |
+| Camera → monitoring service → GPU inference service | The monitoring service reads the stream and provides live video. Optional YOLO inference classifies lamps from selected frames. |
 
 ## Development
 
