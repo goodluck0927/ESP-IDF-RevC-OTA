@@ -4,6 +4,10 @@ dist/
 *.tsbuildinfo
 npm-debug.log*
 .npm/
+*.timestamp-*.mjs
+
+# 软件著作权申请资料含身份证明材料，不入库
+软件著作权申请资料*/
 
 # 本地环境配置和凭据，真实凭据不得入库
 .env

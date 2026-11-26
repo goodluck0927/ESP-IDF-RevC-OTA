@@ -1,0 +1,64 @@
+{
+  "version": "0.1.0",
+  "generatedAt": "2026-11-20T23:41:43.321Z",
+  "checks": {
+    "viewport-breakpoints": {
+      "status": "PASS",
+      "evidence": {
+        "390×844": "media/断点存在",
+        "414×896": "media/断点存在",
+        "768×1024": "media/断点存在",
+        "1440×900": "media/断点存在",
+        "1920×1080": "media/断点存在"
+      }
+    },
+    "touch-targets": {
+      "status": "PASS",
+      "evidence": {
+        "minHeight44Count": 51,
+        "minHeightVariants": 76
+      }
+    },
+    "accessibility": {
+      "status": "PASS",
+      "evidence": {
+        "ariaLive": 11,
+        "roleAlert": 11,
+        "ariaLabel": 75,
+        "tableHeader": 38,
+        "chartAlt": 9
+      }
+    },
+    "motion-compliance": {
+      "status": "PASS",
+      "evidence": {
+        "animWithLayoutAttributes": 0,
+        "prefersReducedMotion": 26
+      }
+    },
+    "version-injection": {
+      "status": "PASS",
+      "evidence": {
+        "viteConfig": true
+      }
+    },
+    "build-artifacts": {
+      "status": "PASS",
+      "evidence": {
+        "present": true,
+        "assetCount": 22,
+        "hashedAssets": true,
+        "htmlNoCache": true,
+        "firstPaintJS": 99708
+      }
+    },
+    "first-paint-js-budget": {
+      "status": "PASS",
+      "evidence": {
+        "size": 99708,
+        "budget": 122880
+      }
+    }
+  },
+  "overall": "PASS"
+}
