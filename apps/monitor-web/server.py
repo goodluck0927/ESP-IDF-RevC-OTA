@@ -459,7 +459,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             if len(sessions) >= 64:
                 sessions.pop(next(iter(sessions)))
             key = token_urlsafe(32)
-            item = dict(id=uuid4().hex[:12], expires=now+TTL, csrf=token_urlsafe(24),
+            item = dict(id=uuid4().hex[:12], expires=now+TTL, createdAt=int(time.time()),
+                        csrf=token_urlsafe(24),
                         userId=account['id'], name=account['name'], role=account['role'],
                         displayName=account.get('displayName') or account['name'],
                         permissions=list(account.get('permissions') or []),
@@ -1189,10 +1190,30 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             return jsonify(error='请重新登录'), 401
         current_key = request.cookies.get(COOKIE, '')
         with guard:
+            now = time.monotonic()
+            wall_time = time.time()
             items = [dict(id=s['id'], name=s['name'], current=(key == current_key),
-                          createdAt=s.get('createdAt', 0), expiresAt=int(s['expires']))
-                     for key, s in sessions.items() if s.get('userId') == account['id']]
+                          createdAt=s.get('createdAt', 0),
+                          expiresAt=int(wall_time + s['expires'] - now))
+                     for key, s in sessions.items()
+                     if s.get('userId') == account['id'] and s['expires'] > now]
         return jsonify(items=items, error=None)
+
+    @app.post('/api/me/sessions/revoke-others')
+    def revoke_other_sessions():
+        account = current_account()
+        if account is None:
+            return jsonify(error='请重新登录'), 401
+        current_key = request.cookies.get(COOKIE, '')
+        with guard:
+            now = time.monotonic()
+            others = [key for key, item in sessions.items()
+                      if key != current_key and item.get('userId') == account['id']
+                      and item['expires'] > now]
+            for key in others:
+                sessions.pop(key)
+        platform.record_audit(account['name'], 'session_revoke_others', account['name'], 'success')
+        return jsonify(ok=True, revoked=len(others))
 
     @app.get('/api/me/two-factor')
     def own_two_factor():

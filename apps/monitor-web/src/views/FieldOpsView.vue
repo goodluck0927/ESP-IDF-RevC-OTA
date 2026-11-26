@@ -1,19 +1,19 @@
 <script setup>
-import { liquidGlass as vLiquidGlass } from '../liquid-glass'
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
+import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import '../styles/patterns.css'
 import { computed, onMounted, ref } from 'vue'
-import UiIcon from '../components/UiIcon.vue'
 import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api } from '../stores/session'
 import { stamp } from '../format'
 
 const TABS = [
-  { id: 'qr', name: '二维码' },
-  { id: 'scan', name: '扫码记录' },
-  { id: 'photo', name: '现场照片' },
-  { id: 'task', name: '巡检任务' },
-  { id: 'route', name: '巡检路线' },
-  { id: 'report', name: '巡检报告' },
+  { id: 'qr', name: '二维码', icon: 'scan' },
+  { id: 'scan', name: '扫码记录', icon: 'clock' },
+  { id: 'photo', name: '现场照片', icon: 'camera' },
+  { id: 'task', name: '巡检任务', icon: 'check' },
+  { id: 'route', name: '巡检路线', icon: 'nodes' },
+  { id: 'report', name: '巡检报告', icon: 'file' },
 ]
 
 const QR_KINDS = { device: '设备', camera: '摄像头', region: '区域', inspection_point: '巡检点' }
@@ -493,23 +493,12 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <section class="panel fieldview">
-    <div class="panelhead">
-      <div>
-        <h2>现场作业</h2>
-        <p>二维码定位 · 扫码记录 · 现场照片 · 巡检任务</p>
-      </div>
-      <UiIcon name="scan" :size="18" />
-    </div>
-
-    <div v-liquid-glass class="glass-local-scene glass-content-tabs">
-      <span class="glass-material" aria-hidden="true"></span>
-      <nav class="field-tabs glass-tab-scroll" role="tablist" aria-label="现场作业视图切换">
-        <button v-for="tab in TABS" :key="tab.id" type="button" role="tab" :aria-selected="activeTab === tab.id" :class="{ 'is-active': activeTab === tab.id }" @click="activeTab = tab.id">
-          {{ tab.name }}
-        </button>
-      </nav>
-    </div>
+  <WorkspaceFrame :title="TABS.find(item => item.id === activeTab)?.name"
+    description="查看现场标签、扫码记录、照片和巡检任务。" navigation-title="现场功能">
+    <template #navigation>
+      <WorkspaceTabs v-model="activeTab" id-prefix="field" label="现场功能" :items="TABS" />
+    </template>
+  <section class="workspace-module panel fieldview" role="tabpanel" :id="`field-panel-${activeTab}`" :aria-labelledby="`field-tab-${activeTab}`">
 
     <p v-if="latestMessage && latestMessage.kind === 'error'" class="m-notice warning" role="alert">{{ latestMessage.text }}</p>
     <p v-else-if="latestMessage" class="m-notice" role="status" aria-live="polite">{{ latestMessage.text }}</p>
@@ -769,6 +758,7 @@ onMounted(loadAll)
       </div>
     </template>
   </section>
+  </WorkspaceFrame>
 </template>
 
 <style>
