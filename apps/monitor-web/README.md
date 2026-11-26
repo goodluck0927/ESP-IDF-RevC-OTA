@@ -8,26 +8,16 @@
 
 网页交付记录见 [网页端版本升级记录](../../docs/网页端版本升级记录.md)。
 
-## 功能范围
+## 源码入口
 
-- `Dashboard.vue`：最新读数、继电器回报、链路状态和时间趋势。
-- `RuleChain.vue`：保存传感器阈值规则，并通过受控命令链路请求继电器动作。
-- `OtaUpgrade.vue`：本地读取 `app.bin` 与 manifest、执行镜像预检、发布候选版本、查询 active/activation/设备报告，并准备灰度和回滚。
-- `server.py`：本地 Flask 控制接口、登录会话、同源 Host 校验、CSRF、受保护 API 和静态资源。
-- `ota_proxy.py`：服务端持有 OTA service token，向 OTA 权威服务转发发布、激活和查询请求。
-- `runtime.py`：内存遥测、历史代表点、规则执行和设备回报状态。
-
-## 目录
-
-| 路径 | 用途 |
+| 文件 | 职责 |
 | --- | --- |
-| `src/views/` | 登录、设备总览、规则链、OTA 页面 |
-| `src/ota/preflight.js` | manifest、ESP 镜像头、版本、哈希和槽容量预检 |
-| `src/ota/preflight.test.js` | 浏览器侧预检回归 |
-| `server.py` | Flask 页面与 `/api/*` 控制面 |
-| `ota_proxy.py` | OTA 后端适配器 |
-| `runtime.py` | 本地状态、历史和规则运行时 |
-| `dist/` | `vite build` 生成的部署静态文件 |
+| `src/workspaces.js` | 一级导航与入口权限。操作步骤见项目使用说明书 |
+| `src/views/Dashboard.vue`、`src/views/RuleChain.vue` | 实时监控、继电器控制、端点规则与待应用更改 |
+| `src/views/VisionView.vue`、`lamp_inference.py` | 直播与推理提示、灯位绑定以及灯态追踪 |
+| `src/views/OtaUpgrade.vue`、`src/ota/` | 镜像预检、发布、激活和设备报告 |
+| `server.py`、`runtime.py`、`automation_control.py` | Flask 会话和 API、遥测与规则执行、控制模式与发送许可 |
+| `ota_proxy.py` | 监控服务到 OTA 服务的适配 |
 
 ## 依赖与构建
 
@@ -47,7 +37,7 @@ python -m pip install -r apps/monitor-web/requirements.txt
 python apps/monitor-web/server.py
 ```
 
-默认只监听 `127.0.0.1:5173`。生产或 VM 部署通过环境变量注入 `CONSOLE_BIND`、`CONSOLE_PORT`、`CONSOLE_HOSTS`。OTA 适配使用 `OTA_BASE_URL`、`OTA_SERVICE_TOKEN_FILE`、`OTA_CA_FILE` 和 `OTA_TIMEOUT_SECONDS`。
+上面是 Flask 启动入口。运行前先按 [Windows 本地演示](../../docs/部署说明书.md#2-windows-本地演示) 配置独立状态目录和设备目录，并检查本机没有加载现场配置。默认监听回环地址 `127.0.0.1:5173`，Flask 提供 `dist/` 中的构建产物和 API。初始账号、只读检查、网页主机和监控服务主机配置均见部署说明书。
 
 ## 接口边界
 
@@ -56,28 +46,31 @@ python apps/monitor-web/server.py
 | `GET /api/session` | 查询登录状态 |
 | `POST /api/login`、`POST /api/logout` | 会话登录和退出 |
 | `GET /api/dashboard` | 读取监控总览 |
-| `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id` | 管理规则 |
-| `POST /api/devices/:role/command` | 请求继电器动作 |
+| `GET/POST /api/rules`、`PATCH/DELETE /api/rules/:id` | 管理规则 |
+| `PUT /api/automation-control` | 持久保存全局控制模式，要求系统管理权限 |
+| `POST /api/devices/:role/command` | 在手动模式下请求继电器动作 |
 | `POST /api/ota/releases` | 上传 manifest 与应用镜像 |
 | `POST /api/ota/releases/:release_id/activate` | 激活已发布版本 |
 | `GET /api/ota/active`、`/api/ota/activations/:id`、`/api/ota/releases/:id/reports` | 查询 active、激活和设备报告 |
 
 写操作要求登录会话、同源 Origin、有效 CSRF 头和可信 Host。浏览器不读取或保存 service token；token 文件只能由服务端读取。
 
-## 四阶段与规则影子验证
+## 开发验证
 
-- `src/ota/workflow.js` 只使用状态白名单区分发布存储、active 激活和设备报告；仅 `applied` 可完成设备阶段。
-- 发布响应必须匹配当前 `release_id`，激活开始后冻结 `activation_id`，超时或冲突只允许使用同一 ID 查询。
-- 设备报告优先使用显式 `latest`，否则按可验证时间戳选择；空报告列表表示尚无报告，不等同失败。
-- `rule_shadow.py` 是纯 Python 影子评估器，覆盖模式租约设置、续租、过期、持续条件、冷却和相反动作仲裁，不发送设备命令。
-- `tests/test_rule_shadow.py` 只执行合成规则与假想目标，不连接 MQTT、继电器、C3 或真实 OTA 服务。
-
-## 测试
+从仓库根目录运行以下命令。网页构建包含 CSS 处理和性能预算校验。
 
 ```sh
 npm run test -w @revc/monitor-web
-npm run typecheck
-npm run build
+python -m unittest discover -s tests -p "test_monitor_web.py"
+python -m unittest discover -s tests -p "test_lamp_inference.py"
+python -m unittest discover -s tests -p "test_rule_shadow.py"
+npm run build -w @revc/monitor-web
 ```
 
-OTA 预检失败时必须停止上传。`publish` 只表示服务端已存储，`activate` 只移动 active 指针，设备升级完成只以 `applied` 报告为准。
+联查工作区时可追加 `npm run typecheck` 和 `npm run build`。浏览器验证使用独立的本地状态，按使用说明书核对宽窄屏开关位置、模式切换、规则入口和视觉页入口。Python 影子评估覆盖租约、持续条件、冷却和相反动作仲裁，仅产生合成结果。现场验收记录见网页端版本升级记录。
+
+OTA 预检失败时停止上传。发布只保存候选版本，激活只移动 active 指针，升级完成以设备报告的 `applied` 为准。超时或冲突后，用原 `activation_id` 查询。具体步骤见 [OTA 升级操作手册](../../docs/OTA升级操作手册.md)。
+
+## 许可证
+
+版权所有 (c) 2026 不知名网友。保留所有权利。[LICENSE](../../LICENSE)。

@@ -4,12 +4,20 @@
 
 This log records console releases, checks performed, and open validation items. Confirm the running build in the target environment. See the [firmware changelog](version-changelog.en.md) for device updates.
 
+## November 24, 2026 · Relay control mode and lamp detection
+
+- **Relay control (`8505576`, `582a692`).** Global Automation Control sits on the same row to the right of Relay Power. With automation off, authorized users can control relays with fresh reports, and relay rules pause dispatch. With automation on, the rule chain controls relays and the manual toggle and command API are disabled. Saving a mode change immediately cancels previous-mode commands still waiting to be handed to MQTT and stops waiting for their acknowledgments. Commands already handed to MQTT cannot be recalled. Check the device report.
+- **Control verification.** All 478 frontend, 86 console backend, and 11 relay tests passed, as did six build performance checks. Browser checks with simulated devices at 1440 and 390 pixels confirmed that the switches share a row without horizontal overflow. Switching to automation while awaiting a manual acknowledgment stopped the wait and disabled manual control. The production console service was running, the home page and 68 static assets matched the release, and unauthenticated API checks passed. Physical operation remains for on-site acceptance.
+- **Lamp detection (`b321a92`).** Production inference moved to main stream 101 with an inference input size of 1280 and recalibrated lamp positions. The UI can show reasons for unknown states, including missed detection, a position mismatch, conflicting detections, and occlusion. In both read-only production runs of eight frames, the first two awaited confirmation and the remaining six showed lamp 1 off and lamp 2 on. The signed-in page, both lamps off, lamp 1 only, both lamps on, occlusion, and camera angle changes still need on-site verification. The record covers the observed case. Four-state accuracy requires a separate, fully labeled dataset.
+
+For operating steps, see the [Project User Guide](project-user-guide.en.md).
+
 ## November 23, 2026 · Reliability and accessibility update
 
 - Source commit `b97ab28`. The release improves workspace navigation and browser history, responsive and keyboard-accessible charts, duplicate action handling by device or operation, camera reconnection, report exports, command palette shortcuts, and reduced motion support.
 - Earlier related changes select individual sensor endpoints in rules, continue receiving telemetry during control waits, improve preference save feedback, and connect vision model code.
 - The release record shows 477 frontend tests and all six build budgets passed. All 69 files matched the deployed manifest by SHA-256.
-- Signed-in production workflows, actual recovery actions, and all four two-lamp states remain to be verified on site. Check unknown-state handling after camera movement, occlusion, and low confidence.
+- A later site check confirmed that a signed-in user could play and switch both ways between main stream 101 and substream 102. Playback recovered about four seconds after a brief interruption. In the confirmed both-off case, eight substream frames yielded no valid bulb boxes and both lamps showed unknown. The both-off case failed that field check. The other three combinations had not yet been observed.
 
 ## November 21, 2026 · 0.2.0
 

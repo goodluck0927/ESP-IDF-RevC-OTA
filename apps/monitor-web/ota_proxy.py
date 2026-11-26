@@ -163,10 +163,13 @@ class OtaGateway:
             raise OtaProxyError(400, 'BAD_REQUEST', 'activation_id is invalid')
         return self.request('GET', f'/internal/v1/ota/activations/{activation_id}')
 
-    def reports(self, release_id):
+    def reports(self, release_id, device_id=None):
         if not RELEASE_ID.fullmatch(release_id) or '..' in release_id:
             raise OtaProxyError(400, 'BAD_REQUEST', 'release_id is invalid')
-        return self.request('GET', f'/internal/v1/ota/releases/{release_id}/reports')
+        if device_id is not None and not IDENTITY.fullmatch(device_id):
+            raise OtaProxyError(400, 'BAD_REQUEST', 'device_id is invalid')
+        query = {'device_id': device_id} if device_id is not None else None
+        return self.request('GET', f'/internal/v1/ota/releases/{release_id}/reports', query=query)
 
     def active(self, target):
         data = _validate_target(target, require_release=False)

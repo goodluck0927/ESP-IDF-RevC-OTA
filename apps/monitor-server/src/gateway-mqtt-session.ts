@@ -47,7 +47,7 @@
  * persistent session's re-established subscriptions (the queued QoS1
  * backlog drains immediately, before the SUBACKs of the new subscribe
  * round-trip). The session therefore processes deliveries from the
- * 'subscribing' state: telemetry commits synchronously as no-authority
+ * 'subscribing' state: telemetry is ingested as no-authority
  * history (the authority was just revoked) and acks — no queueing, no
  * waiting on SUBACK — while status replies find no pending challenge yet
  * and terminal-drop. SUBACK QoS1 verification gates ONLY command
@@ -65,7 +65,7 @@
  * outcomes (issueFailures / issue_failed / publish_failed) — start() and
  * rechallenge() never reject on clock failures.
  *
- * PACKET PROCESSING (handleDelivery) is synchronous and PURE-DECISION: it
+ * PACKET PROCESSING (handleDelivery) waits for required storage commits. It
  * routes by the exact configured topic (unrouted topics are terminal
  * drops), then (a) telemetry -> the accepted ingress with this session's
  * trusted authority resolver, returning the ingress ack decision verbatim
@@ -101,6 +101,7 @@
 import { gatewayMqttRoute, parseGatewayStatusAtTopic, ContractError } from './contracts-api.ts';
 import type { GatewayStatus } from './contracts-api.ts';
 import type { OtaDatabase } from './db.ts';
+import type { Storage } from './storage.ts';
 import {
   BOOT_CHALLENGE_COMMAND,
   BOOT_CONFIRMATION_WINDOW_MS,
@@ -162,9 +163,10 @@ export interface GatewayMqttTransport {
   /**
    * Install the ONE delivery handler; registering a new handler replaces
    * (revokes) the previous one, and null clears it. Adapters must invoke
-   * it only for packets on this session's subscriptions.
+   * it only for packets on this session's subscriptions and await completion
+   * before interpreting a missing ACK as a request for redelivery.
    */
-  onDelivery(handler: ((packet: MqttTransportPacket) => void) | null): void;
+  onDelivery(handler: ((packet: MqttTransportPacket) => void | Promise<void>) | null): void;
   /** Optional wire-loss notification; the session invalidates authority when fired. */
   onTransportDisconnected?(listener: (() => void) | null): void;
   /** Resolve only on verified CONNACK; reject on any connection failure. */
@@ -186,8 +188,8 @@ export interface GatewayMqttSessionOptions {
   readonly root: string;
   /** Finite trusted gateway registry (validated by the boot authority). */
   readonly gateways: readonly GatewayRegistration[];
-  /** Existing SQLite database handed to the telemetry ingress. */
-  readonly db: OtaDatabase;
+  /** Existing storage handed to the telemetry ingress. */
+  readonly db: Storage | OtaDatabase;
   readonly transport: GatewayMqttTransport;
   /** MONOTONIC clock (ms) for the challenge window — the authority's only time source. */
   readonly monotonicNow: () => number;
@@ -262,8 +264,8 @@ export type GatewayMqttRechallengeResult =
 
 export interface GatewayMqttSession {
   readonly root: string;
-  /** Synchronous pure-decision processing of one delivered packet. */
-  handleDelivery(packet: SessionDeliveryInput): SessionDeliveryOutcome;
+  /** Process a delivery and await any required commit before deciding its ACK. */
+  handleDelivery(packet: SessionDeliveryInput): Promise<SessionDeliveryOutcome>;
   /** (Re)establish the session: connect, revoke, subscribe exactly, challenge every gateway. */
   start(): Promise<GatewayMqttSessionStartResult>;
   /** Trusted explicit re-challenge of ONE gateway (replaces its pending challenge). */
@@ -334,7 +336,6 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
   const { root, transport, monotonicNow, wallNow } = options;
   const authority = createGatewayBootAuthority({ root, gateways: options.gateways, now: monotonicNow });
   const gatewayIds = options.gateways.map((registration) => registration.gatewayId);
-  const ingressHandle = createTelemetryIngress({ db: options.db, root, resolveAuthority: authority.resolveGatewayAuthority });
 
   // exact route table: only these topics are ever routed or subscribed
   const routes = new Map<string, { gatewayId: string; channel: 'status' | 'telemetry' }>();
@@ -351,11 +352,33 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
   let state: GatewayMqttSessionState = 'idle';
   let publishOwnerGeneration: number | null = null; // generation-scoped in-flight challenge ownership
 
-  function revokeAll(): void {
-    for (const gatewayId of gatewayIds) {
-      authority.revoke(gatewayId);
-    }
+  const activeDeliveries = new Set<Promise<void>>();
+  const bootRevisions = new Map<string, number>();
+  function advanceBootRevision(gatewayId: string): void {
+    bootRevisions.set(gatewayId, (bootRevisions.get(gatewayId) ?? 0) + 1);
   }
+  function revokeGateway(gatewayId: string): void {
+    authority.revoke(gatewayId);
+    advanceBootRevision(gatewayId);
+  }
+  function revokeAll(): void {
+    for (const gatewayId of gatewayIds) revokeGateway(gatewayId);
+  }
+
+  const ingressHandle = createTelemetryIngress({
+    db: options.db,
+    root,
+    resolveAuthority(gatewayId) {
+      const resolved = authority.resolveGatewayAuthority(gatewayId);
+      if (resolved === undefined) return undefined;
+      const capturedGeneration = generation;
+      const capturedRevision = bootRevisions.get(gatewayId);
+      return {
+        ...resolved,
+        isCurrent: () => generation === capturedGeneration && bootRevisions.get(gatewayId) === capturedRevision,
+      };
+    },
+  });
 
   function snapshot(): GatewayMqttSessionSnapshot {
     return Object.freeze({
@@ -404,16 +427,22 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
     publishOwnerGeneration = null; // lifecycle change: stale publishes lose ownership
     // generation-guarded callbacks: a captured stale delivery handler
     // neither processes nor acks, and a stale wire-loss listener is ignored
-    transport.onDelivery((packet) => {
+    transport.onDelivery(async (packet) => {
       if (generation !== myGeneration) {
         return; // stale wiring: never process or ack into a replacement
       }
-      const outcome = handleDelivery(packet);
-      if (outcome.ack) {
+      const delivery = handleDelivery(packet).then((outcome) => {
+        if (generation !== myGeneration || !outcome.ack) return;
         packet.ack(); // manual QoS1 ack only after committed/terminal outcomes
         if (generation === myGeneration && outcome.statusAnnouncementGatewayId !== undefined) {
           options.onStatusAnnouncement?.(outcome.statusAnnouncementGatewayId);
         }
+      });
+      activeDeliveries.add(delivery);
+      try {
+        await delivery;
+      } finally {
+        activeDeliveries.delete(delivery);
       }
     });
     transport.onTransportDisconnected?.(() => {
@@ -471,7 +500,7 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
       }
       const built = buildChallenge(gatewayId);
       if (built === null) {
-        authority.revoke(gatewayId); // fail closed: never serialized, never published
+        revokeGateway(gatewayId); // fail closed: never serialized, never published
         issueFailures.push(gatewayId);
         continue;
       }
@@ -481,7 +510,7 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
         if (generation !== myGeneration) {
           return { kind: 'superseded', generation: myGeneration }; // never revoke a replacement's boot
         }
-        authority.revoke(gatewayId); // fail closed: the challenge never reached the wire
+        revokeGateway(gatewayId); // fail closed: the challenge never reached the wire
         publishFailures.push(gatewayId);
         continue;
       }
@@ -512,7 +541,7 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
     const myGeneration = generation;
     const built = buildChallenge(gatewayId); // replaces the prior challenge
     if (built === null) {
-      authority.revoke(gatewayId); // fail closed: never serialized, never published
+      revokeGateway(gatewayId); // fail closed: never serialized, never published
       return { kind: 'issue_failed', generation: myGeneration };
     }
     try {
@@ -521,7 +550,7 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
       if (generation !== myGeneration) {
         return { kind: 'superseded', generation: myGeneration }; // never revoke a replacement's boot
       }
-      authority.revoke(gatewayId); // fail closed
+      revokeGateway(gatewayId); // fail closed
       return { kind: 'publish_failed', generation: myGeneration };
     }
     if (generation !== myGeneration) {
@@ -542,9 +571,10 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
     } catch {
       // best-effort teardown; the session is already inert
     }
+    await Promise.allSettled(activeDeliveries);
   }
 
-  function handleDelivery(packet: SessionDeliveryInput): SessionDeliveryOutcome {
+  async function handleDelivery(packet: SessionDeliveryInput): Promise<SessionDeliveryOutcome> {
     if (
       packet === null ||
       typeof packet !== 'object' ||
@@ -567,13 +597,17 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
       return { channel: route.channel, ack: false, reason: 'not_connected' };
     }
     if (route.channel === 'telemetry') {
+      const deliveryGeneration = generation;
       try {
-        const telemetry = ingressHandle({
+        const telemetry = await ingressHandle({
           topic: packet.topic,
           payload: packet.payload,
           retained: packet.retained,
           receivedAtMs: packet.receivedAtMs,
         });
+        if (deliveryGeneration !== generation) {
+          return { channel: 'telemetry', ack: false, reason: 'not_connected' };
+        }
         return { channel: 'telemetry', ack: telemetry.ack, reason: 'processed', telemetry };
       } catch {
         return { channel: 'telemetry', ack: false, reason: 'session_error' };
@@ -598,7 +632,9 @@ export function createGatewayMqttSession(options: GatewayMqttSessionOptions): Ga
         }
         throw error; // unclassifiable: outer catch fails closed
       }
+      const previousBoot = authority.resolveGatewayAuthority(route.gatewayId)?.authoritativeBootId;
       const boot = authority.handleStatusDelivery({ topic: packet.topic, status, retained: packet.retained });
+      if (boot.kind === 'confirmed' && boot.boot_id !== previousBoot) advanceBootRevision(route.gatewayId);
       // every status outcome is terminal EXCEPT clock_invalid: the authority
       // deliberately preserved the challenge, so let the broker redeliver
       const ack = !(boot.kind === 'rejected' && boot.reason === 'clock_invalid');

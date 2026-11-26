@@ -1,4 +1,5 @@
 <script setup>
+import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
 import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
@@ -72,6 +73,11 @@ const data = ref({ now: Date.now(), devices: [], sensors: [], events: [], sensor
 const serviceConnected = ref(false)
 const connected = computed(() => serviceConnected.value && network.online)
 const canControl = computed(() => can(session, 'device:control'))
+const canManageAutomation = computed(() => can(session, 'system:manage'))
+const automationEnabled = ref(undefined)
+const automationSaving = ref(false)
+const automationError = ref('')
+let automationRevision = 0
 // 断线重连状态：记录已重试次数与下一次尝试时间，界面上明示而不是静默轮询。
 const reconnect = ref({ attempt: 0, nextAttemptAt: 0, nextDelayMs: 0 })
 const retry = createRetryController({ baseMs: 1000, maxMs: 30_000 })
@@ -97,7 +103,8 @@ const relayReport = computed(() => {
   if (device && ack && !(device.seen > ack.at)) return { state: ack.action, at: ack.at }
   return { state: device?.state, at: device?.seen }
 })
-const relayReady = computed(() => canControl.value && connected.value && target.value?.fresh &&
+const relayReady = computed(() => canControl.value && connected.value && automationEnabled.value === false &&
+  !automationSaving.value && target.value?.fresh &&
   target.value.connected !== false && ['on', 'off'].includes(relayReport.value.state))
 watch(() => data.value.devices, devices => {
   for (const device of devices) {
@@ -219,7 +226,7 @@ function navigate(id) {
   current.value = id
   window.scrollTo({ top: 0, behavior: 'instant' })
   nextTick(() => {
-    railNav.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' })
+    railNav.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   })
 }
 watch(() => props.hasAnalysisWorkspace, available => {
@@ -239,10 +246,15 @@ async function refresh() {
   clearTimeout(timer)
   refreshQueued = false
   refreshing = true
+  const revision = automationRevision
   try {
     const snapshot = await api('dashboard')
     if (!active || !network.online) return
     data.value = snapshot
+    if (revision === automationRevision && !automationSaving.value) {
+      const enabled = snapshot.automationControlEnabled
+      automationEnabled.value = typeof enabled === 'boolean' ? enabled : null
+    }
     syncSelectedDevice()
     applyRouteDevice()
     serviceConnected.value = true
@@ -290,6 +302,29 @@ function isAckTimeout(error) {
   if (!error) return false
   if (error.message === 'REQUEST_TIMEOUT' || error.code === 'REQUEST_TIMEOUT' || error.category === 'timeout') return true
   return typeof error.message === 'string' && error.message.includes('未收到匹配的设备回执')
+}
+
+async function saveAutomation(enabled) {
+  if (!canManageAutomation.value || !connected.value || automationSaving.value) return
+  automationRevision += 1
+  automationSaving.value = true
+  automationError.value = ''
+  try {
+    const result = await api('automation-control', { enabled }, 'PUT')
+    if (typeof result.enabled !== 'boolean') throw new Error('无法确认控制方式')
+    automationEnabled.value = result.enabled
+    if (pending.value) {
+      onTargetChange()
+      feedback.value = '已停止等待旧指令，请以设备回报为准。'
+    }
+  } catch (cause) {
+    automationEnabled.value = undefined
+    automationError.value = cause.message || '保存控制方式失败'
+  } finally {
+    automationRevision += 1
+    automationSaving.value = false
+    refresh()
+  }
 }
 
 // 继电器指令分级反馈：网页已接收 → 已下发到本机服务 → 设备已回报确认。
@@ -340,6 +375,17 @@ const submitCommand = guardDuplicate(async (action) => {
     if (isAckTimeout(error)) {
       relayState.transition(STATUS.TIMEOUT)
       feedback.value = `等候 ${label} 的回执超时，无法确认是否执行，请到「操作记录」核对。`
+    } else if (error?.code === 'CONTROL_MODE_CHANGED') {
+      relayState.reset()
+      feedback.value = error.message
+      refresh()
+      return
+    } else if (error?.code === 'AUTOMATION_CONTROL_ENABLED' || error?.code === 'CONTROL_MODE_UNAVAILABLE') {
+      automationRevision += 1
+      automationEnabled.value = error.code === 'AUTOMATION_CONTROL_ENABLED' ? true : null
+      relayState.transition(STATUS.FAILED)
+      feedback.value = error.message
+      refresh()
     } else if (error?.code === 'RATE_LIMITED') {
       relayState.transition(STATUS.FAILED)
       feedback.value = `操作过于频繁：${error?.message || '一分钟内对同一设备的操作次数已达上限，请稍后再试。'}`
@@ -546,10 +592,9 @@ onUnmounted(() => {
 })
 </script>
 <template>
-  <div class="workspace glass-workspace">
-    <aside class="rail glass-local-scene">
-      <div class="navtitle">监控功能</div>
-      <nav ref="railNav" v-liquid-glass class="glass-surface glass-local-nav" aria-label="监控功能导航">
+  <WorkspaceFrame class="glass-workspace" navigation-title="监控功能">
+    <template #navigation>
+      <nav ref="railNav" class="rail-links" aria-label="监控功能导航">
         <button
           v-for="p in pages"
           :key="p.id"
@@ -564,10 +609,9 @@ onUnmounted(() => {
           <UiIcon v-else-if="current === p.id" class="push" name="chevron" :size="12"/>
         </button>
       </nav>
-    </aside>
-
-    <main class="content">
-      <div class="heading">
+    </template>
+    <template #heading>
+      <header class="workspace-heading heading">
         <div>
           <h1>{{ page.name }}</h1>
           <p>{{ page.description }}</p>
@@ -588,7 +632,8 @@ onUnmounted(() => {
           </button>
           <button class="m-button small" @click="openGuide"><UiIcon name="info" :size="13"/>接入说明</button>
         </div>
-      </div>
+      </header>
+    </template>
 
       <div v-if="error || !network.online || stale" class="connbanner" role="status">
         <span class="connbanner-icon"><UiIcon name="wifi" :size="18"/></span>
@@ -764,41 +809,66 @@ onUnmounted(() => {
         </div>
 
         <aside v-if="current === 'overview'" class="controls">
-          <section v-if="canControl" class="panel control">
+          <section v-if="canControl || canManageAutomation" class="panel control">
             <div class="panelhead">
               <h2>继电器控制</h2>
               <UiIcon name="power" :size="18"/>
             </div>
-            <div v-if="configuredDevices.length" class="controlbody">
-              <label class="m-field">
-                目标设备
-                <select v-model="selected" :disabled="pending" aria-label="目标设备" @change="onTargetChange">
-                  <option v-for="device in configuredDevices" :key="device.role" :value="device.role">{{ roleName(device) }}</option>
-                </select>
-              </label>
-              <div class="output" :class="`control-${controlState}`">
-                <div>
-                  <small>{{ stale ? '最近回报' : '设备回报' }}</small>
-                  <strong>{{ relayReport.state === 'on' ? '已开启' : relayReport.state === 'off' ? '已关闭' : '等待上报' }}</strong>
-                  <small v-if="targetTiming" class="paceline">{{ targetTiming }}</small>
+            <div class="controlbody">
+              <template v-if="configuredDevices.length">
+                <label class="m-field">
+                  目标设备
+                  <select v-model="selected" :disabled="pending" aria-label="目标设备" @change="onTargetChange">
+                    <option v-for="device in configuredDevices" :key="device.role" :value="device.role">{{ roleName(device) }}</option>
+                  </select>
+                </label>
+                <div class="output" :class="`control-${controlState}`">
+                  <div>
+                    <small>{{ stale ? '最近回报' : '设备回报' }}</small>
+                    <strong>{{ relayReport.state === 'on' ? '已开启' : relayReport.state === 'off' ? '已关闭' : '等待上报' }}</strong>
+                    <small v-if="targetTiming" class="paceline">{{ targetTiming }}</small>
+                  </div>
+                  <span class="pill status-pill" :class="{ good: target?.fresh && connected, neutral: !target?.fresh }">
+                    <i class="dot" :class="{ ok: target?.fresh && connected }"/>{{ target ? telemetryStatus(target, { stale }) : '连接中' }}
+                  </span>
                 </div>
-                <span class="pill status-pill" :class="{ good: target?.fresh && connected, neutral: !target?.fresh }">
-                  <i class="dot" :class="{ ok: target?.fresh && connected }"/>{{ target ? telemetryStatus(target, { stale }) : '连接中' }}
-                </span>
+              </template>
+              <div class="relay-actions">
+                <button v-if="configuredDevices.length" type="button" role="switch" class="relay-switch" aria-label="继电器电源"
+                  :aria-checked="relayReport.state === 'on'" :disabled="!relayReady" :aria-disabled="pending"
+                  aria-describedby="relay-feedback" @click="toggleRelay" @pointerdown="startRelayGesture"
+                  @pointerup="endRelayGesture" @pointercancel="endRelayGesture" @lostpointercapture="endRelayGesture">
+                  <span class="relay-track" aria-hidden="true"></span>
+                  <span>{{ pending ? '等待设备确认…' : '继电器电源' }}</span>
+                </button>
+                <button v-if="automationEnabled !== null" type="button" role="switch" class="relay-switch"
+                  aria-label="自动化控制" :aria-checked="automationEnabled === true" aria-describedby="automation-info"
+                  :disabled="!canManageAutomation || !connected || automationSaving || automationEnabled === undefined"
+                  @click="saveAutomation(!automationEnabled)">
+                  <span class="relay-track" aria-hidden="true"></span>
+                  <span>{{ automationSaving ? '保存中…' : '自动化控制' }}</span>
+                </button>
+                <button v-if="automationEnabled === null && canManageAutomation" type="button" class="relay-switch"
+                  :disabled="!connected || automationSaving" @click="saveAutomation(false)">
+                  {{ automationSaving ? '保存中…' : '恢复手动控制' }}
+                </button>
               </div>
-              <button type="button" role="switch" class="relay-switch" aria-label="继电器电源"
-                :aria-checked="relayReport.state === 'on'" :disabled="!relayReady" :aria-disabled="pending"
-                aria-describedby="relay-feedback" @click="toggleRelay" @pointerdown="startRelayGesture"
-                @pointerup="endRelayGesture" @pointercancel="endRelayGesture" @lostpointercapture="endRelayGesture">
-                <span class="relay-track" aria-hidden="true"></span>
-                <span>{{ pending ? '等待设备确认…' : '继电器电源' }}</span>
-              </button>
-              <p id="relay-feedback" class="feedback" :class="{ bad: failure, waiting: pending, success: controlState === 'confirmed' }" :role="failure ? 'alert' : 'status'" aria-live="polite">
+              <p v-if="configuredDevices.length" id="relay-feedback" class="feedback" :class="{ bad: failure, waiting: pending, success: controlState === 'confirmed' }" :role="failure ? 'alert' : 'status'" aria-live="polite">
                 <span class="statechip" :class="`chip-${relayState.status}`">{{ relayState.label }}</span>
                 {{ feedback || (relayReport.at ? (stale ? '上次回报 ' : '最新回报 ') + stamp(relayReport.at) : '等待设备回报后可控制') }}
               </p>
+              <p id="automation-info" class="feedback" aria-live="polite">
+                <template v-if="automationEnabled === true">
+                  继电器由自动化规则控制。
+                  <a v-if="can(session, 'rule:read')" href="#automation">前往自动化中心</a>
+                </template>
+                <template v-else-if="automationEnabled === false">可手动操作已授权设备。</template>
+                <template v-else-if="automationEnabled === null">控制方式不可用，两种控制均已暂停。</template>
+                <template v-else>正在确认控制方式。</template>
+              </p>
+              <p v-if="automationError" class="feedback bad" role="alert">{{ automationError }}</p>
             </div>
-            <div v-else class="empty-control">
+            <div v-if="!configuredDevices.length" class="empty-control">
               <UiIcon name="chip" :size="24"/>
               <strong>暂无可控制设备</strong>
               <span>请先在设备管理中登记继电器设备。</span>
@@ -828,8 +898,7 @@ onUnmounted(() => {
         </span>
         <span>本次服务运行已接收 {{ reports }} 条回报</span>
       </footer>
-    </main>
-  </div>
+  </WorkspaceFrame>
 
   <Transition name="toast">
     <aside v-if="toast.show" class="toast" :class="toast.tone" role="status" aria-live="polite">
@@ -881,25 +950,13 @@ onUnmounted(() => {
 
 <style>
 .m-field { display: grid; gap: 7px; font-size: 13px; }
-.workspace { display: grid; grid-template-columns: 202px minmax(0, 1fr); max-width: 1600px; margin: 0 auto; min-height: 100vh; }
-.rail { display: flex; flex-direction: column; border-right: 1px solid var(--color-border); padding: 28px 14px 21px; background: var(--color-bg-surface-2); }
-.navtitle { color: var(--app-meta); font-size: 12px; padding: 0 12px 10px; }
-.rail nav { display: grid; gap: 4px; position: relative; }
-.rail nav button { display: flex; align-items: center; text-align: left; gap: 10px; min-height: 44px; padding: 10px 12px; border-radius: 7px; background: transparent; color: var(--app-muted); transition: background-color 160ms ease, color 160ms ease, transform 160ms ease; }
-.rail nav button:hover { background: var(--color-bg-surface-3); }
-.rail nav button.selected { position: relative; color: var(--app-accent); background: var(--app-accent-soft); }
-.rail nav button.selected::before { content: ''; position: absolute; left: 0; width: 3px; height: 22px; border-radius: 0 3px 3px 0; background: var(--app-accent); }
-.rail nav button:active { transform: scale(.98); }
 .push, .counter { margin-left: auto; }
 .counter { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; color: var(--status-delay-fg); background: var(--status-delay-bg); }
-.content { min-width: 0; padding: 22px clamp(16px, 2.4vw, 40px) 14px; }
 .heading, .livebar, .panelhead, .panelnote, .foot, .datebox, .output, .chartfilters, .listrow { display: flex; align-items: center; }
 .heading, .livebar, .panelhead, .output, .foot { justify-content: space-between; gap: 12px; }
 .datebox, .foot, .livebar, .panelhead p, .heading p, .m-field, .chartfilters label, .panelnote, .blank, .listrow small, .connlabel { color: var(--app-muted); }
 .livebar, .foot, .datebox, .connlabel { font-size: 12px; }
 .heading { margin: 26px 0 24px; }
-.heading h1 { font-size: clamp(22px, 2.3vw, 29px); font-weight: 650; letter-spacing: -.02em; }
-.heading p { font-size: 13px; margin-top: 5px; }
 .datebox { gap: 12px; }
 .connlabel { white-space: nowrap; }
 .connbanner { display: flex; align-items: center; gap: 12px; border: 1px solid var(--app-border); background: var(--color-bg-surface-3); border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
@@ -935,6 +992,8 @@ onUnmounted(() => {
 .quality-pill .dot { width: 6px; height: 6px; }
 .quality-pill.quality-warning { color: var(--warning); border-color: var(--warning-border); background: var(--warning-soft); }
 .quality-pill.quality-error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+.relay-actions { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: 8px; container-type: inline-size; }
+#automation-info a { color: var(--color-focus); text-decoration: underline; }
 .relay-switch {
   display: flex;
   align-items: center;
@@ -974,6 +1033,12 @@ onUnmounted(() => {
 .relay-switch[aria-checked='true'] .relay-track { background: #35745f; }
 .relay-switch[aria-checked='true'] .relay-track::before { transform: translateX(20px); }
 .relay-switch:is(:disabled, [aria-disabled='true']) .relay-track { opacity: .65; }
+@container (max-width: 275px) {
+  .relay-actions .relay-switch { gap: 4px; padding-inline: 4px 6px; }
+  .relay-actions .relay-track { flex-basis: 32px; height: 20px; }
+  .relay-actions .relay-track::before { width: 14px; height: 14px; }
+  .relay-actions .relay-switch[aria-checked='true'] .relay-track::before { transform: translateX(12px); }
+}
 @media (prefers-reduced-motion: reduce) { .relay-track::before { transition: none; } }
 @media (forced-colors: active) {
   .relay-track { border: 1px solid ButtonText; }
@@ -1013,24 +1078,13 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
 .dialognote svg { flex: none; color: var(--app-accent); }
 .dialogfoot { display: flex; justify-content: flex-end; margin-top: 16px; }
 @media (max-width: 1120px) {
-  .workspace { grid-template-columns: 170px minmax(0, 1fr); }
-  .rail { padding-inline: 10px; }
   .metrics { gap: 8px; }
   .metric-card { padding: 13px !important; }
-  .content { padding-inline: 17px; }
   .panels.overview { grid-template-columns: minmax(0, 1fr) 215px; }
   .datebox { gap: 7px; }
   .chartfilters { gap: 4px; }
 }
 @media (max-width: 860px) {
-  .workspace { display: block; }
-  .rail { position: static; height: auto; display: block; padding: 12px 16px 8px; border-right: 0; border-bottom: 1px solid var(--app-border); }
-  .navtitle { display: none; }
-  .rail nav { display: flex; gap: 4px; overflow-x: auto; scroll-snap-type: x proximity; overscroll-behavior-x: contain; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent); padding-bottom: 3px; }
-  .rail nav button { min-height: 44px; padding: 10px 12px; white-space: nowrap; font-size: 13px; scroll-snap-align: start; transition: background-color 180ms ease, color 180ms ease, transform 180ms ease; }
-  .rail nav button.selected::before, .rail nav::-webkit-scrollbar { display: none; }
-  .rail nav button > .push { display: none; }
-  .content { padding-top: 12px; }
   .heading { margin: 17px 0 10px; }
   .metric-value strong { font-size: 25px !important; }
 }
@@ -1043,18 +1097,15 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
   .controlbody { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: 8px; }
   .controlbody .output { margin: 0; padding: 4px 8px; }
   .output strong { font-size: 15px; margin: 0; }
-  .controlbody .relay-switch { grid-column: 1 / -1; justify-self: start; }
+  .controlbody .relay-actions { grid-column: 1 / -1; }
   .controlbody .feedback { grid-column: 1 / -1; margin: 0; }
   .datebox .datetext { display: none; }
-  .content { padding-inline: 12px; }
   .livebar span:last-child { font-size: 11px; }
   .chartfilters label { font-size: 10px; }
   .foot { flex-wrap: wrap; }
   .metric-card { padding: 10px !important; }
   .metric-bottom { min-height: 18px !important; }
   .metric-value { margin: 3px 0 !important; }
-  .rail nav svg { width: 14px; }
-  .rail nav button { gap: 4px; }
   .metric-caption { font-size: 10px !important; }
   .datebox .m-button { white-space: nowrap; }
   th, td { padding: 8px 10px; }
@@ -1241,7 +1292,7 @@ dialog li p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; }
   .toast { top: 12px; right: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace, .page-enter, .status-pill.good .dot, .device-row, .table-row-enter-active,
+  .page-enter, .status-pill.good .dot, .device-row, .table-row-enter-active,
   .table-row-leave-active, .toast-enter-active, .toast-leave-active, .dialoghead { animation: none; transition: none; }
 }
 </style>

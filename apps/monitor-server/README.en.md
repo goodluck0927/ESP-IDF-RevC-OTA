@@ -2,7 +2,7 @@
 
 Languages: [中文](./README.md) | **English**
 
-`@revc/monitor-server` is the Fastify- and SQLite-based OTA authority. It stores application images, manages releases and the active pointer, records activations, serves device manifests and files, accepts OTA reports, and can ingest MQTT 5 gateway status and telemetry.
+`@revc/monitor-server` is the Fastify OTA authority, with SQLite or PostgreSQL for metadata and a separate directory for artifact files. It stores application images, manages releases and the active pointer, records activations, serves device manifests and files, accepts OTA reports, and can ingest MQTT 5 gateway status and telemetry.
 
 Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
 
@@ -12,7 +12,7 @@ Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · 
 - Re-publishing identical content under one `release_id` is idempotent; different content returns a conflict and is never silently overwritten.
 - CAS prevents concurrent activation from overwriting the current active version.
 - Stores device reports for `downloading`, `pending_verify`, `applied`, `failed`, and `rolled_back`.
-- Supports TLS, service tokens, device tokens, a device registry, SQLite, and an optional MQTT 5 runtime.
+- Supports TLS, service tokens, device tokens, a device registry, and optional MQTT 5 ingestion.
 
 ## Layout
 
@@ -32,15 +32,23 @@ Copy `config-templates/monitor-server.json` and `config-templates/devices.json` 
 
 Sensitive files include service tokens, device tokens, TLS private keys, and the database. Never commit them or write them to logs.
 
+Production configuration selects exactly one backend. Use `db_path` for SQLite, or `postgres_url_file` for an already migrated PostgreSQL database. The value is the absolute path to a restricted URL file. Local `--dev` uses SQLite by default and can select PostgreSQL with `REVC_OTA_POSTGRES_URL_FILE`. See the [PostgreSQL setup and recovery](../../docs/deployment-guide.en.md#postgresql).
+
 ## Run
 
+From the repository root, install dependencies with `npm ci`. Use one start command per environment.
+
 ```sh
-npm ci
+# Local development, loopback only
 npm run dev:ota
+```
+
+```sh
+# Configured service on the OTA service host
 npm run start:ota -- --config /absolute/path/to/monitor-server.json
 ```
 
-Development mode is for loopback use only. Production mode requires TLS and applies the configured reverse-proxy policy.
+Production mode requires TLS. Follow the deployment guide for the systemd unit, rollback and the optional MQTT.js installation before setting `mqtt_config_file`. [Deployment guide](../../docs/deployment-guide.en.md)
 
 ## HTTP API
 
@@ -67,3 +75,7 @@ npm run test:dist -w @revc/monitor-server
 ```
 
 Publishing, activation, and device application are separate stages. Only an `applied` device report completes an upgrade.
+
+## License
+
+Copyright (c) 2026 不知名网友. All rights reserved. [LICENSE](../../LICENSE).

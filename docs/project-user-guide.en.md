@@ -16,12 +16,19 @@ The sidebar shows enabled features you have permission to use. Ask an administra
 
 ## 2. Switch a lamp or fan
 
-1. Confirm that operating the load is safe. Open **实时监控 → 设备总览**, select the intended lamp or fan by name, and make sure it has a fresh online reading.
-2. Use that device's toggle. Keep the same target selected and wait for a result before operating it again.
+Open **实时监控 → 设备总览** (Live Monitoring → Device Overview) and find the **继电器控制** (Relay Control) card. **自动化控制** (Automation Control) is on the same row to the right of **继电器电源** (Relay Power), including on narrow screens. Users with system management permission can change the mode for all relays. The setting survives restarts. Once saved, the new mode takes effect immediately, cancels previous-mode commands still waiting to be handed to MQTT, and stops waiting for their acknowledgments. Commands already handed to MQTT cannot be recalled and may still execute. Check the latest device report and confirm the physical action on site.
+
+- **Off** allows manual control of devices you have permission to operate that have reported recently. Automation rules pause relay commands, and sensor readings continue to update.
+- **On** disables all manual device switches. Open **自动化中心 → 规则链** to configure and enable relay rules. Commands are sent when a new sensor reading meets a rule’s conditions.
+
+1. Confirm that operating the load is safe. In **继电器控制**, check that automation is off. Use **目标设备** to select a lamp or fan that has reported recently.
+2. Use **继电器电源** to switch the device. Keep the same target selected and wait for a result before operating it again.
 3. On success, check the reported state. If someone is on site, ask them to verify that the physical load changed. The acknowledgment comes from the device. The attached load can still lose power or fail.
 4. On timeout or failure, open **实时监控 → 操作记录**. Check the target, time, acknowledgment, and current state before retrying. Check power, networking, and the messaging connection if the device is offline.
 
 To register a relay, a maintainer opens **实时监控 → 设备管理 → 登记新设备**. Use the approved installation details for the device ID, display name, MQTT broker address and port, dedicated channel, device identifier, client ID, board MAC, login, GPIO pin, and active level. Confirm GPIO and active level with the hardware owner. Set the region and position from the installation record. Click **添加设备** and wait for a valid report before testing controls. Keep operational records redacted and enter credentials only in the authorized form.
+
+For broker installation, listeners, and topic permissions, see [EMQX MQTT deployment](deployment-guide.en.md#emqx-mqtt-deployment).
 
 ## 3. Inspect trends and export reports
 
@@ -37,7 +44,7 @@ This example demonstrates the form with “turn on lamp 1 when one light sensor 
 1. Open **自动化中心** (Automation) and select **规则链**. In the new rule form, choose **条件字段** (condition field). If two light endpoints are available, select the intended endpoint and verify the source shown below the form.
 2. Choose `<`, enter the threshold in the unit shown, select **目标设备** (target), and pick **执行动作** (action). Read the resulting sentence back before proceeding.
 3. Click **加入待应用更改** to stage the rule. Review the pending additions, removals, changes to enabled status, and order. Click **应用更改** to save. Resolve conflicts before applying changes, especially when overlapping thresholds can switch the same device both on and off.
-4. Use **模拟测试** on a controlled test target and review the simulation timeline. Once the rule is enabled, check **自动触发记录** and the relay acknowledgment. To pause a rule, toggle its enabled state and apply the change.
+4. Use **模拟测试** on a controlled test target and review the simulation timeline. After saving the rule, check that **自动化控制** is on as described in Section 2. Then check **自动触发记录** and the relay acknowledgment. To pause a rule, toggle its enabled state and apply the change.
 
 Scenes group several actions. Check each target and action before the first test. For schedules and notifications, check the saved configuration and subsequent records in the relevant screen.
 
@@ -49,10 +56,18 @@ Scenes group several actions. Check each target and action before the first test
 | Review energy, water, and health | **运营与维护 → 能耗与用水 / 设备健康度**. Usage figures are estimates based on runtime and configured ratings. Check coverage. Health reflects signals such as connectivity and acknowledgments. Calibration records save references and factors while ingestion continues to use raw readings. |
 | Test a greenhouse strategy or track a ticket | **运营与维护 → 温室策略 / 运维工单**. Check conflicts, then simulate, publish, or roll back. Simulation sends no commands. The greenhouse strategy has no background scheduler in this implementation. Track tickets by assignee and status. |
 | Scan, take photos, and inspect a site | **现场作业**. Open the intended task or route, use **扫码记录** to check in against it, follow the required checkpoints, and enter a reason for skips. Attach evidence in **现场照片**, then review **巡检报告**. |
-| Check live video and detection events | **视觉智能 → 摄像头链路 / 视觉事件**. Check for a recent live frame, then check inference separately. A paused or unavailable model, occlusion, or low confidence leaves a device state unknown. Review the original frame and timestamp before confirming an event or marking a false or missed detection. |
+| Check live video and detection events | **视觉智能 → 摄像头链路 / 视觉事件**. Check live video and inference separately using the steps below. Review the original frame and timestamp before confirming an event or marking a false or missed detection. |
 | Manage users and permissions | **用户管理** shows subordinate users, roles, and device ownership. **我的账户** lets you change your password or revoke a session. |
 | Check logs, settings, and themes | **系统管理** opens settings, role, and audit tabs according to your privileges. Confirm the save message when changing a theme. Operators coordinate recovery drills, actual recovery, and bulk control with the site lead. |
 | Update C3 firmware | Administrators use **系统管理 → OTA 升级**. Follow the dedicated manual to prepare the application image and manifest, verify the target, and check device reports. [OTA Upgrade Manual](ota-upgrade-manual.en.md) |
+
+### Check the camera and lamp detection
+
+1. In **视觉智能 → 摄像头链路 → 实时监控画面** (Vision → Camera Links → Live View), select a registered stream and check that frames continue to refresh. Main stream 101 is H.264 at 1920×1080 and 25 FPS. Substream 102 is H.264 at 704×576 and 25 FPS. Changing the preview changes the stream you see. Inference uses its own configured stream.
+2. In **灯泡识别** (Lamp Detection), check the camera, model version, inference message, and **最近画面** (Latest Frame), then compare both lamp states by number. The model detects lamps across the frame. Calibrated lamp positions assign device numbers. A state is confirmed after three consecutive consistent detections. A stale frame, missed detection, occlusion, conflicting detections, or a calibration mismatch should show **未知** (Unknown). Treat Unknown as unconfirmed.
+3. During field acceptance, record both off, lamp 1 only, lamp 2 only, and both on separately. For each case, match the physical lamps, latest frame, and displayed states at the same time. Also check occlusion and stream loss. Operate relays only with site authorization. Follow Section 2 to verify device reports and restore the initial state afterwards. Keep records redacted.
+
+See the [Web Changelog](web-changelog.en.md) for prior evidence and pending cases.
 
 ## 6. Change your password and set up two-step verification
 
@@ -67,6 +82,7 @@ Scenes group several actions. Check each target and action before the first test
 | Page or sign-in fails | Check the console address, network, and account. Sign in again if your session expired. | The correct address still produces a certificate or connection error, or the account is disabled. |
 | A menu, device, or control is missing | Check your account, site filter, and intended device. Reload once. | Ask an administrator to check permissions, ownership, and feature settings if it is still missing. |
 | A reading or chart stopped updating | Check the last update, warnings, and other endpoints on the same gateway. | Several endpoints fail or valid updates do not resume. |
+| Control mode is unavailable | Both control modes are paused. Ask a system manager to confirm that switching is safe and click **恢复手动控制** (Restore Manual Control) to save the mode. | Control is still unavailable after saving, or there is no recent valid device report. |
 | Control timed out and state is unknown | Stop clicking, review the operation record, and confirm the physical state. | Acknowledgments keep failing, the device is offline, or its report disagrees with the physical load. |
 | Live video works but detections are absent | Check the latest live frame, inference state, and whether the camera moved. | The model is stopped, the camera moved, or repeated occlusions and misdetections need review. |
 | A workspace fails to load | Check the network and use the on-screen retry control. | Record the screen, time, and error, then ask an operator to check the deployed frontend and backend. |

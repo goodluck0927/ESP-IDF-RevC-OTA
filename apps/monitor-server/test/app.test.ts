@@ -122,7 +122,7 @@ test('error envelope includes request_id and details for validation failures', a
   }
 });
 
-test('release reports are read-only service data and validate release ids', async () => {
+test('release reports require service auth and validate release and device ids', async () => {
   const ctx = await buildTestServer();
   try {
     const missingAuth = await ctx.app.inject({ method: 'GET', url: '/internal/v1/ota/releases/rel-test/reports' });
@@ -140,6 +140,23 @@ test('release reports are read-only service data and validate release ids', asyn
     });
     assert.equal(empty.statusCode, 200);
     assert.deepEqual((empty.json() as { data: unknown }).data, { release_id: 'rel-test', reports: [] });
+    const reportsPath = '/internal/v1/ota/releases/rel-test/reports';
+    const headers = serviceHeaders(ctx.serviceToken);
+    for (const query of ['device_id=bad.id', 'device_id=', 'device_id=dev-1&device_id=dev-2']) {
+      const response = await ctx.app.inject({ method: 'GET', url: `${reportsPath}?${query}`, headers });
+      assert.equal(response.statusCode, 400);
+    }
+
+    for (const [device, attempt] of [['dev-1', 'attempt-one'], ['dev-2', 'attempt-two']] as const) {
+      await ctx.app.ota.db.run(
+        `INSERT INTO ota_reports (attempt_id, status, device_id, release_id, artifact_type, version, received_at_ms, report_json)
+         VALUES (?, 'applied', ?, 'rel-test', 'application', '1.2.3', 1000, '{}')`,
+        attempt, device,
+      );
+    }
+    const response = await ctx.app.inject({ method: 'GET', url: `${reportsPath}?device_id=dev-1`, headers });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json().data.reports.map((row: { device_id: string }) => row.device_id), ['dev-1']);
   } finally {
     await ctx.close();
   }

@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -56,7 +57,9 @@ class MultiAccountIsolationTest(unittest.TestCase):
         self.platform.enable_admin_two_factor(recovery_codes=['legacy-multi-account-recovery-code'])
         self.platform.load()
         self.runtime = MultiAccountRuntime(self.tmp.name)
-        self.client = server.create_app(self.runtime, ADMIN_PASSWORD, platform=self.platform).test_client()
+        self.app = server.create_app(self.runtime, ADMIN_PASSWORD, platform=self.platform,
+                                     state_dir=Path(self.tmp.name) / "features")
+        self.client = self.app.test_client()
         self.assertEqual(self.login('admin', ADMIN_PASSWORD).status_code, 200)
         create1 = self.post('/api/users', {
             'name': 'sub-1', 'displayName': '用户一', 'role': 'sub_user',
@@ -101,6 +104,38 @@ class MultiAccountIsolationTest(unittest.TestCase):
 
     def get(self, path):
         return self.client.get(path, headers={'Origin': ORIGIN})
+
+    def test_revoke_other_sessions_keeps_current_and_other_users(self):
+        self.assertEqual(self.login('sub-1', SUB_PASSWORD).status_code, 200)
+        self.assertEqual(self.post('/api/me/password', {
+            'currentPassword': SUB_PASSWORD, 'password': 'unit-test-changed-pass',
+        }).status_code, 200)
+        sibling = self.app.test_client()
+        self.assertEqual(sibling.post('/api/login', json={
+            'username': 'sub-1', 'password': 'unit-test-changed-pass',
+        }, headers={'Origin': ORIGIN}).status_code, 200)
+        another_account = self.app.test_client()
+        self.assertEqual(another_account.post('/api/login', json={
+            'username': 'sub-2', 'password': SUB_PASSWORD,
+        }, headers={'Origin': ORIGIN}).status_code, 200)
+
+        expected_now = int(time.time())
+        items = self.get('/api/me/sessions').get_json()['items']
+        self.assertEqual(len(items), 2)
+        self.assertEqual(sum(row['current'] for row in items), 1)
+        for row in items:
+            self.assertAlmostEqual(row['createdAt'], expected_now, delta=5)
+            self.assertAlmostEqual(row['expiresAt'], expected_now + server.TTL, delta=5)
+        endpoint = '/api/me/sessions/revoke-others'
+        self.assertEqual(self.client.post(endpoint, json={}, headers={'Origin': ORIGIN}).status_code, 403)
+        self.assertEqual(sibling.get('/api/session').get_json()['user'], 'sub-1')
+        reply = self.post(endpoint, {})
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.get_json()['revoked'], 1)
+        self.assertEqual(self.session_info()['user'], 'sub-1')
+        self.assertIsNone(sibling.get('/api/session').get_json()['user'])
+        self.assertEqual(another_account.get('/api/session').get_json()['user'], 'sub-2')
+        self.assertEqual(self.post(endpoint, {}).get_json()['revoked'], 0)
 
     def test_admin_sees_all_devices_and_subuser_sees_only_own(self):
         self.assertEqual(self.login('admin', ADMIN_PASSWORD).status_code, 200)

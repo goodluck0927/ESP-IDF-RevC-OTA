@@ -19,14 +19,8 @@
  *   5. decode UTF-8 strictly — invalid UTF-8 is its own rejection class,
  *      distinct from invalid JSON/contract violations, which stay
  *      centralized in the shared parser used by the store;
- *   6. refuse to ingest while the caller holds an outer transaction
- *      (db.inTransaction): better-sqlite3 would nest the store's immediate
- *      transaction as a savepoint inside the caller's, so a 'committed'
- *      result would NOT be durable — an outer ROLLBACK could discard data
- *      this adapter had already ACKed. Otherwise hand the decoded text
- *      plus the resolver-supplied authoritative boot and enrollments and
- *      the transport receive time to ingestGatewayTelemetry, and map its
- *      outcome to an ACK decision.
+ *   6. await the store with the decoded text, trusted authority and receive
+ *      time before translating the committed outcome into an ACK decision.
  *
  * AUTHORITY MODEL: authority is keyed ONLY by the exact Topic route and
  * comes ONLY from the resolver; payload fields (boot_id, source_id,
@@ -71,6 +65,7 @@ import {
   gatewayMqttRoute,
 } from './contracts-api.ts';
 import type { OtaDatabase } from './db.ts';
+import type { Storage } from './storage.ts';
 import {
   ingestGatewayTelemetry,
   type TelemetryIngestOutcome,
@@ -92,6 +87,8 @@ const BOOT_ID_PATTERN = /^[0-9a-f]{16}$/;
 export interface GatewayAuthority {
   /** Current authoritative boot of the gateway, or null while unknown. */
   readonly authoritativeBootId: string | null;
+  /** Optional fence for a boot that was revoked and then confirmed again. */
+  readonly isCurrent?: () => boolean;
   /** Trusted enrollment table for this gateway's endpoints. */
   readonly enrollments: readonly TrustedEnrollment[];
 }
@@ -158,13 +155,13 @@ export interface TelemetryIngressResult {
 }
 
 export interface TelemetryIngressOptions {
-  readonly db: OtaDatabase;
+  readonly db: Storage | OtaDatabase;
   /** Configured MQTT root (validated through the shared contract). */
   readonly root: string;
   readonly resolveAuthority: GatewayAuthorityResolver;
 }
 
-export type TelemetryIngressHandler = (delivery: TelemetryDelivery) => TelemetryIngressResult;
+export type TelemetryIngressHandler = (delivery: TelemetryDelivery) => Promise<TelemetryIngressResult>;
 
 const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true });
 
@@ -209,15 +206,16 @@ function assertAuthorityShape(gatewayId: string, authority: GatewayAuthority): v
   if (!Array.isArray(authority.enrollments)) {
     throw new TypeError(`resolveAuthority(${gatewayId}): enrollments must be an array`);
   }
+  if (authority.isCurrent !== undefined && typeof authority.isCurrent !== 'function') {
+    throw new TypeError(`resolveAuthority(${gatewayId}): isCurrent must be a function`);
+  }
 }
 
 /**
  * Build the delivery handler. The root is validated once through the
  * shared contract (wildcards/empty levels rejected); db and resolver are
- * captured, never replaced. The returned handler is synchronous: when it
- * returns an ack-able result, the committed data is already durably
- * visible in the store (better-sqlite3 transactions), so handing the ack
- * to the broker afterwards can never acknowledge un-persisted data.
+ * captured, never replaced. The returned handler awaits the storage
+ * transaction before returning any acknowledged store outcome.
  */
 export function createTelemetryIngress(options: TelemetryIngressOptions): TelemetryIngressHandler {
   if (options === null || typeof options !== 'object') {
@@ -232,7 +230,7 @@ export function createTelemetryIngress(options: TelemetryIngressOptions): Teleme
 
   const { db, root, resolveAuthority } = options;
 
-  return function handleDelivery(delivery: TelemetryDelivery): TelemetryIngressResult {
+  return async function handleDelivery(delivery: TelemetryDelivery): Promise<TelemetryIngressResult> {
     if (
       delivery === null ||
       typeof delivery !== 'object' ||
@@ -287,26 +285,23 @@ export function createTelemetryIngress(options: TelemetryIngressOptions): Teleme
       return { kind: 'invalid_utf8', ack: true, terminal: true, gatewayId, payloadBytes };
     }
 
-    // 6. store (contract validation stays centralized there). An open outer
-    //    transaction is refused BEFORE any write: better-sqlite3 would nest
-    //    the store's immediate transaction as a savepoint inside the
-    //    caller's, so 'committed' would not be durable and an ACK could
-    //    acknowledge data the caller's ROLLBACK then discards. A store
-    //    exception (busy/locked/I-O) is likewise transient: retry, no ack.
-    if (db.inTransaction) {
-      return { kind: 'store_unavailable', ack: false, terminal: false, gatewayId, payloadBytes };
-    }
+    // The storage adapter commits before resolving and rejects an external
+    // SQLite transaction instead of joining it. Store errors are retryable.
+    const authority = resolved;
+    const { authoritativeBootId, enrollments } = authority;
     let store: TelemetryIngestOutcome;
     try {
-      store = ingestGatewayTelemetry(
+      store = await ingestGatewayTelemetry(
         db,
         {
           root,
           topic: delivery.topic,
           retained: false, // retained deliveries never reach the store
           receivedAtMs: delivery.receivedAtMs,
-          authoritativeBootId: resolved.authoritativeBootId,
-          enrollments: resolved.enrollments,
+          authoritativeBootId,
+          isAuthoritativeBootCurrent: () => authority.isCurrent?.() ??
+            (resolveAuthority(gatewayId)?.authoritativeBootId === authoritativeBootId),
+          enrollments,
         },
         text,
       );

@@ -70,7 +70,7 @@ const REQUIRED = [
   { selector: '.chartfilters select', source: 'Dashboard.vue' },
   { selector: '.zoomgroup .m-button', source: 'EnvironmentTrend.vue' },
   { selector: '.viewtoggle button', source: 'Dashboard.vue' },
-  { selector: '.analysis-tab', source: 'AnalysisView.vue' },
+  { selector: '.console-workspace .rail nav button', source: 'styles/workspace.css' },
   { selector: '.sorthead', source: 'devviz-node-table.vue' },
 ]
 
@@ -82,7 +82,7 @@ const componentSources = [
     css: styleBlocksOf(readFileSync(join(here, 'components', 'monitor', 'devviz-node-table.vue'), 'utf8')),
   },
   { label: 'themes/liquid-glass.css', css: readFileSync(join(here, 'themes', 'liquid-glass.css'), 'utf8') },
-  { label: 'AnalysisView.vue', css: styleBlocksOf(readFileSync(join(here, 'views', 'AnalysisView.vue'), 'utf8')) },
+  { label: 'styles/workspace.css', css: readFileSync(join(here, 'styles', 'workspace.css'), 'utf8') },
 ]
 
 test('主要交互控件声明的点击高度不低于 44px', () => {

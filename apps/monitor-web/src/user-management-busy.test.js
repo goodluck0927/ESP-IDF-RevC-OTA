@@ -223,11 +223,11 @@ test('删除成功的结果不会被紧随其后的加载失败盖掉', () => {
   )
 })
 
-test('删除的设备处理方式校验逻辑不变', () => {
+test('删除时保留设备策略契约，并检查权限与接收账户', () => {
   const remove = functionBody(scriptOf(userManagementSource), 'remove')
   assert.ok(remove.includes('const count = deviceCounts.value[user.id] || 0'), '设备数统计不变')
-  assert.ok(remove.includes("const handling = count > 0 ? deviceHandling.value : 'unassign'"), '处理方式选择不变')
-  assert.ok(remove.includes('请选择接收设备的子用户。'), '移交必须有接收用户的校验')
+  assert.ok(remove.includes("const handling = count > 0 && canSetHandling.value ? deviceHandling.value : 'unassign'"), '没有设备或缺少策略权限时只能解除归属')
+  assert.ok(remove.includes('!target || target.id === user.id'), '移交目标必须存在且不同于待删除账户')
   assert.ok(remove.includes('const body = count > 0 ? { deviceHandling: handling } : {}'), '请求体不变')
   assert.ok(remove.includes('if (handling === \'transfer\') body.transferTo = target.id'), '移交目标不变')
 })
@@ -244,7 +244,7 @@ test('重置密码的校验、确认文案与两个入口不变', () => {
     reset.includes("if (resetDraft.value.id !== user.id)"),
     '第一次点击只展开行内输入框的流程不变',
   )
-  assert.ok(reset.includes('resetDraft.value = { id: \'\', name: \'\', password: \'\' }'), '重置后清空输入框不变')
+  assert.ok(reset.includes('if (resetDraft.value.id === user.id) await cancelPassword()'), '重置结束时只清空当前用户的密码草稿')
 })
 
 test('API 路径、请求体与服务端契约不变', () => {
@@ -270,7 +270,7 @@ test('API 路径、请求体与服务端契约不变', () => {
   assert.ok(userManagementSource.includes('确定重置'), '重置前的确认弹窗文案不变')
 })
 
-test('权限判断与表格、表单、样式类名不变', () => {
+test('保留权限守卫和目录、表单操作入口', () => {
   for (const guard of [
     "can(session, 'user:update')",
     "can(session, 'user:delete')",
@@ -279,7 +279,7 @@ test('权限判断与表格、表单、样式类名不变', () => {
     assert.ok(userManagementSource.includes(guard), `必须保留权限判断 ${guard}`)
   }
   for (const className of [
-    'class="system-table"',
+    'class="user-directory-list"',
     'class="system-row-actions"',
     'class="system-link"',
     'class="system-danger"',
@@ -288,7 +288,7 @@ test('权限判断与表格、表单、样式类名不变', () => {
     'class="m-button primary"',
     'class="system-form user-form"',
   ]) {
-    assert.ok(userManagementSource.includes(className), `必须保留样式类名 ${className}`)
+    assert.ok(userManagementSource.includes(className), `必须包含入口 ${className}`)
   }
   assert.ok(userManagementSource.includes(':disabled="saving || !canSave"'), '表单保存按钮的保护不变')
   assert.ok(userManagementSource.includes('保存中…'), '表单保存按钮的进行中文案不变')

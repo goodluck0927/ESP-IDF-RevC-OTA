@@ -5,6 +5,7 @@ import {
   classifyActivationResult,
   classifyActiveLookup,
   classifyDeviceReport,
+  scopeDeviceReports,
   selectLatestDeviceReport,
   validateStoredRelease,
 } from './workflow.js'
@@ -22,6 +23,7 @@ test('activation and active lookup errors use structured codes and status', () =
   assert.equal(classifyActivationError({ message: 'timeout text' }), 'unknown')
   assert.equal(classifyActiveLookup({ code: 'ACTIVE_NOT_FOUND' }), 'first')
   assert.equal(classifyActiveLookup({ status: 503 }), 'unknown')
+  assert.equal(classifyActiveLookup({ status: 404, code: 'NOT_FOUND' }), 'unknown')
 })
 
 test('latest device report is explicit or timestamp-selected, not array position', () => {
@@ -34,6 +36,26 @@ test('latest device report is explicit or timestamp-selected, not array position
   assert.equal(selectLatestDeviceReport({ reports: [], latest: { status: 'applied' } }).status, 'applied')
   assert.equal(selectLatestDeviceReport({ reports: [] }), null)
   assert.equal(selectLatestDeviceReport({ reports: [{ status: 'applied' }] }), undefined)
+  assert.equal(selectLatestDeviceReport({ reports: [
+    { status: 'pending_verify', timestamp_ms: 9000, received_at_ms: 4500 },
+    { status: 'applied', timestamp_ms: 1000, received_at_ms: 5000 },
+  ] }).status, 'applied')
+  assert.equal(selectLatestDeviceReport({ reports: [
+    { status: 'applied', received_at_ms: 6000 },
+    { status: 'failed', received_at_ms: 6000 },
+  ] }), undefined)
+})
+
+test('scoped device acceptance ignores unrelated reports from an older backend', () => {
+  const reports = [
+    { device_id: 'other-device', status: 'applied', received_at_ms: 1500 },
+    { device_id: 'target-device', status: 'failed', received_at_ms: 500 },
+  ]
+  const payload = { release_id: 'rel-a', reports, latest: reports[0] }
+  assert.equal(scopeDeviceReports(payload, 'rel-b', 'target-device'), null)
+  const scoped = scopeDeviceReports(payload, 'rel-a', 'target-device')
+  assert.deepEqual(scoped.reports, [reports[1]])
+  assert.equal(selectLatestDeviceReport(scoped).status, 'failed')
 })
 
 test('only a known applied report completes the device stage', () => {

@@ -1,49 +1,29 @@
-# ESP8266 Single-Channel MQTT Relay Firmware
+# ESP8266 Single-Relay MQTT Firmware
 
 Languages: [中文](./README.md) | **English**
 
-This module is a single-board, single-topic MQTT manual-relay firmware. Each board subscribes to its exact topic, accepts JSON commands, drives the GPIO0 relay, and publishes status with GPIO level and network/MQTT diagnostics.
-
-Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
-
-## Hardware Boundary
-
-- Target: ESP8266/ESP-01-class GPIO0 relay modules.
-- The firmware statically requires `RELAY_PIN == 0`; do not use it for boards with another pin.
-- The default is active-low drive; `RELAY_ACTIVE_LOW` preserves the current board semantics.
-- Startup state is off. Operate real loads only after wiring, load type, and power are confirmed.
-
-## Configuration
-
-Copy `src/config.example.h` to a local build configuration and replace all placeholders:
-
-- Wi-Fi SSID and password.
-- MQTT host, port, username, and password.
-- Unique MQTT client ID, device ID, and exact `DEVICE_CHANNEL`.
-- Relay GPIO and active level.
-
-Never commit real configuration or passwords. Every board must use a unique client ID, device ID, and topic.
+This firmware targets ESP-01-style GPIO0 relay boards. GPIO0 is active-low and the firmware initializes the output to off. Verify the board, wiring, and power supply before connecting a load.
 
 ## Build and Flash
 
-```sh
-pio run -d firmware/esp8266-relay
-pio run -d firmware/esp8266-relay -t upload
+Use PlatformIO from the repository root. Run the copy command only for initial setup, then fill in the local `src/config.h` before building. Keep Wi-Fi and MQTT credentials local, and assign each board its own `MQTT_CLIENT_ID`, `DEVICE_ID`, and exact `DEVICE_CHANNEL`. Keep `RELAY_PIN 0` and define `RELAY_ACTIVE_LOW`. Git ignores `config.h`. Disconnect the load and replace `COMx` with the confirmed download port before uploading.
+
+```powershell
+if (-not (Test-Path firmware/esp8266-relay/src/config.h)) {
+    Copy-Item firmware/esp8266-relay/src/config.example.h firmware/esp8266-relay/src/config.h
+}
+pio run -d firmware/esp8266-relay -e esp01_1m
+pio run -d firmware/esp8266-relay -e esp01_1m -t upload --upload-port COMx
 ```
 
-Disconnect the load before flashing and confirm the supply and serial adapter match the board. The module contains `platformio.ini`, `src/main.cpp`, and a configuration template; it contains no real configuration.
+See [platformio.ini](./platformio.ini) for the target, dependency versions, and baud rate, and [config.example.h](./src/config.example.h) for the settings. The firmware uses plaintext MQTT and connects only to the isolated legacy-device listener. See the [Deployment Guide](../../docs/deployment-guide.en.md) for listener and topic permissions.
 
-## MQTT Behavior
+## Operation and Acceptance
 
-- Subscribes to and publishes on the same `DEVICE_CHANNEL`.
-- Commands must be JSON with `kind=command`, matching `target_device_id` and the current `session`.
-- Supports `on`, `off`, and `status`; status includes `kind=status`, device ID, GPIO level, on/off state, and diagnostic counters.
-- A true return from MQTT `publish()` means only that the local socket accepted the write, not that the Broker acknowledged it or the physical relay moved.
+- MQTT sends and receives on the board's exact topic. The board accepts only `on` and `off`. Commands must match `kind=command`, `target_device_id`, and the current `session`, and carry a 32-character lowercase hexadecimal `command_id` and the next sequence number. An exact repeat of the last command only resends the status with `reply_to`. The session and sequence reset on reconnect.
+- The board sends status on connection and about once per second while online. A `kind=status` payload includes device, session, sequence, state, and GPIO level. The 115200-baud serial console accepts newline-delimited `status`, `on`, and `off`. The read-only `status` command emits diagnostics on serial. A successful `publish()` confirms only the local write.
+- Start with an isolated low-voltage load and check power-on off, switching, duplicate commands, reconnect, and topic isolation. Compare reports with the physical output and record build, serial and MQTT checks, and field load acceptance separately. See [main.cpp](./src/main.cpp).
 
-## Verification and Limits
+## License
 
-1. Use an isolated low-voltage load for power-off, on/off, repeated-status, and reconnect tests.
-2. Confirm the target topic does not overlap another board.
-3. Record both local acknowledgements and physical output; do not treat a status message as proof of load state.
-
-This module has no host unit-test suite. Validation consists of PlatformIO compilation, no-load switching tests, and loaded acceptance. Do not describe experimental results as fleet acceptance.
+Copyright (c) 2026 不知名网友. All rights reserved. [LICENSE](../../LICENSE).

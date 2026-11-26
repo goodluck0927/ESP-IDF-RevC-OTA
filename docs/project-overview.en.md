@@ -6,22 +6,22 @@ This document is the long-term overall conclusion for the ESP-IDF-RevC-OTA proje
 
 ## At a glance
 
-The C3 gateway sends sensor readings to the backend for the web console to display. When a user operates a toggle, the backend sends a command to the relay and displays the device's report. Live video and inference have separate connection and readiness states. A standalone OTA service distributes firmware.
+The C3 gateway sends sensor readings to the backend for the web console to display. The console service accepts manual or rule commands according to the current control mode and displays the relay report. Live video and inference have separate connection and readiness states. A standalone OTA service distributes firmware.
 
-The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend uses SQLite in this repository. Implementation of the [PostgreSQL migration plan](postgresql-migration-plan.en.md) is pending.
+The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend supports SQLite and PostgreSQL. The local development database has been migrated. Production cutover and device verification are tracked in the [PostgreSQL setup and recovery](deployment-guide.en.md#postgresql).
 
 ## 1. Current Conclusion
 
 The All-Domain IoT Device Monitoring and Remote Control System supports data acquisition, monitoring, device control, and OTA updates for sites such as industrial workshops, warehouses, campuses, laboratories, and greenhouses. Each site can configure its own areas and devices.
 
 - The ESP32-C3 gateway acquires data from five endpoints through RS485 and reports status and telemetry over MQTT with TLS.
-- Three ESP8266 relay boards correspond to lamp 1, lamp 2, and the fan, using independent topics for manual switching and status reporting.
+- Three ESP8266 relay boards correspond to lamp 1, lamp 2, and the fan, using independent topics for commands and status reports.
 - The monitoring web page provides login, device overview, history charts, device management, rules, operation records, and the OTA upgrade page.
 - The OTA backend supports candidate-artifact storage, active-pointer activation, activation-record queries, and device-report queries.
-- The frontend and backend can be deployed separately on two Ubuntu virtual machines, connected by nginx reverse proxy.
+- The web host uses nginx to reach the console host. The OTA service, database, and GPU inference have separate deployment roles.
 - Publishing, activation, and device application are three independent stages; an upgrade is complete only after the device reports `applied`.
 
-The current priorities for closure are real RS485 raw-frame evidence, full on-site acceptance for all five endpoints, relay operation under load, shared 5 V power stability, rule triggering on physical devices, long-term operation, and formal mTLS.
+The current priorities for closure are real RS485 raw-frame evidence, full on-site acceptance for all five endpoints, relay operation under load, shared 5 V power stability, rule triggering on physical devices, long-term operation, and production TLS acceptance across service links.
 
 ## 2. System Composition
 
@@ -30,11 +30,12 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | ESP32-C3 firmware | RS485 acquisition, MQTT telemetry, status reporting, application OTA | ESP-IDF 6.1, dual application partitions and boot rollback |
 | ESP8266 relay firmware | Per-board, per-topic manual switching, status reporting, safe shutdown | Three independent boards, manual-off by default after power-on |
 | `apps/monitor-web` | Login, monitoring, rule chain, operation records, and the OTA page | Vue/Vite frontend, Flask local API, and OTA proxy |
-| `apps/monitor-server` | OTA publishing, activation, device APIs, SQLite, and MQTT ingestion | Fastify/TypeScript service |
+| `apps/monitor-server` | OTA publishing, activation, device APIs, and MQTT ingestion | Fastify/TypeScript with SQLite and PostgreSQL support |
 | `packages/contracts` | MQTT, HTTP, manifest, report, and status contracts | TypeScript types and pure runtime validators |
 | `tools/ota-cli` | Artifact packing, publishing, activation, and status queries | Release-side CLI |
 | `tools/modbus-simulator` | Deterministic five-endpoint Modbus RTU simulation and vectors | Zero-dependency Node ES module |
-| Monitoring web deployment | Static frontend, reverse proxy, and backend service | Two Ubuntu VMs |
+| Web host / console host | Static web files and nginx reverse proxy / business APIs and device access | Ubuntu deployment roles |
+| OTA service host / database host / GPU inference host | OTA publication and device reports / PostgreSQL persistence / camera inference | Independently configured service links |
 
 ## 3. Delivered Capabilities
 
@@ -50,13 +51,14 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 - Lamp 1, lamp 2, and the fan use independent device identities and MQTT topics.
 - Manual commands match board acknowledgements by target, session, sequence number, and command ID.
 - Repeated commands are handled idempotently; wrong targets and stale commands must not change the output.
-- Both the web page and the command line can query status; switching is disabled after the freshness threshold is exceeded.
+- Both the web console and the CLI can query status. Manual switching in the console requires a recent valid report and global Automation Control turned off. See the [Project User Guide](project-user-guide.en.md).
 
 ### 3.3 Monitoring Web Page
 
 - The device overview shows relay and acquisition endpoints with latest readings, online status, reporting cadence, and operation acknowledgements.
-- History charts can be viewed by endpoint, metric, and time range, and can export CSV.
-- The rule chain supports server-side persistence of threshold rules; matching samples attempt to trigger relay actions and record success or failure acknowledgements.
+- Data Analysis shows trends by endpoint, metric, and time range. Export reports from the Report Center.
+- The rule chain persists thresholds and source endpoints. New matching samples can trigger rules and record acknowledgments while global Automation Control is on.
+- Vision shows live video and lamp inference separately. Unknown lamp states can show a reason such as missed detection, conflicting detections, or a calibration mismatch.
 - The OTA page supports local `app.bin`/manifest preflight, publishing, activation, active queries, activation queries, and device-report queries.
 
 ### 3.4 OTA
@@ -75,8 +77,8 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | M1 gateway acquisition | C3 acquisition, MQTT 5, caching, diagnostics, and physical telemetry chain are running | Performance, long-term stability, and read-failure remediation still need follow-up |
 | M1 real upgrade convergence | One cross-version upgrade completed on a real C3, with stage-by-stage device reports ending in `applied`, after which the platform resumed that device's live telemetry | One success does not mean fleet upgrades, long-term operation, or rollback drills are accepted |
 | M2 relays | Three ESP8266 boards have completed independent topics, no-load switching, and web acknowledgement validation | Three-channel load, shared power, and rule triggering still need on-site acceptance |
-| Monitoring console | Login, overview, history, device management, rule chain, and OTA page are delivered | Production account policy and mTLS still need implementation per environment |
-| Dual-VM deployment | Frontend nginx and backend service can run separately | Addresses, credentials, and real topics are stored only in restricted runtime configuration |
+| Monitoring console | Login, overview, history, device management, rule chain, and OTA page are delivered | Verify account policy and TLS for each deployment environment |
+| Web host and console host | nginx and the console service can run separately | Addresses, credentials, and real topics are stored only in restricted runtime configuration |
 
 ## 5. Acceptance Status
 
@@ -87,7 +89,7 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | Software regression | Host tests for Node, TypeScript, Python, contracts, OTA CLI, monitor-server, and monitor-web pass |
 | Application OTA | A candidate image can be published and activated, with the device reporting stage-by-stage progress through `applied` |
 | Monitoring web page | Login, overview, history, device management, rule persistence, OTA preflight, and status queries have passed software and browser validation |
-| Dual-VM deployment | Frontend static page, `/api/` reverse proxy, backend trusted-host restriction, and service self-start have been validated |
+| Web host and console host | Static web files, `/api/` reverse proxy, backend trusted-host restriction, and service self-start have been validated |
 | Relay no-load | Independent topics, one-second status, directed switching, repeated commands, and final off state have been validated for all three boards |
 | Telemetry chain | Five endpoints can be written to latest/history, real-time and replay are distinguishable, and diagnostic counters reconcile |
 
@@ -100,7 +102,8 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | A03 five endpoints | Model, unit, multiplier, slow-point isolation, and candidate archives have not all been confirmed on a real device |
 | A05 continuous freshness | Sparse air endpoints, read failures, and long-term data quality still need tracking |
 | A22 performance stability | Cache eviction, read failures, disconnect recovery, long-term operation, and heartbeat targets are not all closed |
-| M2 automatic control | Rule triggering on physical devices, mode leases, cooldown, conflict arbitration, and three-channel load are incomplete |
+| M2 automatic control | Mode switching passed simulation. Physical rule triggering, leases, cooldown, conflict arbitration, and all three loaded relays still need field evidence |
+| Lamp detection | Read-only production inference confirmed lamp 1 off and lamp 2 on. See the [Web Changelog](web-changelog.en.md) for four-state and signed-in page acceptance |
 | Real upgrade regression | Only one successful cross-version upgrade is proven; fleet devices, mid-upgrade power loss, rollback, and failed-retry paths remain uncovered |
 
 ### 5.3 Software Synthetic Closure
@@ -114,7 +117,7 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 
 - `firmware/c3` is responsible only for device-side acquisition, messaging, and application OTA; it does not carry web business logic.
 - `apps/monitor-web` accesses OTA only through a server-side adapter; the browser never receives or stores the service token.
-- `apps/monitor-server` is the source of truth for releases and device data; SQLite stores releases, activations, reports, and telemetry.
+- `apps/monitor-server` manages releases, activation, device reports, and telemetry, with SQLite or PostgreSQL for persistence.
 - `packages/contracts` is the cross-language contract baseline; private rules should not be copied into a single module.
 - Web login, same-origin Origin, CSRF, trusted hosts, and upload size limits jointly protect write operations.
 - App OTA must match `chip`, `board_id`, and `partition_layout`; activation across layouts is not allowed.
@@ -144,12 +147,12 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 1. Complete on-site evidence closure for A01–A03, A05, and A22.
 2. Repeat independent-power testing for relay modules sharing a supply and install diagnostic firmware.
 3. Complete three-channel load testing, physical rule triggering, disconnect recovery, and long-term stability testing.
-4. Enable formal certificates, mTLS, account rotation, and backup/restore drills for the deployment environment.
+4. Verify production certificates and mutual TLS across service links. Exercise account rotation and backup restoration.
 5. Broaden real upgrade regression coverage: fleet devices, mid-upgrade power loss, rollback, and failed-retry paths.
 6. Continue recording publication, activation, device application, and rollback as sanitized audit summaries.
 
 ## 10. Documentation Entries
 
-- [Project User Guide](项目使用说明书.md): web-page, device, rule, and OTA workflows for operators.
-- [Deployment Guide](部署说明书.md): deployment, upgrade, backup, and rollback for two Ubuntu VMs.
-- [Project Design](项目设计文档.md): system architecture, protocols, data, security, and acceptance design.
+- [Project User Guide](project-user-guide.en.md): web-page, device, rule, and OTA workflows for operators.
+- [Deployment Guide](deployment-guide.en.md) covers deployment, upgrades, backups, and rollback by host role.
+- [Project Design](project-design.en.md): system architecture, protocols, data, security, and acceptance design.
