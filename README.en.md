@@ -2,7 +2,9 @@
 
 [简体中文](README.md) · [LICENSE](LICENSE)
 
-The All-Domain IoT Device Monitoring and Remote Control System (RevC) supports workshops, warehouses, campuses, laboratories, greenhouses, and custom sites. An ESP32-C3 gateway collects readings over RS485 and reports them through EMQX. The web console shows readings, device status, and trends, controls ESP8266 actuators, manages automation rules, and publishes C3 firmware; an optional YOLO service recognizes lamp states from camera frames. Release and activation records can be stored in SQLite or PostgreSQL.
+The All-Domain IoT Device Inspection, Monitoring, and Remote Control System (RevC) serves industrial, campus, municipal-road, warehouse, laboratory, greenhouse, and custom sites. The system organizes objects as site → area → device and supports sensor readings, device status, history charts, alerts, field inspections, relay control, automation rules, camera lamp-state verification, and OTA publication. The baseline gateway collects data over RS485/Modbus RTU and reports through EMQX; the control side uses ESP8266 actuators; release and activation records can be stored in SQLite or PostgreSQL.
+
+"All-domain" means the same inspection, monitoring, control, and OTA workflow can be reused across industries. It does not imply that every device protocol or industry-specific algorithm is built in. Before adding industrial equipment, campus assets, or municipal-road facilities, confirm Modbus registers or conversion contracts, control-target permissions, visual-recognition targets, topics and credentials, alarm thresholds, and on-site acceptance criteria.
 
 Current feature baseline: the 2026-11-27 feature commit `5660e72` was introduced into GitCode `main` by merge commit `52c252a`. Phones and tablets use a right-side collapsible drawer; page tabs are merged into child entries. The console persists valid sensor samples asynchronously to PostgreSQL history storage, while page service and MQTT ingestion continue if the database is unavailable. Later documentation revisions do not change that functional conclusion.
 

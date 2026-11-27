@@ -1,4 +1,4 @@
-# Project Design Document · All-Domain IoT Device Monitoring and Remote Control System
+# Project Design Document · All-Domain IoT Device Inspection, Monitoring, and Remote Control System
 
 Language / 语言：**English** · [简体中文](项目设计文档.md)
 
@@ -52,7 +52,16 @@ The main sections of this design document are:
 
 ## 1 Product Definition and Functional Scope
 
-The All-Domain IoT Device Monitoring and Remote Control System supports industrial workshops, warehouses, campuses, laboratories, greenhouses, and custom sites. The system groups devices by site and area. Users can view devices, track alerts, and configure telemetry endpoints, control targets, and rules according to their permissions. The baseline equipment collects air temperature and humidity, illuminance, CO₂, and soil temperature and humidity. It provides a real-time dashboard, historical analysis, alerts, and three relay controls. The baseline demonstration uses two lighting channels and one fan.
+The All-Domain IoT Device Inspection, Monitoring, and Remote Control System serves industrial and warehouse sites, campuses and buildings, municipal roads, laboratories, greenhouses, and custom sites. The system groups devices by site and area. Users can view devices, track alerts, perform field inspections, and configure telemetry endpoints, control targets, and rules according to their permissions.
+
+| Scenario | Examples | Integration requirements |
+| --- | --- | --- |
+| Industrial and warehouse | Production environment, power distribution, energy, equipment, and lighting | Define endpoints, ranges, units, alarm thresholds, control permissions, and operation audits |
+| Campus and building | Streetlights, pumps, HVAC, environment, and public facilities | Authorize by area and configure inspection routes, strategies, and reports |
+| Municipal road | Road lamps, environmental monitoring, and roadside facilities | Configure inspection points, field evidence, exception reporting, and ownership |
+| Laboratory and agriculture | Temperature, humidity, illuminance, CO₂, soil, and ventilation | Use sensor trends, rule simulation, and camera-assisted verification |
+
+The baseline equipment collects air temperature and humidity, illuminance, CO₂, and soil temperature and humidity. It provides a real-time dashboard, historical analysis, alerts, field inspections, and three relay controls. The baseline demonstration uses two lighting channels and one fan. A new scenario must not inherit these acceptance conclusions directly; re-accept protocol mapping, unit conversion, control safety, and field workflow.
 
 | Role | Primary responsibilities |
 | --- | --- |

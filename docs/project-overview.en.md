@@ -12,7 +12,9 @@ The repository also includes site views, notifications, reports, scenes and rule
 
 ## 1. Current Conclusion
 
-The All-Domain IoT Device Monitoring and Remote Control System supports data acquisition, monitoring, device control, and OTA updates for sites such as industrial workshops, warehouses, campuses, laboratories, and greenhouses. Each site can configure its own areas and devices.
+The All-Domain IoT Device Inspection, Monitoring, and Remote Control System supports data acquisition, monitoring, field inspection, device control, and OTA updates for industrial and warehouse sites, campuses and buildings, municipal roads, laboratories, greenhouses, and custom sites. Each site can configure its own areas and devices.
+
+The cross-domain applicability comes from the common site → area → device model, sensor history, alerts, inspection tickets, rules, permission auditing, and OTA workflow—not from built-in support for every industry device. The current baseline is five RS485 endpoints, three relay controls, web inspection features, and optional lamp-state detection. New industry devices still require protocol mapping, control permissions, security configuration, and on-site acceptance.
 
 - The ESP32-C3 gateway acquires data from five endpoints through RS485 and reports status and telemetry over MQTT with TLS.
 - Three ESP8266 relay boards correspond to lamp 1, lamp 2, and the fan, using independent topics for commands and status reports.
