@@ -4,15 +4,25 @@
 
 Start by signing in and checking a reading in Live Monitoring. Device control, rule editing, and firmware updates require the appropriate permissions. The bold Chinese labels below match the repository UI. An older deployment may use different labels.
 
+## 0. Navigate on phones and tablets
+
+Phones and tablets no longer show in-page horizontal tabs or the old top-bar account button. The top bar keeps the brand name and a navigation button on the right.
+
+1. Select the top-right navigation button to open the workspace drawer.
+2. Category names such as **实时**, **运营**, and **管理** are visual sections, not buttons.
+3. Select a workspace module parent. Its child entries expand below it; only one parent is expanded at a time, and later sections move as the container grows.
+4. Choose a child entry to open a page feature. Closing the drawer or pressing `Esc` restores focus to the page. Account controls are inside the drawer.
+5. Desktops keep the persistent sidebar and in-page navigation.
+
 ## 1. Sign in and find a device
 
 1. Ask your administrator for the console's HTTPS address, account, and initial password. Open that address in your browser.
 2. Sign in. If the console asks you to change your password, follow the prompt and sign in again.
 3. Open **实时监控 → 设备总览** (Live Monitoring → Device Overview). Find the device or sensor by name. Check its reading, last update time, and connection status.
 4. A changing timestamp means the platform is receiving updates. If the data is stale, timed out, missing, or disconnected, note the device name, reading, and last update time. Treat missing data as unknown.
-5. Visit **实时监控 → 运行提醒** for connection, reading, and control warnings. The bell opens notifications. Sign out from the account menu when finished.
+5. Visit **实时监控 → 运行提醒** for connection, reading, and control warnings. The bell opens notifications. On phones and tablets, sign out from the account menu inside the drawer.
 
-The sidebar shows enabled features you have permission to use. Ask an administrator to check your permissions, device ownership, and feature settings if a menu or device is missing. The OTA menu is for administrators only.
+The sidebar or drawer shows enabled features you have permission to use. Ask an administrator to check your permissions, device ownership, and feature settings if a menu or device is missing. The OTA menu is for administrators only.
 
 ## 2. Switch a lamp or fan
 
@@ -36,6 +46,8 @@ For broker installation, listeners, and topic permissions, see [EMQX MQTT deploy
 2. Open **数据分析 → 趋势与异常** to select a longer time range, device, or metric. The available history depends on saved data. Gaps indicate missing readings.
 3. For an anomaly, check the source endpoint and time. If the page links to rules for that metric, follow the link and verify the threshold, target, and previous acknowledgments.
 4. Open **数据分析 → 报表中心**, choose a time range and report contents, and export using an available format. Open the downloaded file and check the range, columns, and sample coverage.
+
+Charts use the in-memory service window and configured storage. If PostgreSQL sensor history is deployed, maintainers can inspect raw rows in `sensor_history`. When the database is temporarily unavailable, the page still opens and telemetry ingestion continues while a background thread retries writes. Page availability alone does not prove that every historical row has been persisted.
 
 ## 4. Create an automation rule
 
@@ -85,6 +97,8 @@ See the [Web Changelog](web-changelog.en.md) for prior evidence and pending case
 | Control mode is unavailable | Both control modes are paused. Ask a system manager to confirm that switching is safe and click **恢复手动控制** (Restore Manual Control) to save the mode. | Control is still unavailable after saving, or there is no recent valid device report. |
 | Control timed out and state is unknown | Stop clicking, review the operation record, and confirm the physical state. | Acknowledgments keep failing, the device is offline, or its report disagrees with the physical load. |
 | Live video works but detections are absent | Check the latest live frame, inference state, and whether the camera moved. | The model is stopped, the camera moved, or repeated occlusions and misdetections need review. |
+| A phone or tablet feature is missing | Open the right drawer and expand the workspace parent; category names are not buttons. | The drawer cannot open, or an authorized entry is missing after checking permissions. |
+| History is absent while live values update | Check the time range and endpoint filters, then ask about PostgreSQL history availability. | The database stays unavailable, rows are missing after recovery, or reports disagree with live readings. |
 | A workspace fails to load | Check the network and use the on-screen retry control. | Record the screen, time, and error, then ask an operator to check the deployed frontend and backend. |
 
 A useful incident report includes the time and timezone, screen, redacted device label, expected result, and actual result. Redact addresses, account details, QR codes, and device identifiers in screenshots.

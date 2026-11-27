@@ -4,7 +4,7 @@ Languages: [中文](./README.md) | **English**
 
 `@revc/monitor-server` is the Fastify OTA authority, with SQLite or PostgreSQL for metadata and a separate directory for artifact files. It stores application images, manages releases and the active pointer, records activations, serves device manifests and files, accepts OTA reports, and can ingest MQTT 5 gateway status and telemetry.
 
-Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
+Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md) · [Documentation Index](../../docs/README.md)
 
 ## Capabilities
 
@@ -75,6 +75,8 @@ npm run test:dist -w @revc/monitor-server
 ```
 
 Publishing, activation, and device application are separate stages. Only an `applied` device report completes an upgrade.
+
+Current boundary: this service may use SQLite or PostgreSQL for OTA metadata. Production console sensor history is a separate PostgreSQL database written by `apps/monitor-web/runtime.py`; do not share connection strings or accounts between them. Follow Deployment Guide Section 9 for OTA database migration, backup, and recovery, and Section 4.1 for sensor history checks. Firmware 0.1.34 has not been accepted on a live device and must not be marked upgraded because of the 2026-11-27 frontend release.
 
 ## License
 

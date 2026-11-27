@@ -4,6 +4,8 @@ Languages: [中文](./README.md) | **English**
 
 `@revc/ota-cli` packages, publishes, and activates ESP32-C3 application images and queries server-side active pointers and activation records. See the [C3 firmware guide](../../firmware/c3/README.en.md) for building and serial maintenance.
 
+Related documents: [OTA Upgrade Manual](../../docs/ota-upgrade-manual.en.md) · [Firmware Version History](../../docs/version-changelog.en.md) · [Documentation Index](../../docs/README.md). The 2026-11-27 frontend release contained no firmware and must not replace records made with this tool for publishing, activation, or device acceptance.
+
 ## Generate the Manifest and Publish
 
 Use Node.js 22.20 or later. Run the examples from the repository root in the same POSIX shell. Set the version and compatibility target to match the build. Supply the OTA service HTTPS origin and restricted token-file path. Keep the service token in the server-side operations environment.
@@ -70,6 +72,10 @@ npm run ota:demo
 ```
 
 The tests and demo use isolated local endpoints and synthetic artifacts. See the [CLI implementation](./src/cli.ts) for options.
+
+Pre-operation checks: the image and manifest come from the same build; chip, board, partition layout, embedded version, size, and SHA-256 have been checked; current active and the affected scope are known; a recovery release and on-site takeover plan are ready. Successful publication only stores the artifact, and successful activation only moves the pointer. A device must report `applied` and resume valid telemetry before the upgrade is complete.
+
+When the result is unknown, query the original `activation_id`; do not immediately retry. On a version or ID conflict, reconcile records first. Restoring the server pointer is not an automatic device rollback; devices already running a newer version need the separate recovery process in the manual. Keep only sanitized IDs, statuses, and times—never tokens, real addresses, or raw logs.
 
 ## License
 

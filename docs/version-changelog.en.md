@@ -4,12 +4,14 @@ Languages: [中文](版本升级记录.md) | **English**
 
 This is a sanitized record of C3 evidence for `esp32c3 / revc-v1 / legacy-c3-4m-v1 / application`. Before operating, query current active and the actual running version separately. [OTA Upgrade Manual](ota-upgrade-manual.en.md)
 
+The 2026-11-27 releases `5660e72` / `52c252a` were frontend and console-history changes; they did not publish new firmware and do not change the C3 application conclusion in this table. Live application and telemetry recovery for 0.1.34 still require per-device acceptance.
+
 | Version | Record date | Known outcome |
 | --- | --- | --- |
 | 0.1.15–0.1.21 | 2026-11-18 | Stored. 0.1.17 and 0.1.18 were diagnostic builds. Specific changes and per-device application evidence for the other versions remain unconfirmed. |
 | 0.1.22–0.1.32 | 2026-11-19 | Stored. Specific changes and per-device application evidence remain unconfirmed. |
 | 0.1.33 | 2026-11-20 | Active pointed to this version at the time. A device upgraded from 0.1.32 reported `applied`, and platform telemetry recovered. |
-| 0.1.34 | — | Local candidate materials exist. Device application remains unverified. |
+| 0.1.34 | 2026-11-27 | Still local candidate material; that day's release contained no firmware. Recheck active and live application before operating. |
 
 ## Record a New Upgrade
 

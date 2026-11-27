@@ -6,9 +6,9 @@ This document is the long-term overall conclusion for the ESP-IDF-RevC-OTA proje
 
 ## At a glance
 
-The C3 gateway sends sensor readings to the backend for the web console to display. The console service accepts manual or rule commands according to the current control mode and displays the relay report. Live video and inference have separate connection and readiness states. A standalone OTA service distributes firmware.
+The C3 gateway sends sensor readings to the backend for the web console to display. The console also persists valid samples asynchronously to a PostgreSQL history database. It accepts manual or rule commands according to the current control mode and displays the relay report. Live video and inference have separate connection and readiness states. A standalone OTA service distributes firmware.
 
-The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend supports SQLite and PostgreSQL. The local development database has been migrated. Production cutover and device verification are tracked in the [PostgreSQL setup and recovery](deployment-guide.en.md#postgresql).
+The repository also includes site views, notifications, reports, scenes and rules, energy estimates, inspections, cameras, and account management. Desktop navigation remains unchanged; phones and tablets use a right-side drawer in which workspace modules are parents and page tabs are children. Deployment records are in the [web changelog](web-changelog.en.md) and [firmware changelog](version-changelog.en.md). The OTA backend supports SQLite and PostgreSQL, and the console uses a dedicated PostgreSQL history database.
 
 ## 1. Current Conclusion
 
@@ -60,6 +60,7 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 - The rule chain persists thresholds and source endpoints. New matching samples can trigger rules and record acknowledgments while global Automation Control is on.
 - Vision shows live video and lamp inference separately. Unknown lamp states can show a reason such as missed detection, conflicting detections, or a calibration mismatch.
 - The OTA page supports local `app.bin`/manifest preflight, publishing, activation, active queries, activation queries, and device-report queries.
+- On phones and tablets, the brand bar retains only the workspace-navigation control. Opening the right drawer shows category titles, workspace-module parents, and page-tab children; a parent expands as a single-open group, its children are slightly staggered, and the drawer height moves subsequent groups. Desktop layout and theme colors remain unchanged.
 
 ### 3.4 OTA
 
@@ -79,6 +80,8 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | M2 relays | Three ESP8266 boards have completed independent topics, no-load switching, and web acknowledgement validation | Three-channel load, shared power, and rule triggering still need on-site acceptance |
 | Monitoring console | Login, overview, history, device management, rule chain, and OTA page are delivered | Verify account policy and TLS for each deployment environment |
 | Web host and console host | nginx and the console service can run separately | Addresses, credentials, and real topics are stored only in restricted runtime configuration |
+| 2026-11-27 console history | Valid sensor samples are persisted asynchronously to a dedicated PostgreSQL history database while page service and MQTT intake continue | Long-duration database recovery, capacity growth, and independent backup/restore drills are not yet complete |
+| 2026-11-27 mobile navigation | The 482-test web regression and production build passed, including the new phone/tablet workspace drawer | Sampling across more phone/tablet brands and browsers is still pending |
 
 ## 5. Acceptance Status
 
@@ -92,6 +95,8 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | Web host and console host | Static web files, `/api/` reverse proxy, backend trusted-host restriction, and service self-start have been validated |
 | Relay no-load | Independent topics, one-second status, directed switching, repeated commands, and final off state have been validated for all three boards |
 | Telemetry chain | Five endpoints can be written to latest/history, real-time and replay are distinguishable, and diagnostic counters reconcile |
+| Sensor history | The console accepted valid samples, PostgreSQL writing worked, and the console-to-database link used TLS 1.3 during the production check |
+| Web regression for 2026-11-27 | 482 monitor-web tests and the production build passed; the build performance budget passed |
 
 ### 5.2 Partially Verified
 
@@ -105,6 +110,9 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 | M2 automatic control | Mode switching passed simulation. Physical rule triggering, leases, cooldown, conflict arbitration, and all three loaded relays still need field evidence |
 | Lamp detection | Read-only production inference confirmed lamp 1 off and lamp 2 on. See the [Web Changelog](web-changelog.en.md) for four-state and signed-in page acceptance |
 | Real upgrade regression | Only one successful cross-version upgrade is proven; fleet devices, mid-upgrade power loss, rollback, and failed-retry paths remain uncovered |
+| 0.1.34 device acceptance | Firmware release material exists, but live application of 0.1.34 has not yet been accepted |
+| Sensor history durability | Long database outages, long-term capacity growth, and an independent backup/restore rehearsal still require evidence |
+| Mobile navigation coverage | One delivered drawer behavior and the regression suite do not replace sampling across more phone/tablet brands and browsers |
 
 ### 5.3 Software Synthetic Closure
 
@@ -149,10 +157,12 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 3. Complete three-channel load testing, physical rule triggering, disconnect recovery, and long-term stability testing.
 4. Verify production certificates and mutual TLS across service links. Exercise account rotation and backup restoration.
 5. Broaden real upgrade regression coverage: fleet devices, mid-upgrade power loss, rollback, and failed-retry paths.
-6. Continue recording publication, activation, device application, and rollback as sanitized audit summaries.
+6. Complete a separate sensor-history backup/restore rehearsal, monitor capacity growth, and exercise recovery after a long database outage.
+7. Continue recording publication, activation, device application, and rollback as sanitized audit summaries.
 
 ## 10. Documentation Entries
 
 - [Project User Guide](project-user-guide.en.md): web-page, device, rule, and OTA workflows for operators.
 - [Deployment Guide](deployment-guide.en.md) covers deployment, upgrades, backups, and rollback by host role.
 - [Project Design](project-design.en.md): system architecture, protocols, data, security, and acceptance design.
+- [Documentation Index](README.md): entry points and maintenance rules for every project document.

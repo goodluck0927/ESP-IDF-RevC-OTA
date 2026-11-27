@@ -10,6 +10,8 @@ simulated response bytes and **deterministic virtual-time delay metadata**. It
 performs no serial I/O, networking, hardware access, real waiting, or register
 writes.
 
+Related documents: [Project Design](../../docs/project-design.en.md) · [Documentation Index](../../docs/README.md). The current version remains unchanged by the 2026-11-27 release. Its verification is synthetic frame-level regression only and does not replace real-device RS485 acceptance.
+
 ## Five-Endpoint Catalog (defaults, all 9600 8N1)
 
 | id | Port | Baud | Address | Driver | Register window | Synthetic raw value (meaning) | First-byte delay |

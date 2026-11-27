@@ -4,7 +4,7 @@
 
 `@revc/monitor-web` 是 RevC 网关的登录式监控台：展示采集端点和继电器状态，提供历史曲线、设备管理、规则链，以及应用 OTA 的本地预检、发布、激活和状态查询界面。
 
-相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md)
+相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md) · [文档索引](../../docs/README.md)
 
 网页交付记录见 [网页端版本升级记录](../../docs/网页端版本升级记录.md)。
 
@@ -13,16 +13,17 @@
 | 文件 | 职责 |
 | --- | --- |
 | `src/workspaces.js` | 一级导航与入口权限。操作步骤见项目使用说明书 |
+| `src/components/ui/WorkspaceDrawer.vue`、`src/workspace-route.js` | 手机/平板右侧抽屉、分类/父项/子项层级和深链路由 |
 | `src/views/Dashboard.vue`、`src/views/RuleChain.vue` | 实时监控、继电器控制、端点规则与待应用更改 |
 | `src/views/VisionView.vue`、`lamp_inference.py` | 直播与推理提示、灯位绑定以及灯态追踪 |
 | `src/views/OtaUpgrade.vue`、`src/ota/` | 镜像预检、发布、激活和设备报告 |
-| `server.py`、`runtime.py`、`automation_control.py` | Flask 会话和 API、遥测与规则执行、控制模式与发送许可 |
+| `server.py`、`runtime.py`、`automation_control.py` | Flask 会话和 API、遥测与规则执行、控制模式、发送许可和传感器历史写入 |
 | `ota_proxy.py` | 监控服务到 OTA 服务的适配 |
 
 ## 依赖与构建
 
 - Node.js `>=22.20.0`。
-- Python 3，以及 `apps/monitor-web/requirements.txt` 中的 Flask 和 Paho MQTT。
+- Python 3，以及 `apps/monitor-web/requirements.txt` 中的 Flask、Paho MQTT 和 `psycopg[binary]`。仅本地演示不接历史库时可跳过 PostgreSQL 配置。
 - 在仓库根目录安装工作区依赖并构建：
 
 ```sh
@@ -67,7 +68,11 @@ python -m unittest discover -s tests -p "test_rule_shadow.py"
 npm run build -w @revc/monitor-web
 ```
 
-联查工作区时可追加 `npm run typecheck` 和 `npm run build`。浏览器验证使用独立的本地状态，按使用说明书核对宽窄屏开关位置、模式切换、规则入口和视觉页入口。Python 影子评估覆盖租约、持续条件、冷却和相反动作仲裁，仅产生合成结果。现场验收记录见网页端版本升级记录。
+联查工作区时可追加 `npm run typecheck` 和 `npm run build`。浏览器验证使用独立的本地状态，按使用说明书核对宽窄屏开关位置、模式切换、规则入口、视觉页入口、手机/平板抽屉层级和桌面布局不变。Python 影子评估覆盖租约、持续条件、冷却和相反动作仲裁，仅产生合成结果。现场验收记录见网页端版本升级记录。
+
+当前交付边界：2026-11-27 的 482 项前端测试、生产构建和性能预算通过，控制台后端 90 项测试通过；生产 PostgreSQL 写入与 TLSv1.3 链路已检查。长时间断库恢复、队列满后的缺口、容量增长、独立备份恢复和更多移动浏览器抽样仍待完成。
+
+传感器历史由 `runtime.py` 的 `SensorHistoryStore` 使用有界队列异步写入 PostgreSQL `sensor_history`，按 `message_hash` 去重。`CONSOLE_HISTORY_DSN_FILE` 指向受限连接文件；数据库异常时记录日志并重试，不阻塞 MQTT 接收和页面服务。排查时检查服务日志、`sensor_history` 行数、端点分布和 PostgreSQL 连接，不在文档或工单中粘贴 DSN。
 
 OTA 预检失败时停止上传。发布只保存候选版本，激活只移动 active 指针，升级完成以设备报告的 `applied` 为准。超时或冲突后，用原 `activation_id` 查询。具体步骤见 [OTA 升级操作手册](../../docs/OTA升级操作手册.md)。
 

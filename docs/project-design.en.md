@@ -24,6 +24,7 @@ The key choices are fixed as follows: **the C3 uses ESP-IDF and C/C++; applicati
 - [Project Overview](project-overview.en.md): long-term conclusions, milestones, and acceptance status.
 - [Project User Guide](project-user-guide.en.md): operator workflows.
 - [Deployment Guide](deployment-guide.en.md): deployment and recovery for the Ubuntu web and console hosts.
+- [Documentation Index](README.md): entries, intended readers, and maintenance rules for every project document.
 
 The main sections of this design document are:
 
@@ -540,6 +541,12 @@ Indexes must include at least telemetry(device_id,effective_at_ms), received_at_
 
 For the same message_id, use the immutable sample hash in Section 6 to distinguish duplicates and conflicts; do not misclassify based on a changed replayed field. effective_at_ms uses sampled_at_ms when device time is trusted, otherwise received_at_ms, and queries return time_source. latest excludes replayed data, old boots, and older samples; do not blindly write based on network arrival order. The background service first creates idempotent 1-second/1-minute statistics, then batches cleanup of raw telemetry older than 24 h, 1-second statistics older than 30 days, and 1-minute statistics older than 365 days. Incomplete archiving must not be silently deleted. Statistics/cleanup jobs yield to real-time ingestion and do not scan the entire database inside HTTP requests. At a baseline of 25 samples/s, approximately 2.16 million raw samples/day are expected. At a rough 1 KiB per sample, raw data alone is about 2.1 GiB/day before indexes, WAL, statistics, and backups. 20 GiB is only an initial budget. If measured capacity is insufficient, expand storage or explicitly change retention; do not silently lower real-time frequency. Alert below 20% free disk and restrict report/OTA staging below 10%. A write failure is an explicit service failure and must not be acknowledged as persisted. Use SQLite's online backup API rather than directly copying an actively written database.
 
+### 12.1 Console Sensor History Database
+
+The current `apps/monitor-web/runtime.py` also writes accepted valid sensor samples asynchronously to a dedicated PostgreSQL database in a `sensor_history` table. The table is deduplicated by a unique `message_hash` and stores endpoint, source, device, receive time, six numeric fields, and raw JSON. A background thread writes in batches so MQTT intake and page service are not blocked. The DSN may come only from a restricted file or runtime environment variable; the repository stores no real connection string.
+
+When PostgreSQL is unavailable, the writer retries samples in a bounded queue. If the queue is full it explicitly drops samples and logs the condition; it must never acknowledge persistence. This history database is for checking production arrivals and does not replace the main storage contract in Section 12 or promise no sample loss during a long database outage. Long-outage recovery, capacity growth, and a separate backup/restore rehearsal still require acceptance.
+
 ## 13 REST and WebSocket Interfaces
 
 ### 13.1 General Rules
@@ -616,6 +623,12 @@ Use Chinese copy, light/dark themes, clear units, and responsive layout from 360
 | Reports/plugins | Generation range, tasks, files, switches | Do not block real time; hiding a feature does not disable safety logic |
 
 Merge card rendering within ≤50 ms after receiving an event. Draw curves in ≤100 ms batches while retaining every sample in the batch. Pages must not use second-level polling/debounce to delay real-time display. Each device displays read/state time, age, configured/actual period, reporting delay, and quality. Without trusted time, show only measurable service segments. When sampling or heartbeat is slower than the admitted value, display the bottleneck. The performance panel records read completion, service receipt, commit, push, and client rendering times, separating physical conversion, collection, network, and rendering.
+
+### 14.1 Phone and Tablet Workspace Drawer
+
+At media widths of 860 px or less, the page hides the old horizontal top-level navigation and the top-bar account button while keeping the brand area and a right-side workspace-navigation touch button. `WorkspaceDrawer.vue` supplies the drawer. Its hierarchy is fixed: Real-time/Operations/Management are category titles and not buttons; concrete workspace modules are parents; page-level tabs are children.
+
+Parents are single-open: expanding one collapses another. Children appear below their parent with a 12 ms stagger. The container animates grid row heights so expansion changes height and moves later groups. `workspace-route.js` parses and writes the workspace/tab hash shared by browser back/forward, login restoration, and external deep links. Desktop width, existing in-page tabs, and theme colors remain unchanged. The drawer is disabled in wallboard mode and retains focus capture, Escape-to-close, and touch targets of at least 44 px.
 
 Disable controls with an explanation during offline, unauthorized, processing, or mode-conflict states. Success must originate from an application ACK; PUBACK and unknown must not be drawn as enabled. Commands for the same target that are still incomplete are serialized or rejected to prevent double-click overwrite.
 

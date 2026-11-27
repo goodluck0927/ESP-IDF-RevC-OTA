@@ -4,6 +4,8 @@ Languages: [中文](OTA升级操作手册.md) | **English**
 
 Sign in to the monitoring web app as an administrator and open **System Management → OTA Upgrade** (**系统管理 → OTA 升级**). This workflow is for application firmware on deployed ESP32-C3 devices.
 
+The 2026-11-27 releases `5660e72` / `52c252a` delivered frontend and console-history changes and did not include a new firmware version. Firmware 0.1.34 remains local candidate material without live application acceptance. Before operating, confirm the boundary from the [Firmware Version History](version-changelog.en.md) and the current active query. See the [documentation index](README.md) for related entries.
+
 ## Prepare the Upgrade Window
 
 1. Obtain the application image `app.bin` and its release manifest from the same build. Verify the embedded version, file size, SHA-256, chip, board, partition layout, and configuration schema. A legacy layout example is `esp32c3 / revc-v1 / legacy-c3-4m-v1 / application`. Use a serial migration to change layouts. App OTA accepts a single application image. [C3 build instructions](../firmware/c3/README.en.md)
@@ -44,3 +46,5 @@ Sign in to the monitoring web app as an administrator and open **System Manageme
 An administrator can use the OTA CLI to restore active to a stored, verified release for the same compatibility target. Check the recovery operation's activation record and current pointer. Devices already running a newer version need a higher-version repair image or approved on-site serial recovery. Recheck every device afterward. [OTA CLI query and rollback commands](../tools/ota-cli/README.en.md)
 
 Keep the compatibility target, release ID, activation ID, affected scope, window, and per-device results in a restricted record. See the [Firmware Version History](version-changelog.en.md) and the [Project User Guide](project-user-guide.en.md).
+
+Sanitization requirement: do not store real IP addresses, accounts, passwords, tokens, device private keys, raw logs, or full original messages. Keep only the versions, IDs, statuses, UTC times, and conclusions needed for the decision. Record an undetermined result as pending rather than changing it to passed.

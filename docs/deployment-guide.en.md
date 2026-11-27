@@ -4,6 +4,8 @@ Language / 语言 · [简体中文](部署说明书.md) · **English**
 
 Choose the **Windows local demo** to build and sign in to the console on one computer without devices. For shared access, choose the **Ubuntu team deployment**. The web host serves the web app over HTTPS and the monitoring service host runs the console backend. Connect an existing OTA authority or install one on the monitoring service host. Start with the read-only acceptance checks. For device updates, see the [OTA Upgrade Manual](ota-upgrade-manual.en.md).
 
+The current release dated 2026-11-27 includes the phone/tablet workspace drawer navigation and console sensor history. After deployment, check the page using Section 6, then check PostgreSQL `sensor_history` using Section 4.1. Version and verification boundaries are recorded in the [documentation index](README.md) and [web changelog](web-changelog.en.md).
+
 ## Deployment order
 
 | Situation | Follow these steps |
@@ -173,6 +175,7 @@ Optional sensor history uses a dedicated PostgreSQL account and database. Write 
 ```sh
 sudo -u postgres psql -d <console-history-db> -P pager=off \
   -c 'SELECT endpoint, illuminance, received_at FROM sensor_history ORDER BY id DESC LIMIT 20;'
+  -c 'SELECT endpoint, count(*) FROM sensor_history GROUP BY endpoint ORDER BY endpoint;'
 ```
 
 ### 4.2 Install the OTA service (optional)
@@ -579,11 +582,15 @@ Expect `cmp` to produce no output and return 0. This verifies the schema version
 
 ### Production acceptance
 
-On November 24, 2026, the local development service switched to PostgreSQL. An isolated rehearsal verified the import, runtime grants, service startup, and backup and restore to a second empty database. Production cutover and device acceptance remain open.
+On November 24, 2026, the local development service switched to PostgreSQL. An isolated rehearsal verified the import, runtime grants, service startup, and backup and restore to a second empty database.
+
+On November 27, 2026, production checks confirmed that the console was available, valid sensor samples were written to PostgreSQL, and the console-to-database link used TLSv1.3. At the check time, `sensor_history` contained 739 rows, of which 409 included illuminance. This software regression included 482 frontend tests, the frontend production build, and 90 console-backend tests. Long-duration database recovery, capacity growth, and a separate backup/restore rehearsal remain incomplete, and live application of firmware 0.1.34 has not been accepted.
 
 During reconciliation, verify release manifests and file digests, active targets, activation IDs, device reports, latest samples, telemetry history, and the audit sequence. After reopening traffic, check service errors, MQTT acknowledgment latency, and the observed backlog.
 
 Measure the final snapshot, import, reconciliation, service recovery, and rollback times on representative data before scheduling production. Production capacity, live MQTT, restore timing and cross-host TLS still need acceptance.
+
+This document records no real IP addresses, accounts, passwords, DSNs, or raw logs. Store them only in restricted runtime configuration on the corresponding hosts, and sanitize acceptance records before archiving them.
 
 ## EMQX MQTT deployment
 
