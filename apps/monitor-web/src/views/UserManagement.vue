@@ -3,13 +3,16 @@ import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
 import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import { liquidGlass as vLiquidGlass } from '../liquid-glass'
 import '../styles/system.css'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api, session } from '../stores/session'
 import { can, PERMISSION_LABELS, ROLE_LABELS } from '../permissions'
 
 const users = ref([])
+const props = defineProps({
+  tab: { type: String, default: '' },
+})
 const roles = ref([])
 const grants = ref([])
 const deviceCounts = ref({})
@@ -52,6 +55,9 @@ const tabs = [
   { id: 'directory', name: '用户目录', icon: 'grid' },
   { id: 'ownership', name: '设备归属', icon: 'nodes' },
 ]
+watch(() => props.tab, nextTab => {
+  if (tabs.some(item => item.id === nextTab)) tab.value = nextTab
+}, { immediate: true })
 const canSetHandling = computed(() => can(session, 'user:delete') && can(session, 'system:manage'))
 const activeTab = computed(() => canSetHandling.value ? tab.value : 'directory')
 const handlingLabels = { unassign: '置为未归属', transfer: '转移给其他账户', delete: '一并删除设备' }

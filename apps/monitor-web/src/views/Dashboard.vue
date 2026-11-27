@@ -25,6 +25,7 @@ const props = defineProps({
   hasAnalysisWorkspace: Boolean,
   // 深链里的目标设备：命中已配置设备时自动选中，否则沿用原有默认选择。
   device: { type: String, default: '' },
+  tab: { type: String, default: '' },
 })
 
 const monitorPages = [
@@ -232,6 +233,9 @@ function navigate(id) {
 watch(() => props.hasAnalysisWorkspace, available => {
   if (available && current.value === 'history') navigate('overview')
 })
+watch(() => props.tab, tab => {
+  if (pages.value.some(page => page.id === tab)) navigate(tab)
+}, { immediate: true })
 function showToast(message, tone = 'info') {
   window.clearTimeout(toast.timer)
   Object.assign(toast, { show: true, message, tone })

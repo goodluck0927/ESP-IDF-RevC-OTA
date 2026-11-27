@@ -159,6 +159,7 @@ CONSOLE_BIND=<monitor-private-ip>
 CONSOLE_PORT=5173
 CONSOLE_HOSTS=<web-host>
 CONSOLE_STATE_DIR=/var/lib/revc-console
+CONSOLE_HISTORY_DSN_FILE=/var/lib/revc-console/history.url
 OTA_BASE_URL=https://<ota-host>:8433
 OTA_SERVICE_TOKEN_FILE=/etc/revc-console/service.token
 OTA_CA_FILE=/etc/revc-console/ota-ca.crt
@@ -166,6 +167,13 @@ OTA_TIMEOUT_SECONDS=30
 ```
 
 Use just the scheme, hostname, and port in `OTA_BASE_URL`. Grant `revc-console` read access to the token and CA files, including permission to traverse their parent directories. For site integration, store `sensors.json`, `devices.json`, and `rules.json` in the state directory. Relay profiles default to its `actuators/` subdirectory. Back up and preserve the state directory and permissions when reusing an existing deployment. Verify targets and actions before enabling rules against real devices.
+
+Optional sensor history uses a dedicated PostgreSQL account and database. Write its connection string to `history.url` in the state directory, owned by `revc-console` with mode `0600`, and point `CONSOLE_HISTORY_DSN_FILE` to it in `console.env`. The console creates and writes the `sensor_history` table automatically; if PostgreSQL is unavailable, ingestion continues while the background thread logs and retries. Inspect the history:
+
+```sh
+sudo -u postgres psql -d <console-history-db> -P pager=off \
+  -c 'SELECT endpoint, illuminance, received_at FROM sensor_history ORDER BY id DESC LIMIT 20;'
+```
 
 ### 4.2 Install the OTA service (optional)
 

@@ -105,7 +105,7 @@
   .console-workspace { --workspace-content-space: 12px; }
   .console-workspace.has-rail { display: block; }
   .console-workspace > .rail {
-    display: block;
+    display: none;
     block-size: auto;
     overflow: visible;
     padding: 8px var(--workspace-gutter);

@@ -16,6 +16,7 @@ import { glassDrag as vGlassDrag } from './glass-drag'
 
 const LoginView = defineAsyncComponent(() => import('./views/LoginView.vue'))
 const CommandPalette = defineAsyncComponent(() => import('./components/ui/CommandPalette.vue'))
+const WorkspaceDrawer = defineAsyncComponent(() => import('./components/ui/WorkspaceDrawer.vue'))
 function loadWorkspace(loader) {
   return defineAsyncComponent({
     async loader() {
@@ -46,7 +47,6 @@ const error = ref('')
 const route = ref(readWorkspace())
 const restoring = ref(false)
 const accountButton = ref(null)
-const accountPanel = ref(null)
 const workspaceNav = ref(null)
 const signingOut = ref(false)
 const accountError = ref('')
@@ -98,12 +98,16 @@ const workspaceProps = computed(() => {
       hasAnalysisWorkspace: visibleWorkspaces.value.some(item => item.id === 'analysis'),
       // 深链指定的设备：命中已配置设备时由监控页自动选中。
       device: route.value.device,
+      tab: route.value.tab,
     }
   }
-  if (workspaceView.value === SceneView) return { context: route.value }
-  if (workspaceView.value === AnalysisView) return { canOpenAutomation: visibleWorkspaces.value.some(item => item.id === 'automation'), onOpenRules: openRelatedRules }
+  if (workspaceView.value === SceneView) return { context: route.value, tab: route.value.tab }
+  if (workspaceView.value === AnalysisView) return { canOpenAutomation: visibleWorkspaces.value.some(item => item.id === 'automation'), onOpenRules: openRelatedRules, tab: route.value.tab }
+  if (workspaceView.value === OperationsView || workspaceView.value === FieldOpsView || workspaceView.value === VisionView || workspaceView.value === UserManagement || workspaceView.value === AccountView) {
+    return { tab: route.value.tab }
+  }
   if (workspaceView.value === SystemView) {
-    return { canManageUsers: session.role === 'admin' && visibleWorkspaces.value.some(item => item.id === 'users') }
+    return { canManageUsers: session.role === 'admin' && visibleWorkspaces.value.some(item => item.id === 'users'), tab: route.value.tab }
   }
   return {}
 })
@@ -202,12 +206,10 @@ function onHashChange() {
   route.value = readWorkspace()
 }
 
-async function toggleAccount() {
+function toggleAccount() {
   if (accountOpen.value) return closeAccount()
   accountError.value = ''
   accountOpen.value = true
-  await nextTick()
-  accountPanel.value?.querySelector('button')?.focus()
 }
 
 function closeAccount(restoreFocus = true) {
@@ -380,6 +382,14 @@ onUnmounted(() => {
           </button>
         </nav>
       </div>
+      <WorkspaceDrawer
+        :workspaces="visibleWorkspaces"
+        :account-open="accountOpen"
+        :account-error="accountError"
+        :signing-out="signingOut"
+        @open-account="openAccountPage"
+        @log-out="logOut"
+      />
       <button v-if="!wallboard" ref="accountButton" v-liquid-glass type="button" class="account-menu glass-surface"
         :aria-expanded="accountOpen" :aria-controls="accountOpen ? 'workspace-account-panel' : undefined" @click="toggleAccount">
         <span>{{ session.displayName || session.user }}</span>
@@ -388,14 +398,6 @@ onUnmounted(() => {
         <small>大屏值守 · {{ currentTheme.label }} · {{ themeState.wallboardIntervalSeconds }} 秒轮播</small>
         <time :datetime="clock.toISOString()">{{ clockText }}</time>
         <button type="button" class="m-button" @click="setWorkspace('account')">退出大屏</button>
-      </div>
-      <div v-if="accountOpen" id="workspace-account-panel" ref="accountPanel" v-liquid-glass class="account-panel glass-surface glass-tinted" role="group" aria-label="账户菜单">
-        <strong>{{ session.displayName || session.user }}</strong>
-        <small>{{ session.role === 'admin' ? '管理员' : session.role === 'auditor' ? '审计员' : '子用户' }}</small>
-        <button v-if="visibleWorkspaces.some(item => item.id === 'users')" type="button" @click="openAccountPage('users')">用户管理</button>
-        <button type="button" @click="openAccountPage('account')">我的账户</button>
-        <button type="button" :disabled="signingOut" @click="logOut">{{ signingOut ? '正在退出…' : '退出登录' }}</button>
-        <span v-if="accountError" role="alert">{{ accountError }}</span>
       </div>
     </header>
     <CommandPalette v-if="commandEnabled" :open="commandOpen" :dynamic-commands="commandTargets" @close="commandOpen = false" @select="onCommandSelect" />
@@ -549,15 +551,13 @@ onUnmounted(() => {
   .workspace-bar {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    gap: 6px 10px;
+    gap: 10px;
+    min-height: 56px;
   }
 
-  .workspace-nav-frame {
-    grid-area: 2 / 1 / 3 / -1;
-    width: 100%;
-  }
+  .workspace-nav-frame { display: none; }
+  .account-menu { display: none; }
 
-  .account-menu { grid-area: 1 / 2; justify-self: end; max-width: min(42vw, 12rem); }
   .workspace-brand { overflow-wrap: anywhere; }
 }
 

@@ -164,12 +164,14 @@ test('深链往返：scene 参数组装与解析一致', () => {
     metric: '',
     device: '',
     scene: 'scene-night',
+    tab: '',
   })
   assert.deepEqual(parseWorkspaceRoute(buildWorkspaceHash('automation', { scene: 'scene-night' })), {
     id: 'automation',
     metric: '',
     device: '',
     scene: 'scene-night',
+    tab: '',
   })
   // scene 为空时不追加查询串，与 metric / device 的既有行为一致。
   assert.equal(buildWorkspaceHash('monitor', { scene: '' }), '#monitor')
@@ -177,18 +179,20 @@ test('深链往返：scene 参数组装与解析一致', () => {
 })
 
 test('深链往返：旧链接（无查询串 / 只有 metric / 只有 device）解析结果不变', () => {
-  assert.deepEqual(parseWorkspaceRoute('#monitor'), { id: 'monitor', metric: '', device: '', scene: '' })
+  assert.deepEqual(parseWorkspaceRoute('#monitor'), { id: 'monitor', metric: '', device: '', scene: '', tab: '' })
   assert.deepEqual(parseWorkspaceRoute('#analysis?metric=temperature'), {
     id: 'analysis',
     metric: 'temperature',
     device: '',
     scene: '',
+    tab: '',
   })
   assert.deepEqual(parseWorkspaceRoute('#monitor?device=dev-01'), {
     id: 'monitor',
     metric: '',
     device: 'dev-01',
     scene: '',
+    tab: '',
   })
   assert.ok('scene' in parseWorkspaceRoute('#monitor'), 'scene 必须出现在解析结果里')
 })

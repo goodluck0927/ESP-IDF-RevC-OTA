@@ -17,7 +17,10 @@ import {
   resolveServerTime,
 } from '../diagnostics'
 
-defineProps({ canManageUsers: Boolean })
+const props = defineProps({
+  canManageUsers: Boolean,
+  tab: { type: String, default: '' },
+})
 
 const ROLES = [
   { id: 'admin', label: '管理员', permissions: ['user:read', 'user:create', 'user:update', 'user:delete', 'system:manage'] },
@@ -58,6 +61,9 @@ const systemTabs = computed(() => [
   ...(showOta.value ? [{ id: 'ota', name: 'OTA 升级', icon: 'download' }] : []),
   { id: 'maturity', name: '成熟度监控', icon: 'activity' },
 ])
+watch(() => props.tab, nextTab => {
+  if (systemTabs.value.some(item => item.id === nextTab)) activeTab.value = nextTab
+}, { immediate: true })
 watch(showOta, allowed => {
   if (!allowed && activeTab.value === 'ota') activeTab.value = 'roles'
 })

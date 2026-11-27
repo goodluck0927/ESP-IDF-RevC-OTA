@@ -1,11 +1,14 @@
 """Live views of enrolled relay reports and the gateway's exact telemetry subscription."""
 from collections import deque, OrderedDict
+from datetime import datetime, timezone
+from hashlib import sha256
 from math import ceil, isfinite
 from pathlib import Path
-from queue import Empty
+from queue import Empty, Full, Queue
 import re
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -36,6 +39,154 @@ MQTT_LINK_MARKERS = ('subscription timed out', 'broker declined subscription', '
 # 待判定规则的样本队列上限：每端点只保留一条最新样本，队列本身再设上限，
 # 避免 MQTT 接收线程在规则执行长时间阻塞时被积压样本淹没。
 PENDING_RULE_SAMPLES = 32
+HISTORY_QUEUE_SIZE = 4096
+HISTORY_WRITE_BATCH = 128
+
+
+class SensorHistoryStore:
+    """Persist accepted telemetry to PostgreSQL without blocking MQTT ingest."""
+
+    schema_sql = """
+        CREATE TABLE IF NOT EXISTS sensor_history (
+            id BIGSERIAL PRIMARY KEY,
+            message_hash CHAR(64) NOT NULL UNIQUE,
+            endpoint TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            received_at TIMESTAMPTZ NOT NULL,
+            received_at_ms BIGINT NOT NULL,
+            temperature DOUBLE PRECISION,
+            humidity DOUBLE PRECISION,
+            illuminance DOUBLE PRECISION,
+            co2 DOUBLE PRECISION,
+            soil_temperature DOUBLE PRECISION,
+            soil_moisture DOUBLE PRECISION,
+            raw JSONB NOT NULL,
+            recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+    """
+    insert_sql = """
+        INSERT INTO sensor_history (
+            message_hash, endpoint, source_id, device_id, received_at, received_at_ms,
+            temperature, humidity, illuminance, co2, soil_temperature, soil_moisture, raw
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+        ON CONFLICT (message_hash) DO NOTHING
+    """
+
+    def __init__(self, dsn, connect=None, queue_size=HISTORY_QUEUE_SIZE):
+        self.dsn = dsn
+        self.connect = connect or self.default_connect
+        self.items = Queue(maxsize=queue_size)
+        self.stopping = threading.Event()
+        self.running = False
+        self._thread = None
+
+    @classmethod
+    def from_env(cls, env=None):
+        source = env if env is not None else os.environ
+        dsn_file = source.get('CONSOLE_HISTORY_DSN_FILE')
+        dsn = None
+        if dsn_file:
+            try:
+                dsn = Path(dsn_file).read_text(encoding='utf-8-sig').strip()
+            except OSError as error:
+                log.warning('Sensor history DSN file unavailable: %s', error)
+        dsn = dsn or source.get('CONSOLE_HISTORY_DSN')
+        return cls(dsn) if dsn else None
+
+    @staticmethod
+    def default_connect(dsn):
+        import psycopg
+        return psycopg.connect(dsn)
+
+    def start(self):
+        if self.running:
+            return
+        self.stopping.clear()
+        self.running = True
+        self._thread = threading.Thread(
+            target=self.run, name='revc-sensor-history', daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout=5):
+        self.stopping.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout)
+
+    def record(self, endpoint, source, device_id, arrival, readings, raw):
+        try:
+            if not self.running or self.stopping.is_set():
+                return
+            item = {
+                'message_hash': self.message_hash(endpoint, arrival, raw),
+                'endpoint': endpoint,
+                'source': source,
+                'device_id': device_id,
+                'arrival': arrival,
+                'readings': dict(readings),
+                'raw': self.canonical_json(raw),
+            }
+            self.items.put_nowait(item)
+        except (TypeError, ValueError) as error:
+            log.warning('Sensor history sample is not JSON serializable: %s', error)
+        except Full:
+            log.warning('Sensor history queue is full; one sample was dropped')
+
+    @staticmethod
+    def canonical_json(raw):
+        return json.dumps(raw, ensure_ascii=False, sort_keys=True,
+                          separators=(',', ':'), allow_nan=False)
+
+    @staticmethod
+    def message_hash(endpoint, arrival, raw):
+        canonical = json.dumps(raw, ensure_ascii=False, sort_keys=True,
+                               separators=(',', ':'), allow_nan=False)
+        material = f'{endpoint}\n{arrival}\n{canonical}'.encode('utf-8')
+        return sha256(material).hexdigest()
+
+    def run(self):
+        while not self.stopping.is_set():
+            try:
+                item = self.items.get(timeout=0.2)
+            except Empty:
+                continue
+            batch = [item]
+            while len(batch) < HISTORY_WRITE_BATCH:
+                try:
+                    batch.append(self.items.get_nowait())
+                except Empty:
+                    break
+            try:
+                self.write(batch)
+            except Exception as error:
+                log.warning('Sensor history write failed; will retry: %s', error)
+                for pending in batch:
+                    try:
+                        self.items.put_nowait(pending)
+                    except Full:
+                        log.warning('Sensor history retry queue is full; one sample was dropped')
+                self.stopping.wait(1)
+        self.running = False
+
+    def write(self, batch):
+        rows = [self.row(item) for item in batch]
+        with self.connect(self.dsn) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(self.schema_sql)
+                cursor.executemany(self.insert_sql, rows)
+            connection.commit()
+
+    @staticmethod
+    def row(item):
+        readings = item['readings']
+        received_at = datetime.fromtimestamp(item['arrival'] / 1000, timezone.utc)
+        return (
+            item['message_hash'], item['endpoint'], item['source'], item['device_id'],
+            received_at, item['arrival'], readings.get('temperature'),
+            readings.get('humidity'), readings.get('illuminance'), readings.get('co2'),
+            readings.get('soil_temperature'), readings.get('soil_moisture'), item['raw'],
+        )
 
 
 class RuleSampleWorker:
@@ -223,6 +374,7 @@ class ConsoleRuntime:
         self.sensors = {}
         self.sensor_endpoints = self.configured_sensor_endpoints(sensor_config)
         self.sensor_link = False
+        self.history_store = None
         # 生产接入路径上的规则判定工作线程：只在显式启用时承载在线样本，
         # 直接调用 receive_sensor 的既有调用方与测试仍保持同步判定行为。
         self.automation_control = None
@@ -545,6 +697,8 @@ class ConsoleRuntime:
         self.stopping.set()
         self.rule_worker.stop()
         self.rule_worker_active = False
+        if self.history_store is not None:
+            self.history_store.stop()
 
     def load_rules(self, path):
         """Load persisted rules; invalid contents are kept visible instead of silently erased."""
@@ -798,6 +952,9 @@ class ConsoleRuntime:
                 readings[field] = value if quality.get(field) == 'good' and type(value) in (int, float) and abs(value) < 1e12 and isfinite(value) else None
         if not readings:
             return
+        if self.history_store is not None:
+            self.history_store.record(endpoint, source, item.get('device_id'), arrival,
+                                      readings, item)
         rule_snapshot = None
         with self.lock:
             sensor = self.sensors.get(endpoint)

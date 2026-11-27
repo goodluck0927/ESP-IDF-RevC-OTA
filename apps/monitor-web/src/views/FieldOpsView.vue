@@ -2,7 +2,7 @@
 import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
 import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import '../styles/patterns.css'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api } from '../stores/session'
 import { stamp } from '../format'
@@ -16,6 +16,10 @@ const TABS = [
   { id: 'report', name: '巡检报告', icon: 'file' },
 ]
 
+const props = defineProps({
+  tab: { type: String, default: '' },
+})
+
 const QR_KINDS = { device: '设备', camera: '摄像头', region: '区域', inspection_point: '巡检点' }
 const TASK_STATUS = { pending: '待开始', in_progress: '进行中', paused: '已暂停', done: '已完成', overdue: '已逾期', cancelled: '已取消' }
 const ITEM_STATUS = { pending: '待检查', ok: '正常', abnormal: '异常', missing_photo: '缺照片', out_of_range: '超限', skipped: '已跳过' }
@@ -23,6 +27,9 @@ const SEVERITY = { low: '低', medium: '中', high: '高' }
 
 const activeTab = ref('qr')
 const loading = ref(true)
+watch(() => props.tab, nextTab => {
+  if (TABS.some(item => item.id === nextTab)) activeTab.value = nextTab
+}, { immediate: true })
 
 // 第十二轮：进行中的操作按 key 追踪，不同语义、不同条目的操作互不阻塞；
 // 提示信息按来源分槽存放，不同操作的结果提示不会互相覆盖。

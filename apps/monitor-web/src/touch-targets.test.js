@@ -57,11 +57,16 @@ const sources = [
   { label: 'styles/controls.css', css: readFileSync(join(here, 'styles', 'controls.css'), 'utf8') },
   { label: 'theme.css', css: readFileSync(join(here, 'theme.css'), 'utf8') },
   { label: 'App.vue', css: styleBlocksOf(readFileSync(join(here, 'App.vue'), 'utf8')) },
+  { label: 'WorkspaceDrawer.vue', css: styleBlocksOf(readFileSync(join(here, 'components', 'ui', 'WorkspaceDrawer.vue'), 'utf8')) },
   { label: 'Dashboard.vue', css: styleBlocksOf(readFileSync(join(here, 'views', 'Dashboard.vue'), 'utf8')) },
 ]
 
 const REQUIRED = [
   { selector: '.workspace-nav button', source: 'App.vue' },
+  { selector: '.workspace-drawer-button', source: 'WorkspaceDrawer.vue' },
+  { selector: '.drawer-close', source: 'WorkspaceDrawer.vue' },
+  { selector: '.drawer-groups button', source: 'WorkspaceDrawer.vue' },
+  { selector: '.drawer-nav button', source: 'WorkspaceDrawer.vue' },
   { selector: '.scene-search.glass-tinted input', source: 'themes/liquid-glass.css' },
   { selector: '.m-button', source: 'console.css' },
   { selector: '.iconbutton', source: 'console.css' },

@@ -13,6 +13,7 @@ export function parseWorkspaceRoute(hash = '') {
     metric: params.get('metric') || '',
     device: params.get('device') || '',
     scene: params.get('scene') || '',
+    tab: params.get('tab') || '',
   }
 }
 
@@ -20,6 +21,6 @@ export function parseWorkspaceRoute(hash = '') {
 // 问号；值里的空格与特殊字符由 URLSearchParams 编码，解析端同套编码还原。
 export function buildWorkspaceHash(id, context = {}) {
   const params = new URLSearchParams
-  for (const key of ['metric', 'device', 'scene']) if (context[key]) params.set(key, context[key])
+  for (const key of ['metric', 'device', 'scene', 'tab']) if (context[key]) params.set(key, context[key])
   return `#${id}${params.toString() ? `?${params}` : ''}`
 }

@@ -30,7 +30,7 @@ if 'ACTUATOR_PROFILE_DIR' not in os.environ:
         PRIVATE / 'actuators' if deployed_state else PROJECT / '.dev' / 'actuators'
     )
 
-from runtime import ConsoleRuntime, read_profiles
+from runtime import ConsoleRuntime, SensorHistoryStore, read_profiles
 from automation_control import AutomationControl, ControlModeConflict
 from ota_proxy import OtaGateway, OtaProxyError
 from platform_store import PlatformStore
@@ -1566,6 +1566,7 @@ if __name__ == '__main__':
     runtime = ConsoleRuntime(read_profiles(), json.loads(sensor_file.read_text(encoding='utf-8-sig')) if sensor_file.exists() else None)
     runtime.load_devices(PRIVATE / 'devices.json')
     runtime.load_rules(PRIVATE / 'rules.json')
+    runtime.history_store = SensorHistoryStore.from_env()
     ota = None
     if os.environ.get('OTA_BASE_URL'):
         ota = OtaGateway(
@@ -1577,6 +1578,8 @@ if __name__ == '__main__':
     app = create_app(runtime, local_password(PRIVATE), ota)
     server = make_server(os.environ.get('CONSOLE_BIND', '127.0.0.1'),
                          int(os.environ.get('CONSOLE_PORT', '5173')), app, threaded=True)
+    if runtime.history_store is not None:
+        runtime.history_store.start()
     runtime.start()
     try:
         server.serve_forever()
