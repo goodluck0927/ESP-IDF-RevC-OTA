@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [LICENSE](LICENSE)
 
-RevC monitors and controls smart-agriculture equipment. The ESP32-C3 collects RS485 sensor data and reports through EMQX. Use the web console to view telemetry, control ESP8266 actuators, manage automation rules, and publish C3 firmware.
+The All-Domain IoT Device Monitoring and Remote Control System (RevC) supports workshops, warehouses, campuses, laboratories, greenhouses, and custom sites. An ESP32-C3 gateway collects readings over RS485 and reports them through EMQX. The web console shows readings, device status, and trends, controls ESP8266 actuators, manages automation rules, and publishes C3 firmware; an optional YOLO service recognizes lamp states from camera frames. Release and activation records can be stored in SQLite or PostgreSQL.
 
 ## Start here
 

@@ -2,14 +2,15 @@
 
 [English](README.en.md) · [LICENSE](LICENSE)
 
-RevC 智慧农业监控与控制系统。ESP32-C3 通过 RS485 采集传感器数据，经 EMQX 上报。网页用于查看遥测、控制 ESP8266 执行器、管理自动化规则及发布 C3 固件。
+全域物联网设备监测与远程控制系统（RevC）可用于工业车间、仓储、园区、实验室和农业温室，也支持自定义站点。ESP32-C3 通过 RS485 采集传感器数据，经 EMQX 上报；网页用于查看读数、设备状态和历史曲线，控制 ESP8266 执行器、管理自动化规则及发布 C3 固件；可选的 YOLO 服务识别摄像头画面灯态。发布与激活记录可存入 SQLite 或 PostgreSQL。
 
 ## 从这里开始
 
 | 你想做什么 | 阅读 |
 | --- | --- |
-| 第一次登录、查看读数、开关设备或配置规则 | [项目使用说明书](docs/项目使用说明书.md) |
-| 在自己电脑上试用，或者部署、更新网页和监控服务 | [部署说明书](docs/部署说明书.md) |
+| 已经有网页地址，想登录、看读数或控制设备 | [项目使用说明书](docs/项目使用说明书.md) |
+| 手边没有设备，想在 Windows 上试用网页 | [部署说明书第 2 节](docs/部署说明书.md#2-windows-本地演示) |
+| 负责安装或更新 Ubuntu 虚拟机上的服务 | [部署说明书](docs/部署说明书.md) |
 | 安装 EMQX、配置账号权限和接入网关 | [EMQX MQTT 部署](docs/部署说明书.md#emqx-mqtt-部署) |
 | 部署 YOLO 服务、配置灯泡检测并验收 | [YOLO 灯泡识别](docs/部署说明书.md#yolo-灯泡识别) |
 | 给 ESP32-C3 远程更新固件 | [OTA 升级操作手册](docs/OTA升级操作手册.md) |
@@ -31,6 +32,12 @@ RevC 智慧农业监控与控制系统。ESP32-C3 通过 RS485 采集传感器�
 | ESP8266 继电器固件 | [中文](firmware/esp8266-relay/README.md) · [English](firmware/esp8266-relay/README.en.md) |
 | ESP8266 旧版固件 | [中文](firmware/esp8266-legacy/README.md) · [English](firmware/esp8266-legacy/README.en.md) |
 | 网页主机部署组件 | [中文](deploy/hosts/frontend/README.md) · [English](deploy/hosts/frontend/README.en.md) |
+
+## 系统怎么运行
+
+- ESP32-C3 通过 RS485 读取传感器，再通过 MQTT 把读数和设备状态发给后台。
+- 浏览器打开网页主机上的网页。网页向监控服务查询读数或提交操作，设备执行后会回报结果。
+- OTA 服务保存固件并告诉设备可以下载哪个版本。管理员可以在网页上查看每台设备的升级回报。`revc-ota` 提供对应的命令行操作。
 
 ## 系统连接
 

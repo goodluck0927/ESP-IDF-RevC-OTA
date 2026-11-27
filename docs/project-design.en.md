@@ -1,4 +1,4 @@
-# Project Design Document: Smart Agriculture Monitoring and Control System
+# Project Design Document · All-Domain IoT Device Monitoring and Remote Control System
 
 Language / 语言：**English** · [简体中文](项目设计文档.md)
 
@@ -51,7 +51,7 @@ The main sections of this design document are:
 
 ## 1 Product Definition and Functional Scope
 
-The system targets greenhouses, experimental fields, or teaching installations. It collects air temperature and humidity, illuminance, CO₂, and soil temperature and humidity, and provides a real-time dashboard, historical analysis, alarms, two lighting controls, and one fan control.
+The All-Domain IoT Device Monitoring and Remote Control System supports industrial workshops, warehouses, campuses, laboratories, greenhouses, and custom sites. The system groups devices by site and area. Users can view devices, track alerts, and configure telemetry endpoints, control targets, and rules according to their permissions. The baseline equipment collects air temperature and humidity, illuminance, CO₂, and soil temperature and humidity. It provides a real-time dashboard, historical analysis, alerts, and three relay controls. The baseline demonstration uses two lighting channels and one fan.
 
 | Role | Primary responsibilities |
 | --- | --- |
