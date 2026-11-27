@@ -4,7 +4,7 @@ Languages: [中文](./README.md) | **English**
 
 `@revc/monitor-web` is the authenticated RevC gateway console. It displays acquisition endpoints and relay state, provides history charts, device management, rule chains, and an application-OTA interface for local preflight, publishing, activation, and status queries.
 
-Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
+Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md) · [Documentation Index](../../docs/README.md)
 
 See the [Web Changelog](../../docs/web-changelog.en.md) for releases and remaining verification.
 
@@ -13,16 +13,17 @@ See the [Web Changelog](../../docs/web-changelog.en.md) for releases and remaini
 | File | Responsibility |
 | --- | --- |
 | `src/workspaces.js` | Top-level navigation and entry permissions. See the user guide for operating steps |
+| `src/components/ui/WorkspaceDrawer.vue`, `src/workspace-route.js` | Phone/tablet right-side drawer, category/parent/child hierarchy, and deep links |
 | `src/views/Dashboard.vue`, `src/views/RuleChain.vue` | Live monitoring, relay control, endpoint rules, and staged edits |
 | `src/views/VisionView.vue`, `lamp_inference.py` | Live video and inference status, lamp identity binding, and state tracking |
 | `src/views/OtaUpgrade.vue`, `src/ota/` | Image preflight, publication, activation, and device reports |
-| `server.py`, `runtime.py`, `automation_control.py` | Flask sessions and APIs, telemetry and rules, control mode and dispatch permits |
+| `server.py`, `runtime.py`, `automation_control.py` | Flask sessions and APIs, telemetry and rules, control mode, dispatch permits, and sensor-history writes |
 | `ota_proxy.py` | Adapter between the console and OTA services |
 
 ## Dependencies and Build
 
 - Node.js `>=22.20.0`.
-- Python 3 plus Flask and Paho MQTT from `apps/monitor-web/requirements.txt`.
+- Python 3 plus Flask, Paho MQTT, and `psycopg[binary]` from `apps/monitor-web/requirements.txt`. PostgreSQL configuration may be omitted for a local demo without sensor history.
 - Install and build from the repository root:
 
 ```sh
@@ -67,7 +68,11 @@ python -m unittest discover -s tests -p "test_rule_shadow.py"
 npm run build -w @revc/monitor-web
 ```
 
-For workspace-wide checks, also run `npm run typecheck` and `npm run build`. For browser checks, use isolated local state and follow the user guide to check switch alignment on wide and narrow screens, mode changes, and the rule and vision entry points. The Python shadow evaluator covers leases, held conditions, cooldowns, and arbitration between opposite actions with synthetic results. See the Web Changelog for field acceptance records.
+For workspace-wide checks, also run `npm run typecheck` and `npm run build`. For browser checks, use isolated local state and follow the user guide to check switch alignment on wide and narrow screens, mode changes, rule and vision entry points, phone/tablet drawer hierarchy, and unchanged desktop layout. The Python shadow evaluator covers leases, held conditions, cooldowns, and arbitration between opposite actions with synthetic results. See the Web Changelog for field acceptance records.
+
+Current delivery boundary: on 2026-11-27, 482 frontend tests, the production build, and performance budgets passed, as did 90 console-backend tests. Production PostgreSQL writes and the TLSv1.3 link were checked. Long-duration database recovery, sample gaps after a full queue, capacity growth, independent backup/restore, and broader mobile-browser sampling remain open.
+
+Sensor history is written asynchronously to PostgreSQL `sensor_history` by `SensorHistoryStore` in `runtime.py`, using a bounded queue and `message_hash` deduplication. `CONSOLE_HISTORY_DSN_FILE` points to a restricted connection file. Database failures are logged and retried without blocking MQTT intake or page service. To troubleshoot, check service logs, `sensor_history` row counts, endpoint distribution, and the PostgreSQL connection; never paste the DSN into documentation or tickets.
 
 Stop before upload if OTA preflight fails. Publication stores the candidate, activation moves the active pointer, and the device's `applied` report confirms the upgrade. After a timeout or conflict, query using the original `activation_id`. See the [OTA Upgrade Manual](../../docs/ota-upgrade-manual.en.md).
 

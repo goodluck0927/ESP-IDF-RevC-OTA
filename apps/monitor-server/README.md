@@ -4,7 +4,7 @@
 
 `@revc/monitor-server` 是基于 Fastify 的 OTA 权威服务，元数据可使用 SQLite 或 PostgreSQL，制品存于独立目录。服务负责应用镜像存储、发布、active 指针、激活记录、设备 manifest/文件下载和 OTA 报告，并可接入 MQTT 5 网关状态与遥测。
 
-相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md)
+相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md) · [文档索引](../../docs/README.md)
 
 ## 主要能力
 
@@ -75,6 +75,8 @@ npm run test:dist -w @revc/monitor-server
 ```
 
 发布、激活和设备应用是三个独立阶段。只有设备上报 `applied` 才能把升级记录为完成。
+
+当前边界：本服务可以使用 SQLite 或 PostgreSQL 保存 OTA 元数据；控制台生产传感器历史是 `apps/monitor-web/runtime.py` 写入的独立 PostgreSQL 数据库，二者不应混用连接串或账号。OTA 数据库迁移、备份和恢复按部署说明书第 9 节执行；传感器历史库按第 4.1 节检查。0.1.34 固件实机应用仍未验收，不能因为 2026-11-27 前端发布而标记为已升级。
 
 ## 许可证
 

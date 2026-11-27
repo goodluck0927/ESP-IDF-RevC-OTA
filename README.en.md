@@ -4,6 +4,8 @@
 
 The All-Domain IoT Device Monitoring and Remote Control System (RevC) supports workshops, warehouses, campuses, laboratories, greenhouses, and custom sites. An ESP32-C3 gateway collects readings over RS485 and reports them through EMQX. The web console shows readings, device status, and trends, controls ESP8266 actuators, manages automation rules, and publishes C3 firmware; an optional YOLO service recognizes lamp states from camera frames. Release and activation records can be stored in SQLite or PostgreSQL.
 
+Current feature baseline: the 2026-11-27 feature commit `5660e72` was introduced into GitCode `main` by merge commit `52c252a`. Phones and tablets use a right-side collapsible drawer; page tabs are merged into child entries. The console persists valid sensor samples asynchronously to PostgreSQL history storage, while page service and MQTT ingestion continue if the database is unavailable. Later documentation revisions do not change that functional conclusion.
+
 ## Start here
 
 | What you need to do | Read |
@@ -17,6 +19,7 @@ The All-Domain IoT Device Monitoring and Remote Control System (RevC) supports w
 | Look up hardware, protocols, and engineering acceptance criteria | [Project Design](docs/project-design.en.md) |
 | Migrate SQLite data or back up and restore PostgreSQL | [PostgreSQL setup and recovery](docs/deployment-guide.en.md#postgresql) |
 | Look up versions and deployment records | [C3 Firmware Changelog](docs/version-changelog.en.md) · [Web Changelog](docs/web-changelog.en.md) |
+| Browse all documentation and maintenance rules | [Documentation Index](docs/README.md) |
 
 ## Module Documentation
 
@@ -42,6 +45,8 @@ The All-Domain IoT Device Monitoring and Remote Control System (RevC) supports w
 | Browser or release CLI → OTA service ← C3 | The web console proxies administrator requests. Devices download firmware and report results over HTTPS. OTA release records and gateway telemetry can use SQLite or PostgreSQL. |
 | Camera → monitoring service → GPU inference service | The monitoring service reads the stream and provides live video. Optional YOLO inference classifies lamps from selected frames. |
 
+Desktop users keep the persistent sidebar. On phones and tablets, the top-bar button opens the drawer, where workspace modules are parents and page tabs are children.
+
 ## Development
 
 Use Node.js `>=22.20.0`. The native SQLite extension must match the active Node.js major version.
@@ -54,6 +59,14 @@ npm test
 ```
 
 The deployment guide covers local startup and an installation with separate web and monitoring hosts. [Deployment Guide](docs/deployment-guide.en.md)
+
+Focused verification:
+
+```sh
+npm run test -w @revc/monitor-web
+npm run build -w @revc/monitor-web
+python -m unittest discover -s tests -p test_monitor_web.py
+```
 
 ## Security Boundaries
 

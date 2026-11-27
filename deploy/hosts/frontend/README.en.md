@@ -6,6 +6,8 @@ This module provides an optional status page and backend health proxy. It serves
 
 Related documents: [Project User Guide](../../../docs/project-user-guide.en.md) · [Deployment Guide](../../../docs/deployment-guide.en.md) · [Project Design](../../../docs/project-design.en.md)
 
+Current boundary: this status page is not the primary console released on 2026-11-27. If users expect login, devices, history charts, or OTA pages, install the `apps/monitor-web` build output as described in the Deployment Guide. This page only verifies that frontend files are reachable and that the console backend reports health.
+
 ## Relationship to the Main Console
 
 - The primary console uses `apps/monitor-web/dist` and nginx for login, device management, rule chains, and OTA pages.
@@ -49,6 +51,22 @@ Responses include `no-store`, `nosniff`, and a strict CSP. The service logs no r
 - Bind only to required interfaces and allow only the frontend port through the firewall.
 - Store the CA file under restricted permissions and never commit it.
 - Use `curl -i http://127.0.0.1:8080/api/backend-health` to verify the proxy. Exercise `503` with an unreachable test endpoint in an isolated status-page instance.
+
+## Pre-deployment Checks and Rollback
+
+- Before deployment, confirm that the web host can reach the console service certificate hostname and port, the CA covers that hostname, and the status-page port does not conflict with the main console.
+- If a browser shows this page instead of the main console, verify what nginx or the process manager actually serves; full business requires `apps/monitor-web/dist`.
+- If `/api/backend-health` returns `503`, check service logs, the console health endpoint, firewall rules, and the certificate chain. The page refreshes every 10 seconds and the proxy times out after 2 seconds.
+- Record sanitized times, listen addresses, and response codes before rollback. Stop this status-page process and restore the previous static root or service configuration; do not delete the controlled CA file.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Action |
+| --- | --- | --- |
+| The page does not open | Wrong listen address, firewall block, or port conflict | Run `curl` on the web host and check listen/process state |
+| The page opens but says unavailable | Console unreachable, certificate/hostname mismatch, or unexpected response body | Check `/healthz`, CA coverage, and `data.status` |
+| Login or business pages appear | The primary console is deployed, not this module | Verify the deployment target; do not treat this module as the primary console |
+| Static assets return 404 | Missing files or changed paths | Confirm the module directory is complete and restart the process |
 
 ## License
 

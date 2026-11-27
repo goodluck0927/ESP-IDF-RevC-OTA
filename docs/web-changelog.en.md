@@ -4,6 +4,14 @@
 
 This log records console releases, checks performed, and open validation items. Confirm the running build in the target environment. See the [firmware changelog](version-changelog.en.md) for device updates.
 
+## November 27, 2026 · Phone/tablet drawer navigation and sensor history
+
+- **Release identity (`5660e72`, merge baseline `52c252a`).** The feature commit was merged and pushed to remote `main` on GitCode. Theme colors, desktop layout, and in-page tabs remain unchanged. Phones and tablets hide the old horizontal top-level navigation and top-bar account button while retaining the brand area and the right-side workspace-navigation button.
+- **Drawer navigation.** Real-time/Operations/Management are category titles only; concrete workspace modules are parents; page-level tabs are children. Parents are single-open, children appear below their parent with a slight stagger, and expansion changes container height and moves later groups. Deep links, focus capture, Escape-to-close, and 44 px touch targets are included.
+- **Sensor history.** The console asynchronously writes accepted valid sensor samples to a dedicated PostgreSQL `sensor_history` table, deduplicated by message hash. If PostgreSQL is unavailable, page service and MQTT intake continue while the bounded writer retries and logs. The DSN remains in restricted runtime configuration; the repository contains no real connection string.
+- **Verification.** The 482 frontend tests, frontend production build, and performance budgets passed; 90 console-backend tests passed. Production checks confirmed console availability, PostgreSQL writes, and TLSv1.3 between console and database. At the check time, `sensor_history` had 739 rows and 409 contained illuminance.
+- **Still open.** Long-duration database recovery and sample gaps after a full queue, capacity growth, and an independent backup/restore rehearsal; sampling across more phone/tablet brands and browsers; live application of firmware 0.1.34. Complete four-state lamp detection field acceptance also remains open.
+
 ## November 24, 2026 · Relay control mode and lamp detection
 
 - **Relay control (`8505576`, `582a692`).** Global Automation Control sits on the same row to the right of Relay Power. With automation off, authorized users can control relays with fresh reports, and relay rules pause dispatch. With automation on, the rule chain controls relays and the manual toggle and command API are disabled. Saving a mode change immediately cancels previous-mode commands still waiting to be handed to MQTT and stops waiting for their acknowledgments. Commands already handed to MQTT cannot be recalled. Check the device report.

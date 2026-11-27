@@ -4,7 +4,9 @@ Languages: [中文](./README.md) | **English**
 
 This module contains the RevC ESP32-C3 gateway firmware: Modbus RTU acquisition, MQTT 5 telemetry, device status, USB maintenance RPC, application OTA, configuration storage, and startup rollback confirmation.
 
-Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md)
+Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md) · [Documentation Index](../../docs/README.md)
+
+Current acceptance boundary: 0.1.33 completed one real cross-version upgrade with telemetry recovery; 0.1.34 remains local candidate material pending live application. The 2026-11-27 frontend and console-history release changed no firmware and cannot update the device-version conclusion. Real RS485 raw frames, complete five-endpoint field acceptance, and long-term stability remain open.
 
 ## First Build
 

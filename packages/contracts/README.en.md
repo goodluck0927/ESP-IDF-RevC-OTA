@@ -4,6 +4,8 @@ Languages: [中文](./README.md) | **English**
 
 Shared TypeScript types and runtime validators for C3 application OTA, gateway telemetry, inventory, and status snapshots. Validators have no runtime dependencies or I/O and return normalized, frozen copies. OTA manifests and activation requests reject unknown fields. Device reports allow extension fields. See the [Project Design](../../docs/project-design.en.md) for the protocol.
 
+Related documents: [Project Design](../../docs/project-design.en.md) · [Documentation Index](../../docs/README.md). The 2026-11-27 frontend release changed no contracts in this package. A contract change must update tests first and then firmware, backend, and web consumers together.
+
 ## Entry Points
 
 | Area | Common exports |
@@ -88,6 +90,8 @@ Use Node.js 22.20 or later from the repository root. Type checking requires inst
 npm test -w @revc/contracts
 npm run typecheck -w @revc/contracts
 ```
+
+Change workflow: add a failing synthetic case first, then modify types or validators; update the design document and consumer tests together. Never bypass a failure with a loose conversion or by removing unknown-field checks. Passing tests establish contract consistency, not live OTA, telemetry, or history acceptance.
 
 ## License
 
