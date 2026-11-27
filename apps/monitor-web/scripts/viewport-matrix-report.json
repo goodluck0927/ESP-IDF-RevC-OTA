@@ -1,0 +1,775 @@
+{
+  "schema": "revc.viewport-matrix.v1",
+  "url": "https://192.168.60.128/",
+  "generatedAt": "2026-11-21T02:47:42.957Z",
+  "total": 45,
+  "passed": 45,
+  "overall": "PASS",
+  "results": [
+    {
+      "viewport": "390×844",
+      "workspace": "monitor",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 459,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 459,
+        "hash": "#monitor"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "390×844",
+      "workspace": "analysis",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 341,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 341,
+        "hash": "#analysis"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "390×844",
+      "workspace": "automation",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 241,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 241,
+        "hash": "#automation"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "390×844",
+      "workspace": "operations",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 344,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 344,
+        "hash": "#operations"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "390×844",
+      "workspace": "field",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 202,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 202,
+        "hash": "#field"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "390×844",
+      "workspace": "vision",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 395,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 395,
+        "hash": "#vision"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "390×844",
+      "workspace": "users",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 315,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 315,
+        "hash": "#users"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "390×844",
+      "workspace": "account",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 263,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 263,
+        "hash": "#account"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "390×844",
+      "workspace": "system",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 730,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "small": [],
+        "offenders": [],
+        "rendered": 730,
+        "hash": "#system"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "monitor",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 459,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 459,
+        "hash": "#monitor"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "analysis",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 341,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 341,
+        "hash": "#analysis"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "automation",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 241,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 241,
+        "hash": "#automation"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "operations",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 344,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 344,
+        "hash": "#operations"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "field",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 202,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 202,
+        "hash": "#field"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "vision",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 395,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 395,
+        "hash": "#vision"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "users",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 315,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 315,
+        "hash": "#users"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "account",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 263,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 263,
+        "hash": "#account"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "414×896",
+      "workspace": "system",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 730,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 414,
+        "innerWidth": 414,
+        "small": [],
+        "offenders": [],
+        "rendered": 730,
+        "hash": "#system"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "monitor",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 497,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 753,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 497,
+        "hash": "#monitor"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "analysis",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 341,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 768,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 341,
+        "hash": "#analysis"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "automation",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 241,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 768,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 241,
+        "hash": "#automation"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "operations",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 344,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 768,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 344,
+        "hash": "#operations"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "field",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 202,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 768,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 202,
+        "hash": "#field"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "vision",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 395,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 768,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 395,
+        "hash": "#vision"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "users",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 315,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 768,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 315,
+        "hash": "#users"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "account",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 263,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 768,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 263,
+        "hash": "#account"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "768×1024",
+      "workspace": "system",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 730,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 768,
+        "innerWidth": 768,
+        "small": [],
+        "offenders": [],
+        "rendered": 730,
+        "hash": "#system"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "monitor",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 497,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1425,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 497,
+        "hash": "#monitor"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "analysis",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 341,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 341,
+        "hash": "#analysis"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "automation",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 241,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 241,
+        "hash": "#automation"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "operations",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 344,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 344,
+        "hash": "#operations"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "field",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 202,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 202,
+        "hash": "#field"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "vision",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 395,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 395,
+        "hash": "#vision"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "users",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 315,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 315,
+        "hash": "#users"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "account",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 263,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 263,
+        "hash": "#account"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1440×900",
+      "workspace": "system",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 730,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "small": [],
+        "offenders": [],
+        "rendered": 730,
+        "hash": "#system"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "monitor",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 497,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1905,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 497,
+        "hash": "#monitor"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "analysis",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 341,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1920,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 341,
+        "hash": "#analysis"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "automation",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 241,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1920,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 241,
+        "hash": "#automation"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "operations",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 344,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1920,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 344,
+        "hash": "#operations"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "field",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 202,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1920,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 202,
+        "hash": "#field"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "vision",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 395,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1920,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 395,
+        "hash": "#vision"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "users",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 315,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1920,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 315,
+        "hash": "#users"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "account",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 263,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1920,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 263,
+        "hash": "#account"
+      },
+      "pass": true
+    },
+    {
+      "viewport": "1920×1080",
+      "workspace": "system",
+      "overflow": 0,
+      "smallTargets": 0,
+      "rendered": 730,
+      "detail": {
+        "overflow": 0,
+        "scrollWidth": 1920,
+        "innerWidth": 1920,
+        "small": [],
+        "offenders": [],
+        "rendered": 730,
+        "hash": "#system"
+      },
+      "pass": true
+    }
+  ]
+}
