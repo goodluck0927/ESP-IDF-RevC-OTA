@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / 'tools'))
@@ -692,6 +692,83 @@ class SensorIngestTest(unittest.TestCase):
         snapshot = self.rt.snapshot()
         self.assertTrue(snapshot['sensors'][0]['fresh'])
         self.assertTrue(snapshot['sensorsConfigured'])
+
+
+class SensorHistoryStoreTest(unittest.TestCase):
+    SOURCE = 'fixture-source'
+
+    def setUp(self):
+        self.rt = console.ConsoleRuntime({}, sensor_config={
+            'topic': 'fixture/telemetry', 'source': self.SOURCE, 'username': 'fixture-user',
+            'password_file': 'fixture-password.txt', 'ca_file': 'fixture-ca.pem',
+            'host': 'fixture.invalid', 'port': 8883})
+        self.store = console.SensorHistoryStore('postgresql://history.invalid/revc')
+        self.store.running = True
+        self.rt.history_store = self.store
+        self.addCleanup(self.store.stop, 0.1)
+
+    def item(self, **extra):
+        body = {'source_id': self.SOURCE, 'replayed': False, 'schema_version': 1,
+                'bus': {'port': 2, 'baudrate': 9600, 'address': 3},
+                'values': {'illuminance': 123},
+                'quality': {'illuminance': 'good'},
+                'device_id': f'{self.SOURCE}/modbus/2/9600/3'}
+        body.update(extra)
+        return body
+
+    def receive(self, item, arrival=1000):
+        self.rt.receive_sensor(item, self.SOURCE, arrival)
+
+    def test_valid_sensor_is_queued_and_invalid_sensor_is_not(self):
+        self.receive(self.item(), 1000)
+        queued = self.store.items.get(timeout=1)
+        self.assertEqual(queued['endpoint'], '2-9600-3')
+        self.assertEqual(queued['source'], self.SOURCE)
+        self.assertEqual(queued['arrival'], 1000)
+        self.assertEqual(queued['readings'], {'illuminance': 123})
+        self.assertEqual(queued['message_hash'],
+                         console.SensorHistoryStore.message_hash('2-9600-3', 1000, self.item()))
+        self.receive(self.item(source_id='other-id'), 2000)
+        self.assertTrue(self.store.items.empty())
+
+    def test_non_json_raw_payload_does_not_break_ingest(self):
+        self.receive(self.item(unusable=float('nan')), 1000)
+        self.assertEqual(self.rt.sensors['2-9600-3']['readings'], {'illuminance': 123})
+        self.assertTrue(self.store.items.empty())
+
+    def test_write_creates_schema_and_inserts_one_row_per_sample(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = connection.cursor().__enter__.return_value
+        connect = MagicMock(return_value=connection)
+        store = console.SensorHistoryStore('postgresql://history.invalid/revc', connect=connect)
+        self.receive(self.item(), 1000)
+        item = self.store.items.get(timeout=1)
+        store.write([item])
+        connect.assert_called_once_with('postgresql://history.invalid/revc')
+        cursor.execute.assert_called_once_with(console.SensorHistoryStore.schema_sql)
+        rows = cursor.executemany.call_args[0][1]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], item['message_hash'])
+        self.assertEqual(rows[0][1:5],
+                         ('2-9600-3', self.SOURCE, f'{self.SOURCE}/modbus/2/9600/3',
+                          rows[0][4]))
+        self.assertEqual(rows[0][5], item['arrival'])
+        self.assertEqual(rows[0][6:12], (None, None, 123, None, None, None))
+        self.assertEqual(rows[0][12], item['raw'])
+        connection.commit.assert_called_once_with()
+
+    def test_worker_thread_stops_cleanly_when_idle(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        store = console.SensorHistoryStore(
+            'postgresql://history.invalid/revc',
+            connect=MagicMock(return_value=connection))
+        store.start()
+        self.assertTrue(store.running)
+        store.stop(1)
+        self.assertFalse(store.running)
+        self.assertFalse(store._thread.is_alive())
 
 
 class RuntimeDeviceRegistryTest(unittest.TestCase):

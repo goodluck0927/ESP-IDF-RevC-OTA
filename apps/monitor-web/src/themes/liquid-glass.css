@@ -198,6 +198,7 @@
 }
 
 @media (max-width: 860px) {
+  .workspace-nav-frame { display: none; }
   .workspace-brand { overflow: hidden; }
 }
 

@@ -46,6 +46,7 @@ const searchQuery = computed(() => sceneSearch.value.trim().toLowerCase())
 
 const props = defineProps({
   context: { type: Object, default: () => ({}) },
+  tab: { type: String, default: '' },
 })
 
 // 通知相关页面与场景、规则共用工作区侧栏。
@@ -60,6 +61,9 @@ const sections = [
 watch(() => props.context.metric, metric => {
   // 深链同时指向场景时以场景为准：场景页优先，避免被 metric 切到规则链。
   if (metric && !props.context?.scene) section.value = 'rules'
+}, { immediate: true })
+watch(() => props.tab, nextTab => {
+  if (sections.some(item => item.id === nextTab)) section.value = nextTab
 }, { immediate: true })
 
 const selected = computed(() => scenes.value.find(scene => scene.id === selectedId.value) || null)

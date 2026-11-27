@@ -22,6 +22,10 @@ const TABS = [
   { id: 'truth', name: '设备真实状态', icon: 'activity' },
 ]
 
+const props = defineProps({
+  tab: { type: String, default: '' },
+})
+
 const CAMERA_STATUS = { online: '在线', offline: '离线', unknown: '未知', unconfigured: '未配置' }
 const HEALTH_STATUS = { online: '链路在线', offline: '链路断线', degraded: '链路降级', unknown: '链路未知' }
 const LAMP_INFERENCE_STATUS = {
@@ -90,6 +94,9 @@ const activeTab = ref('camera')
 const previewId = ref('')
 const liveFrame = ref('')
 const liveStatus = ref('')
+watch(() => props.tab, nextTab => {
+  if (TABS.some(item => item.id === nextTab)) activeTab.value = nextTab
+}, { immediate: true })
 // 摄像头直播的重连状态：与仪表盘口径一致，明示已重试次数与下一次尝试时间。
 const liveReconnect = ref({ attempt: 0, nextAttemptAt: 0, nextDelayMs: 0 })
 const liveConnected = computed(() => liveStatus.value === '直播中')

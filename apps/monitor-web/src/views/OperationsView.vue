@@ -2,7 +2,7 @@
 import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
 import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import '../styles/patterns.css'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api } from '../stores/session'
 import { stamp } from '../format'
@@ -13,6 +13,10 @@ const TABS = [
   { id: 'ticket', name: '运维工单', icon: 'file' },
   { id: 'health', name: '设备健康度', icon: 'gauge' },
 ]
+
+const props = defineProps({
+  tab: { type: String, default: '' },
+})
 
 const TICKET_STATUS = {
   pending: '待处理',
@@ -27,6 +31,9 @@ const STRATEGY_STATUS = { draft: '草稿', published: '已发布', disabled: '�
 
 const activeTab = ref('energy')
 const loading = ref(true)
+watch(() => props.tab, nextTab => {
+  if (TABS.some(item => item.id === nextTab)) activeTab.value = nextTab
+}, { immediate: true })
 
 // 运营操作状态：busy 只回答"谁在跑"，提示只回答"最近发生了什么"。
 // 两者都按操作 key 分槽，因此不同操作互不阻塞、提示也不会互相覆盖。

@@ -2,7 +2,7 @@
 import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
 import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
 import '../styles/system.css'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 import { busyKeyFor, createBusyTracker, createMessageStore } from '../operation-busy.js'
 import { api, saveFailureReason, session } from '../stores/session'
@@ -20,8 +20,15 @@ const sections = [
   { id: 'sessions', name: '登录会话', icon: 'clock' },
   { id: 'display', name: '显示偏好', icon: 'settings' },
 ]
+const props = defineProps({
+  tab: { type: String, default: '' },
+})
 const activeTab = ref(session.mustChangePassword || session.twoFactorSetupRequired ? 'security' : 'overview')
 const accountPanel = ref(null)
+watch(() => props.tab, nextTab => {
+  if (session.mustChangePassword || session.twoFactorSetupRequired) return
+  if (sections.some(item => item.id === nextTab)) activeTab.value = nextTab
+}, { immediate: true })
 
 async function openAccountSection(section) {
   activeTab.value = section

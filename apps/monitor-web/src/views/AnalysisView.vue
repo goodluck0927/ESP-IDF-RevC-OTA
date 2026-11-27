@@ -1,7 +1,7 @@
 <script setup>
 import WorkspaceFrame from '../components/ui/WorkspaceFrame.vue'
 import WorkspaceTabs from '../components/ui/WorkspaceTabs.vue'
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import UiIcon from '../components/UiIcon.vue'
 const EnvironmentTrend = defineAsyncComponent(() => import('../components/EnvironmentTrend.vue'))
 const ReconnectHint = defineAsyncComponent(() => import('../components/ui/ReconnectHint.vue'))
@@ -20,6 +20,7 @@ import {
 
 const props = defineProps({
   canOpenAutomation: Boolean,
+  tab: { type: String, default: '' },
   dashboard: { type: Object, default: () => ({}) },
   devices: { type: Array, default: () => [] },
   now: { type: Number, default: () => Date.now() },
@@ -57,6 +58,9 @@ const TABS = [
   { id: 'trend', name: '趋势与异常', icon: 'trend' },
   { id: 'report', name: '报表中心', icon: 'file' },
 ]
+watch(() => props.tab, nextTab => {
+  if (TABS.some(item => item.id === nextTab)) tab.value = nextTab
+}, { immediate: true })
 
 const RANGES = [
   { key: '10m', label: '最近 10 分钟', ms: 10 * 60_000 },
