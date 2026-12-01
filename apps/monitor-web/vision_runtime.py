@@ -333,7 +333,7 @@ class VisionRuntime:
                     'after': {'recordingPolicy': policy, 'recordingWindow': window,
                               'retentionDays': retention}})
         self._audit(scope, 'vision_recording_policy', camera['id'])
-        result = vision.public(camera)
+        result = vision.public_camera(camera)
         result['systemEventId'] = event['id']
         return result
 

@@ -3,6 +3,7 @@ from http.client import HTTPSConnection, HTTPConnection
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -82,7 +83,12 @@ class OtaGateway:
         self.ssl_context = None
         if parsed.scheme == 'https':
             self.ssl_context = ssl.create_default_context(cafile=str(self.ca_file) if self.ca_file else None)
-            self.ssl_context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+            if os.environ.get('OTA_TLS_X509_STRICT', '1') == '0':
+                self.ssl_context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+                logging.getLogger(__name__).warning(
+                    'OTA_TLS_X509_STRICT=0 disables strict X.509 checks for OTA HTTPS')
+            else:
+                self.ssl_context.verify_flags |= ssl.VERIFY_X509_STRICT
 
     @property
     def token(self):

@@ -14,7 +14,7 @@ import os
 import re
 import time
 
-from flask import Flask, jsonify, make_response, request, send_from_directory
+from flask import Flask, current_app, jsonify, make_response, request, send_from_directory
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.serving import make_server
 
@@ -83,6 +83,42 @@ class RateLimiter:
                 return False
             self.events.append(now)
             return True
+
+
+class LoginFailureLimiter:
+    WINDOW_SECONDS = 60
+    USERNAME_LIMIT = 8
+    ADDRESS_LIMIT = 20
+    GLOBAL_LIMIT = 40
+
+    def __init__(self):
+        self.events = deque(maxlen=self.GLOBAL_LIMIT)
+        self.lock = Lock()
+
+    def reserve(self, username, address):
+        with self.lock:
+            now = time.monotonic()
+            while self.events and self.events[0][0] <= now - self.WINDOW_SECONDS:
+                self.events.popleft()
+            if len(self.events) >= self.GLOBAL_LIMIT:
+                return None
+            # All three budgets share the same window. Scanning at most 40 entries
+            # also avoids retaining a separate bucket for each submitted name.
+            username_count = sum(event[1] == username for event in self.events)
+            address_count = sum(event[2] == address for event in self.events)
+            if username_count >= self.USERNAME_LIMIT or address_count >= self.ADDRESS_LIMIT:
+                return None
+            # Reserve before checking the password so parallel requests cannot
+            # pass the precheck together. The token distinguishes equal timestamps.
+            attempt = (now, username, address, object())
+            self.events.append(attempt)
+            return attempt
+
+    def release(self, attempt):
+        with self.lock:
+            # A slow request may finish after its reservation expires.
+            if attempt in self.events:
+                self.events.remove(attempt)
 
 
 class RequestLedger:
@@ -158,11 +194,21 @@ def local_password(directory):
     return password
 
 
+def trusted_forwarded_proto():
+    if current_app.config['CONSOLE_TRUST_PROXY_HEADERS']:
+        scheme = request.headers.get('X-Forwarded-Proto')
+        if scheme in ('http', 'https'):
+            return scheme
+    return None
+
+
 def request_origin():
-    scheme = request.headers.get('X-Forwarded-Proto', request.scheme)
-    if scheme not in ('http', 'https'):
-        scheme = request.scheme
+    scheme = trusted_forwarded_proto() or request.scheme
     return f'{scheme}://{request.host}'
+
+
+def secure_console_cookie():
+    return current_app.config['CONSOLE_COOKIE_SECURE'] or trusted_forwarded_proto() == 'https'
 
 
 def create_app(runtime, password, ota=None, platform=None, state_dir=None):
@@ -170,12 +216,17 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
     trusted_hosts = [host.strip() for host in os.environ.get('CONSOLE_HOSTS', '127.0.0.1,localhost').split(',') if host.strip()]
     # 模型、现场照片与视频片段按资源类型分目录保存，上传统一限制为 64 MiB；
     # 具体接口仍会执行各自的格式和大小校验，不以此上限代替业务检查。
-    app.config.update(MAX_CONTENT_LENGTH=64 * 1024 * 1024, TRUSTED_HOSTS=trusted_hosts)
+    app.config.update(
+        MAX_CONTENT_LENGTH=64 * 1024 * 1024,
+        TRUSTED_HOSTS=trusted_hosts,
+        CONSOLE_TRUST_PROXY_HEADERS=os.environ.get('CONSOLE_TRUST_PROXY_HEADERS', '0') == '1',
+        CONSOLE_COOKIE_SECURE=os.environ.get('CONSOLE_COOKIE_SECURE', '0') == '1',
+    )
     password_hash = generate_password_hash(password)
     sessions = {}
     # 二因素挑战：口令校验通过后签发短期挑战，只有通过 TOTP 或恢复码才建立完整会话。
     two_factor_pending = {}
-    failures = deque(maxlen=8)
+    login_failures = LoginFailureLimiter()
     guard = Lock()
     platform = platform or PlatformStore(PRIVATE / 'platform')
     platform.load()
@@ -333,6 +384,10 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
                         '/api/me/two-factor', '/api/me/preferences', '/api/logout')):
                 return jsonify(error='管理员需要先完成两步验证开通，再继续修改系统或控制设备。',
                                code='TWO_FACTOR_SETUP_REQUIRED'), 403
+            key = request.cookies.get(COOKIE, '')
+            with guard:
+                if sessions.get(key) is item:
+                    item['last_used'] = time.monotonic()
 
     @app.after_request
     def headers(response):
@@ -387,53 +442,54 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         data = request.get_json(silent=True)
         if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and 0 < len(data[k]) <= 256 for k in ('username','password')):
             return jsonify(error='请填写用户名和密码'), 400
-        with guard:
-            now = time.monotonic()
-            while failures and failures[0] <= now-60:
-                failures.popleft()
-            if len(failures) >= 8:
-                return jsonify(error='尝试次数过多，请稍后再试'), 429
         username = data['username'].strip()
+        attempt = login_failures.reserve(username, request.remote_addr)
+        if attempt is None:
+            return jsonify(error='尝试次数过多，请稍后再试'), 429
+        failed = False
         account = None
         source_user = None
-        if username == 'admin':
-            if not check_password_hash(password_hash, data['password']):
-                failures.append(now)
-                return jsonify(error='用户名或密码不正确'), 401
-            account = admin_account
-        else:
-            user = platform.find_user(username)
-            if user is None:
-                failures.append(now)
-                return jsonify(error='用户名或密码不正确'), 401
-            if int(user.get('lockedUntil') or 0) > int(time.time() * 1000):
-                return jsonify(error='账户已临时锁定：连续登录失败次数过多，请 5 分钟后再试。', code='ACCOUNT_LOCKED'), 429
-            if not user.get('active', True):
-                platform.record_audit(user['name'], 'login_blocked', user['name'], 'disabled')
-                return jsonify(error='账户已停用，请联系管理员。', code='ACCOUNT_DISABLED'), 403
-            if not check_password_hash(user['passwordHash'], data['password']):
-                platform.note_login_failure(user)
-                failures.append(now)
-                return jsonify(error='用户名或密码不正确'), 401
-            platform.note_login_success(user)
-            account = accounts.public_account(user)
-            source_user = user
+        try:
+            if username == 'admin':
+                if not check_password_hash(password_hash, data['password']):
+                    failed = True
+                    return jsonify(error='用户名或密码不正确'), 401
+                account = admin_account
+            else:
+                user = platform.find_user(username)
+                if user is None:
+                    failed = True
+                    return jsonify(error='用户名或密码不正确'), 401
+                if int(user.get('lockedUntil') or 0) > int(time.time() * 1000):
+                    return jsonify(error='账户已临时锁定：连续登录失败次数过多，请 5 分钟后再试。', code='ACCOUNT_LOCKED'), 429
+                if not user.get('active', True):
+                    platform.record_audit(user['name'], 'login_blocked', user['name'], 'disabled')
+                    return jsonify(error='账户已停用，请联系管理员。', code='ACCOUNT_DISABLED'), 403
+                if not check_password_hash(user['passwordHash'], data['password']):
+                    platform.note_login_failure(user)
+                    failed = True
+                    return jsonify(error='用户名或密码不正确'), 401
+                platform.note_login_success(user)
+                account = accounts.public_account(user)
+                source_user = user
+        finally:
+            if not failed:
+                login_failures.release(attempt)
         # 口令正确后检查二因素：未通过校验时只签发短期挑战，不建立完整会话。
         two_factor = two_factor_state(account, source_user)
         if two_factor.get('enabled'):
             with guard:
-                failures.clear()
                 challenge = token_urlsafe(24)
                 two_factor_pending[challenge] = dict(
                     userId=account['id'], name=account['name'], role=account['role'],
                     displayName=account.get('displayName') or account['name'],
                     permissions=list(account.get('permissions') or []),
-                    expires=now + 300, secret=two_factor.get('secret', ''),
+                    expires=attempt[0] + 300, secret=two_factor.get('secret', ''),
                     admin=account['role'] == 'admin',
                     mustChangePassword=bool(source_user and source_user.get('mustChangePassword')))
             response = make_response(jsonify(twoFactorRequired=True, message='请输入动态验证码完成登录。'))
             response.set_cookie(TWO_FACTOR_COOKIE, challenge, max_age=300, httponly=True,
-                                samesite='Strict', path='/')
+                                samesite='Strict', path='/', secure=secure_console_cookie())
             return response
         response = create_session(account, source_user)
         return response
@@ -450,16 +506,16 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
 
     def create_session(account, source_user):
         """为已通过校验的账户建立会话，返回带 Cookie 的响应。"""
-        now = time.monotonic()
         with guard:
-            failures.clear()
+            now = time.monotonic()
             sessions.pop(request.cookies.get(COOKIE), None)
-            for key in [k for k,s in sessions.items() if s['expires'] <= now]:
+            for key in [k for k, item in sessions.items() if item['expires'] <= now]:
                 sessions.pop(key)
             if len(sessions) >= 64:
-                sessions.pop(next(iter(sessions)))
+                oldest_key = min(sessions, key=lambda key: sessions[key]['last_used'])
+                sessions.pop(oldest_key)
             key = token_urlsafe(32)
-            item = dict(id=uuid4().hex[:12], expires=now+TTL, createdAt=int(time.time()),
+            item = dict(id=uuid4().hex[:12], expires=now + TTL, last_used=now, createdAt=int(time.time()),
                         csrf=token_urlsafe(24),
                         userId=account['id'], name=account['name'], role=account['role'],
                         displayName=account.get('displayName') or account['name'],
@@ -469,7 +525,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
                 item['mustChangePassword'] = bool(source_user.get('mustChangePassword'))
             sessions[key] = item
         response = make_response(jsonify(public_session(item)))
-        response.set_cookie(COOKIE, key, max_age=TTL, httponly=True, samesite='Strict', path='/')
+        response.set_cookie(COOKIE, key, max_age=TTL, httponly=True, samesite='Strict',
+                            path='/', secure=secure_console_cookie())
         return response
 
     @app.post('/api/login/two-factor')
@@ -509,7 +566,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
                        displayName=pending['displayName'], permissions=pending['permissions'])
         response = create_session(account, platform.find_user(pending['name'])
                                   if pending['role'] != 'admin' else None)
-        response.delete_cookie(TWO_FACTOR_COOKIE, path='/', httponly=True, samesite='Strict')
+        response.delete_cookie(TWO_FACTOR_COOKIE, path='/', httponly=True, samesite='Strict',
+                               secure=secure_console_cookie())
         platform.record_audit(pending['name'], 'two_factor_login', pending['name'], 'success')
         return response
 
@@ -518,7 +576,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         with guard:
             sessions.pop(request.cookies.get(COOKIE), None)
         response = make_response(jsonify(ok=True))
-        response.delete_cookie(COOKIE, path='/', httponly=True, samesite='Strict')
+        response.delete_cookie(COOKIE, path='/', httponly=True, samesite='Strict',
+                               secure=secure_console_cookie())
         return response
 
     @app.get('/api/dashboard')

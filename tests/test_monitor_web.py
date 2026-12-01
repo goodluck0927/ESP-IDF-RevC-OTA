@@ -1,6 +1,7 @@
 """Web console regression: auth gates around the API, command delegation, and sensor ingest rules."""
 from pathlib import Path
 from contextlib import nullcontext
+from http.cookies import SimpleCookie
 from io import BytesIO
 from queue import Queue
 import os
@@ -19,6 +20,7 @@ sys.path.insert(0, str(PROJECT / 'tests'))
 import relay
 import runtime as console
 import server
+import security
 from automation_control import AutomationControl, ControlModeConflict
 import platform_store as console_platform
 from ota_proxy import OtaGateway, OtaProxyError, build_multipart
@@ -168,6 +170,32 @@ class AuthFlowTest(unittest.TestCase):
         self.assertEqual(dashboard.status_code, 200)
         self.assertEqual(dashboard.get_json(), dict(self.rt.snapshot_result, automationControlEnabled=False))
 
+    def test_session_capacity_evicts_least_recently_used(self):
+        app = self.client.application
+        dashboard = '/api/dashboard'
+        idle_clients = []
+        with patch.object(server, 'time', wraps=time) as clock:
+            clock.monotonic.return_value = 100
+            self.assertEqual(self.login().status_code, 200)
+            self.assertEqual(self.client.get(dashboard).status_code, 200)
+            for index in range(65):
+                clock.monotonic.return_value = 101 + 2 * index
+                idle = app.test_client()
+                self.assertEqual(login_admin(idle, PASSWORD, self.platform).status_code, 200)
+                idle_clients.append(idle)
+                if index == 1:
+                    # Continue using the original session after the first two idle logins.
+                    clock.monotonic.return_value += 1
+                    self.assertEqual(self.client.get(dashboard).status_code, 200)
+
+            self.assertEqual(self.client.get(dashboard).status_code, 200)
+            listing = self.client.get('/api/me/sessions')
+            self.assertEqual(listing.status_code, 200)
+            self.assertEqual(len(listing.get_json()['items']), 64)
+            for idle in idle_clients[:2]:
+                self.assertEqual(idle.get(dashboard).status_code, 401)
+            self.assertEqual(idle_clients[2].get(dashboard).status_code, 200)
+
     def test_security_headers_and_cache_policy_are_present(self):
         response = self.client.get('/api/session')
         expected = {
@@ -198,19 +226,72 @@ class AuthFlowTest(unittest.TestCase):
                                     headers={'Origin': ORIGIN})
         self.assertEqual(response.status_code, 403)
 
-    def test_forwarded_https_origin_matches_reverse_proxy(self):
-        response = self.client.post(
-            '/api/login',
-            json={'username': 'admin', 'password': PASSWORD},
-            headers={'Origin': 'https://localhost', 'X-Forwarded-Proto': 'https'},
-        )
-        self.assertEqual(response.status_code, 200)
-        response = self.client.post(
-            '/api/login',
-            json={'username': 'admin', 'password': PASSWORD},
-            headers={'Origin': 'https://evil.example', 'X-Forwarded-Proto': 'https'},
-        )
+    def test_default_origin_ignores_untrusted_forwarded_proto(self):
+        with patch.dict(os.environ):
+            os.environ.pop('CONSOLE_TRUST_PROXY_HEADERS', None)
+            app = server.create_app(self.rt, PASSWORD, platform=self.platform)
+        with app.test_request_context(base_url=ORIGIN, headers={'X-Forwarded-Proto': 'https'}):
+            self.assertEqual(server.request_origin(), ORIGIN)
+        response = app.test_client().post('/api/login', json={}, headers={
+            'Origin': 'https://localhost', 'X-Forwarded-Proto': 'https',
+        })
         self.assertEqual(response.status_code, 403)
+
+    def test_forwarded_https_origin_matches_reverse_proxy(self):
+        for trust in ('0', '1'):
+            with self.subTest(trust=trust):
+                with patch.dict(os.environ, {'CONSOLE_TRUST_PROXY_HEADERS': trust}):
+                    app = server.create_app(self.rt, PASSWORD, platform=self.platform)
+                client = app.test_client()
+                origin = 'https://localhost' if trust == '1' else ORIGIN
+                body = {'username': 'admin', 'password': PASSWORD}
+                for request_origin, expected in ((origin, 200), ('https://evil.example', 403)):
+                    response = client.post('/api/login', json=body, headers={
+                        'Origin': request_origin, 'X-Forwarded-Proto': 'https',
+                    })
+                    self.assertEqual(response.status_code, expected)
+
+    def test_auth_cookie_secure_attributes(self):
+        for trust, force, proto, secure in (
+            ('0', '0', None, False),
+            ('0', '0', 'https', False),
+            ('1', '0', 'https', True),
+            ('1', '0', 'http', False),
+            ('0', '1', None, True),
+        ):
+            with self.subTest(trust=trust, force=force, proto=proto):
+                with patch.dict(os.environ, {'CONSOLE_TRUST_PROXY_HEADERS': trust,
+                                             'CONSOLE_COOKIE_SECURE': force}):
+                    app = server.create_app(self.rt, PASSWORD, platform=self.platform)
+                client = app.test_client()
+                headers = {'Origin': 'https://localhost' if trust == '1' and proto == 'https' else ORIGIN}
+                if proto is not None:
+                    headers['X-Forwarded-Proto'] = proto
+
+                def assert_cookie(response, name, deleted=False):
+                    self.assertEqual(response.status_code, 200)
+                    cookies = SimpleCookie()
+                    for header in response.headers.getlist('Set-Cookie'):
+                        cookies.load(header)
+                    self.assertIn(name, cookies)
+                    cookie = cookies[name]
+                    self.assertEqual(bool(cookie['secure']), secure)
+                    self.assertTrue(cookie['httponly'])
+                    self.assertEqual(cookie['samesite'], 'Strict')
+                    self.assertEqual(cookie['path'], '/')
+                    self.assertEqual(cookie['max-age'] == '0', deleted)
+
+                challenge = client.post('/api/login', headers=headers,
+                                        json={'username': 'admin', 'password': PASSWORD})
+                assert_cookie(challenge, server.TWO_FACTOR_COOKIE)
+                code = security.totp(self.platform.admin_two_factor()['secret'])
+                session = client.post('/api/login/two-factor', headers=headers, json={'code': code})
+                assert_cookie(session, server.COOKIE)
+                assert_cookie(session, server.TWO_FACTOR_COOKIE, deleted=True)
+                logout = client.post('/api/logout', json={}, headers={
+                    **headers, 'X-Console-CSRF': session.get_json()['csrf'],
+                })
+                assert_cookie(logout, server.COOKIE, deleted=True)
 
     def test_command_requires_session_then_csrf(self):
         path = '/api/devices/lamp1/command'
@@ -436,15 +517,72 @@ class AutomationControlApiTest(unittest.TestCase):
 
 
 class LoginThrottleTest(unittest.TestCase):
+    SOURCE_A = '192.0.2.10'
+    SOURCE_B = '192.0.2.20'
+    RATE_LIMITED = {'error': '尝试次数过多，请稍后再试'}
+
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.platform = console_platform.PlatformStore(directory / 'platform')
+        self.app = server.create_app(FakeRuntime(), PASSWORD, platform=self.platform,
+                                     state_dir=directory / 'features')
+        self.client = self.app.test_client()
+
+    def login(self, username, password='incorrect-fixture-password', *, address=SOURCE_A, forwarded=None):
+        headers = {'Origin': ORIGIN}
+        if forwarded is not None:
+            headers['X-Forwarded-For'] = forwarded
+        return self.client.post('/api/login', json={'username': username, 'password': password},
+                                headers=headers, environ_overrides={'REMOTE_ADDR': address})
+
+    def assert_rate_limited(self, response):
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json(), self.RATE_LIMITED)
+
     def test_eight_failures_lock_out_the_ninth_attempt(self):
-        client = server.create_app(FakeRuntime(), PASSWORD).test_client()
-        for _ in range(8):
-            response = client.post('/api/login', json={'username': 'admin', 'password': 'wrong-password'},
-                                   headers={'Origin': ORIGIN})
+        for username in ('admin', ' admin ') * 4:
+            self.assertEqual(self.login(username).status_code, 401)
+        self.assert_rate_limited(self.login('admin', PASSWORD))
+        self.assert_rate_limited(self.login('admin', PASSWORD, address=self.SOURCE_B))
+
+    def test_address_limit_leaves_another_source_free_to_log_in(self):
+        for index in range(20):
+            response = self.login(f'missing-{index}', forwarded=f'198.51.100.{index + 1}')
             self.assertEqual(response.status_code, 401)
-        throttled = client.post('/api/login', json={'username': 'admin', 'password': PASSWORD},
-                                headers={'Origin': ORIGIN})
-        self.assertEqual(throttled.status_code, 429)
+        self.assert_rate_limited(self.login('missing-next', forwarded='198.51.100.100'))
+        response = self.login('admin', PASSWORD, address=self.SOURCE_B, forwarded=self.SOURCE_A)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['user'], 'admin')
+        self.assert_rate_limited(self.login('missing-after-success'))
+
+    def test_username_limit_leaves_another_account_free_to_log_in(self):
+        self.platform.add_user({'name': 'operator', 'role': 'sub_user', 'password': PASSWORD})
+        for _ in range(8):
+            self.assertEqual(self.login('admin').status_code, 401)
+        self.assert_rate_limited(self.login('admin', PASSWORD))
+        response = self.login('operator', PASSWORD)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['user'], 'operator')
+        self.assert_rate_limited(self.login('admin', PASSWORD))
+
+    def test_global_limit_expires_at_the_sliding_window_boundary(self):
+        with patch.object(server, 'time', wraps=time) as clock:
+            clock.monotonic.return_value = 100
+            for address in (self.SOURCE_A, self.SOURCE_B):
+                for index in range(20):
+                    self.assertEqual(self.login(f'missing-{index}', address=address).status_code, 401)
+            clock.monotonic.return_value = 159.9
+            self.assert_rate_limited(self.login('admin', PASSWORD, address='192.0.2.30'))
+            clock.monotonic.return_value = 160
+            self.assertEqual(self.login('admin', PASSWORD, address='192.0.2.30').status_code, 200)
+
+    def test_sub_user_five_minute_lock_still_applies(self):
+        self.platform.add_user({'name': 'operator', 'role': 'sub_user', 'password': PASSWORD})
+        for _ in range(5):
+            self.assertEqual(self.login('operator').status_code, 401)
+        response = self.login('operator', PASSWORD, address=self.SOURCE_B)
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()['code'], 'ACCOUNT_LOCKED')
 
 
 class OtaApiTest(unittest.TestCase):
@@ -543,14 +681,33 @@ class OtaMultipartTest(unittest.TestCase):
             OtaGateway('http://example.com', 'unused')
 
     def test_https_context_keeps_trust_checks_but_allows_non_strict_ca_profiles(self):
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.verify_flags |= ssl.VERIFY_X509_STRICT
-        with patch('ota_proxy.ssl.create_default_context', return_value=context):
-            gateway = OtaGateway('https://example.com', 'unused')
-        self.assertIs(gateway.ssl_context, context)
-        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-        self.assertTrue(context.check_hostname)
-        self.assertEqual(context.verify_flags & ssl.VERIFY_X509_STRICT, 0)
+        for strict in (True, False):
+            with self.subTest(strict=strict), patch.dict(os.environ):
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                # Exercise both an interpreter without strict defaults and one with them.
+                strict_flag = ssl.VERIFY_X509_STRICT
+                if strict:
+                    context.verify_flags &= ~strict_flag
+                    os.environ.pop('OTA_TLS_X509_STRICT', None)
+                    warning_log = self.assertNoLogs('ota_proxy', level='WARNING')
+                else:
+                    context.verify_flags |= strict_flag
+                    os.environ['OTA_TLS_X509_STRICT'] = '0'
+                    warning_log = self.assertLogs('ota_proxy', level='WARNING')
+                other_flags = context.verify_flags & ~strict_flag
+                with patch('ota_proxy.ssl.create_default_context', return_value=context) as create_context:
+                    with warning_log as messages:
+                        gateway = OtaGateway('https://example.com', 'unused', 'site-ca.crt')
+                create_context.assert_called_once_with(cafile='site-ca.crt')
+                self.assertIs(gateway.ssl_context, context)
+                self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+                self.assertTrue(context.check_hostname)
+                self.assertEqual(context.verify_flags & ~strict_flag, other_flags)
+                self.assertEqual(bool(context.verify_flags & strict_flag), strict)
+                if not strict:
+                    self.assertEqual(messages.output, [
+                        'WARNING:ota_proxy:OTA_TLS_X509_STRICT=0 disables strict X.509 checks for OTA HTTPS',
+                    ])
 
     def test_service_token_file_allows_trailing_newline_but_rejects_internal_whitespace(self):
         with tempfile.TemporaryDirectory() as directory:
