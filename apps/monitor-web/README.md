@@ -4,6 +4,8 @@
 
 `@revc/monitor-web` 是 RevC 网关的登录式监控台：展示采集端点和继电器状态，提供历史曲线、设备管理、规则链，以及应用 OTA 的本地预检、发布、激活和状态查询界面。
 
+趋势图使用控制台进程中的内存窗口。配置 PostgreSQL 后，已持久化的样本可供运维查询。重启后网页曲线从新采样开始。写队列满时可能丢失尚未入库的样本。
+
 相关文档：[项目使用说明书](../../docs/项目使用说明书.md) · [部署说明书](../../docs/部署说明书.md) · [项目设计文档](../../docs/项目设计文档.md) · [文档索引](../../docs/README.md)
 
 网页交付记录见 [网页端版本升级记录](../../docs/网页端版本升级记录.md)。
@@ -54,9 +56,11 @@ python apps/monitor-web/server.py
 | `POST /api/ota/releases/:release_id/activate` | 激活已发布版本 |
 | `GET /api/ota/active`、`/api/ota/activations/:id`、`/api/ota/releases/:id/reports` | 查询 active、激活和设备报告 |
 
-写操作要求登录会话、同源 Origin、有效 CSRF 头和可信 Host。浏览器不读取或保存 service token；token 文件只能由服务端读取。
+已登录的写操作要求可信 Host、同源 Origin 和有效 CSRF。登录与两步验证挑战使用各自的检查流程。管理员完成两步验证设置后可执行受保护写操作，OTA 读取与写入均限管理员。service token 由服务器从受限文件读取。
 
 ## 开发验证
+
+构建会重新生成 `performance-budget.md` 和 `performance-budget.json`。构建检查首屏 JS、CSS、图片、首屏合计与最大异步分块。异步分块总量目前作为统计项。
 
 从仓库根目录运行以下命令。网页构建包含 CSS 处理和性能预算校验。
 
@@ -74,7 +78,7 @@ npm run build -w @revc/monitor-web
 
 传感器历史由 `runtime.py` 的 `SensorHistoryStore` 使用有界队列异步写入 PostgreSQL `sensor_history`，按 `message_hash` 去重。`CONSOLE_HISTORY_DSN_FILE` 指向受限连接文件；数据库异常时记录日志并重试，不阻塞 MQTT 接收和页面服务。排查时检查服务日志、`sensor_history` 行数、端点分布和 PostgreSQL 连接，不在文档或工单中粘贴 DSN。
 
-OTA 预检失败时停止上传。发布只保存候选版本，激活只移动 active 指针，升级完成以设备报告的 `applied` 为准。超时或冲突后，用原 `activation_id` 查询。具体步骤见 [OTA 升级操作手册](../../docs/OTA升级操作手册.md)。
+OTA 预检失败时停止上传。发布保存候选版本，激活更新 active 指针。逐台核对目标版本的 `applied` 回报和有效遥测。超时或冲突后用原 `activation_id` 查询。详见 [OTA 升级操作手册](../../docs/OTA升级操作手册.md)。
 
 ## 许可证
 

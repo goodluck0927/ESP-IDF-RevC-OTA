@@ -10,6 +10,8 @@ Related documents: [OTA Upgrade Manual](../../docs/ota-upgrade-manual.en.md) · 
 
 Use Node.js 22.20 or later. Run the examples from the repository root in the same POSIX shell. Set the version and compatibility target to match the build. Supply the OTA service HTTPS origin and restricted token-file path. Keep the service token in the server-side operations environment.
 
+For an OTA service with a private CA, set `NODE_EXTRA_CA_CERTS` in the shell before starting the CLI. Point it at the approved PEM CA file. The CLI uses Node.js certificate and hostname verification.
+
 ```sh
 npm ci
 revc_origin='https://ota.example.invalid'

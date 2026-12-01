@@ -77,6 +77,8 @@ idf.py -C firmware/c3 -p COMy monitor
 
 启用 bootloader rollback 后，新启动的应用先保持 pending，只有应用完成自检并调用有效确认后才取消回滚。设备须在下载、校验、重启与确认后报告 `applied`。逐台核对回报和有效遥测，见 [OTA 升级操作手册](../../docs/OTA升级操作手册.md)。
 
+设备已联网却未开始 OTA 时，用维护 RPC `status.get` 检查时钟可信状态。按设计文档的 USB 维护会话检查 SNTP，或使用已认证的 `time.set` 授时，再核对 OTA 状态。相关流程见 [项目设计文档](../../docs/项目设计文档.md)。
+
 ## 主机测试
 
 从仓库根目录在 Windows PowerShell 中运行。准备 `PATH` 上可运行的 Python 3（命令名 `python`）及能编译并链接 Windows 可执行文件的主机 C17 编译器。该脚本依次查找有效的 `-Zig` 路径、有效的 `$env:HOST_CC` 路径，再从 `PATH` 查找 `zig.exe`、`gcc.exe`、`clang.exe`、`cc.exe`。Zig 通过 `zig cc` 调用，GCC 建议 8 或更新，GCC/Clang 使用 GNU 风格命令行参数。按本机获准的 PowerShell 脚本执行策略运行。

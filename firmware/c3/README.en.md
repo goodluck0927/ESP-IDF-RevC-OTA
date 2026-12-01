@@ -77,6 +77,8 @@ Active pointers are not interchangeable across layouts. Never perform direct App
 
 With bootloader rollback enabled, a newly booted application remains pending until it completes self-checks and confirms validity. The device must report `applied` after download, verification, reboot, and confirmation. Then check the report and fresh telemetry per device. See the [OTA Upgrade Manual](../../docs/ota-upgrade-manual.en.md).
 
+If a connected device does not start OTA, check clock trust using `status.get`. Follow the USB maintenance session procedure to check SNTP or set the clock with authenticated `time.set`, then check OTA again. [Project Design Document](../../docs/project-design.en.md)
+
 ## Host Tests
 
 Run from the repository root in Windows PowerShell. Install Python 3 available as `python` on `PATH`, plus a host C17 compiler that can compile and link a Windows executable. The script checks a valid `-Zig` path first, then a valid `$env:HOST_CC` path, then `zig.exe`, `gcc.exe`, `clang.exe`, and `cc.exe` on `PATH`, in that order. It invokes Zig as `zig cc` and passes GNU-style flags to GCC or Clang. Use GCC 8 or newer. Run with your approved local PowerShell execution policy.

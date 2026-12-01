@@ -69,6 +69,8 @@ Parsing failures throw `ContractError`. See [src/index.ts](./src/index.ts) for a
   activation 8192, report 16384 → `invalid_input` beyond. A single leading
   UTF-8 BOM is tolerated.
 
+An OTA device report requires `attempt_id`. `code` and `detail` can be omitted or set to `null`.
+
 ## Usage
 
 ```ts

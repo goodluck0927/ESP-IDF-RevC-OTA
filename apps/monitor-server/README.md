@@ -48,13 +48,13 @@ npm run dev:ota
 npm run start:ota -- --config /absolute/path/to/monitor-server.json
 ```
 
-生产模式要求 TLS。systemd 单元、回退与配置 `mqtt_config_file` 前所需的 MQTT.js 安装见[部署说明书](../../docs/部署说明书.md)。
+生产使用 Node.js `>=22.20.0` 和 TLS。`start:ota` 通过 `tsx` 启动，应保留开发依赖。systemd 单元、回退及 MQTT.js 安装见[部署说明书](../../docs/部署说明书.md)。
 
 ## HTTP 接口
 
 | 接口 | 用途 |
 | --- | --- |
-| `GET /healthz` | 健康检查 |
+| `GET /healthz` | 检查 OTA 服务响应及数据库 `SELECT 1`。MQTT、制品下载和网页需分别验收。 |
 | `POST /internal/v1/ota/releases` | 发布 manifest 与镜像 |
 | `POST /internal/v1/ota/releases/:release_id/activate` | 激活 |
 | `GET /internal/v1/ota/activations/:activation_id` | 查询激活结果 |
