@@ -1,6 +1,6 @@
 {
   "schema": "revc.performance-budget.v1",
-  "generatedAt": "2026-11-27T08:29:32.983Z",
+  "generatedAt": "2026-12-01T14:11:57.357Z",
   "budgets": {
     "initialJS": 112640,
     "initialCSS": 28672,
@@ -20,9 +20,9 @@
   "assets": {
     "initial": [
       {
-        "path": "assets/index-BBxvD-8r.js",
+        "path": "assets/index-CH2zwakE.js",
         "bytes": 112237,
-        "gzipBytes": 45224
+        "gzipBytes": 45222
       },
       {
         "path": "assets/index-CiQSs35l.css",
@@ -32,43 +32,43 @@
     ],
     "asyncChunks": [
       {
-        "path": "assets/VisionView-B-zGTWeN.js",
+        "path": "assets/VisionView-C32h1wT_.js",
         "bytes": 54007
       },
       {
-        "path": "assets/Dashboard-CaSuNeID.js",
+        "path": "assets/Dashboard-DGfGuGxz.js",
         "bytes": 39488
       },
       {
-        "path": "assets/OtaUpgrade-cQQohqRj.js",
+        "path": "assets/OtaUpgrade-CjXx-_4e.js",
         "bytes": 36371
       },
       {
-        "path": "assets/FieldOpsView-CG-41yt5.js",
+        "path": "assets/FieldOpsView-mD40oIWh.js",
         "bytes": 30691
       },
       {
-        "path": "assets/SceneView-JD4L3xYR.js",
+        "path": "assets/SceneView-CrN7Ivd3.js",
         "bytes": 28442
       },
       {
-        "path": "assets/SystemView-CYv-E95a.js",
+        "path": "assets/SystemView-7Wq53dkG.js",
         "bytes": 26761
       },
       {
-        "path": "assets/PlatformView-CRrXCres.js",
+        "path": "assets/PlatformView-lE7z3eg8.js",
         "bytes": 21850
       },
       {
-        "path": "assets/OperationsView-CIKhapWc.js",
+        "path": "assets/OperationsView-CJd_xD2C.js",
         "bytes": 20252
       },
       {
-        "path": "assets/UserManagement-5uGEkgEG.js",
+        "path": "assets/UserManagement-DCiATksv.js",
         "bytes": 19148
       },
       {
-        "path": "assets/AccountView-C1qBYUvj.js",
+        "path": "assets/AccountView-CTk7i9vr.js",
         "bytes": 17269
       },
       {
@@ -76,27 +76,27 @@
         "bytes": 16664
       },
       {
-        "path": "assets/AnalysisView-BwQLw4Za.js",
+        "path": "assets/AnalysisView-dy_q_kub.js",
         "bytes": 15047
       },
       {
-        "path": "assets/ReportView-BVxg8SXt.js",
+        "path": "assets/ReportView-Bd5Ag1JS.js",
         "bytes": 14404
       },
       {
-        "path": "assets/RuleChain-Cqa9lVwT.js",
+        "path": "assets/RuleChain-DDosAbkf.js",
         "bytes": 14197
       },
       {
-        "path": "assets/EnvironmentTrend-xjCyaaDv.js",
+        "path": "assets/EnvironmentTrend-CUMSrBUO.js",
         "bytes": 14126
       },
       {
-        "path": "assets/ObservabilityPanel-Dl3V0OH8.js",
+        "path": "assets/ObservabilityPanel-W3XijPwX.js",
         "bytes": 11737
       },
       {
-        "path": "assets/NotifyView-CQReUMYw.js",
+        "path": "assets/NotifyView-BFoT1VLc.js",
         "bytes": 9882
       },
       {
@@ -104,23 +104,23 @@
         "bytes": 9735
       },
       {
-        "path": "assets/DeviceView-Fl6CJLgn.js",
+        "path": "assets/DeviceView-DzapRVx8.js",
         "bytes": 8802
       },
       {
-        "path": "assets/WorkspaceDrawer-DKt7z1HB.js",
+        "path": "assets/WorkspaceDrawer-CjH7hagC.js",
         "bytes": 8289
       },
       {
-        "path": "assets/NotificationCenter-CyLeXb22.js",
+        "path": "assets/NotificationCenter-o5Eg3-lw.js",
         "bytes": 8081
       },
       {
-        "path": "assets/RegionMap-BOF3-W-j.js",
+        "path": "assets/RegionMap-CNHjxstw.js",
         "bytes": 8073
       },
       {
-        "path": "assets/scene-editor-CDUbIkYk.js",
+        "path": "assets/scene-editor-0lKUSGfq.js",
         "bytes": 7431
       },
       {
@@ -152,7 +152,7 @@
         "bytes": 4492
       },
       {
-        "path": "assets/CommandPalette-BWCOQ0-a.js",
+        "path": "assets/CommandPalette-CDH_Lkrr.js",
         "bytes": 4333
       },
       {
@@ -196,7 +196,7 @@
         "bytes": 3068
       },
       {
-        "path": "assets/LoginView-CuOg2jiy.js",
+        "path": "assets/LoginView-BH-hB9Yi.js",
         "bytes": 3045
       },
       {
@@ -208,7 +208,7 @@
         "bytes": 2963
       },
       {
-        "path": "assets/DeviceDetailPanel-CuCq3iRj.js",
+        "path": "assets/DeviceDetailPanel-B5ZKtDI_.js",
         "bytes": 2743
       },
       {
@@ -216,11 +216,11 @@
         "bytes": 2703
       },
       {
-        "path": "assets/UiIcon.vue_vue_type_script_setup_true_lang-DeMUzYC7.js",
+        "path": "assets/UiIcon.vue_vue_type_script_setup_true_lang-ByiDTcia.js",
         "bytes": 2657
       },
       {
-        "path": "assets/WorkspaceTabs-DWMLI2AT.js",
+        "path": "assets/WorkspaceTabs-CpPfVe7Q.js",
         "bytes": 2604
       },
       {
@@ -248,7 +248,7 @@
         "bytes": 1573
       },
       {
-        "path": "assets/scene-execution-timeline-DT7hXYM1.js",
+        "path": "assets/scene-execution-timeline-BkF7VOML.js",
         "bytes": 1517
       },
       {
@@ -268,11 +268,11 @@
         "bytes": 1351
       },
       {
-        "path": "assets/WorkspaceFrame-R8o8fjIe.js",
+        "path": "assets/WorkspaceFrame-Cjomz9-i.js",
         "bytes": 1282
       },
       {
-        "path": "assets/command-targets-DkxRRHDe.js",
+        "path": "assets/command-targets-BeBqkSC1.js",
         "bytes": 1186
       },
       {
@@ -280,7 +280,7 @@
         "bytes": 1147
       },
       {
-        "path": "assets/ReconnectHint-DHgFkasL.js",
+        "path": "assets/ReconnectHint-DKUW15Oa.js",
         "bytes": 660
       },
       {

@@ -225,7 +225,7 @@ def register_vision_api(app, runtime, platform, directory):
     @app.get('/api/r7/vision/cameras/<camera_id>/stream')
     def r7_vision_camera_stream(camera_id):
         def task(scope, account):
-            camera = store.find('cameras', camera_id, scope)
+            camera = store.get_camera(scope, camera_id)
             if not camera.get('enabled', True):
                 return {'available': False, 'reason': '摄像头已停用，请先在设备配置中启用。'}
             if preview.source(camera_id):

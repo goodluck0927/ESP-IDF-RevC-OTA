@@ -66,13 +66,13 @@ Write-Host (Join-Path $env:CONSOLE_STATE_DIR 'admin.password')
 | From → To | Example address | Purpose |
 | --- | --- | --- |
 | Browser → Web host | `https://<web-host>/` | nginx redirects `80` to `443`, serves static files, and proxies `/api/`. The browser uses the web certificate's trust chain. |
-| Web host → Monitoring service host | `http://<monitor-private-ip>:5173` | Python console backend. This example uses an isolated network and a firewall rule allowing only the web host to reach the port. |
+| Web host → Monitoring service host | `https://<monitor-host>:5443` | Use nginx on the monitoring host to terminate TLS. Python listens on `127.0.0.1:5173`. The firewall allows only the web host to reach the monitoring TLS port. |
 | Monitoring service host → OTA service host | `https://<ota-host>:8433` | Optional. Verify using the OTA CA. Allow the actual listening port from authorized clients. |
 | OTA service host → Database host | `<db-host>:5432` | Optional PostgreSQL storage. Cross-host connections verify TLS and the server name. See the [PostgreSQL setup and recovery](#postgresql). |
 | Monitoring service host → GPU inference host | `https://<gpu-host>:8765/predict` | Optional lamp detection over mutual TLS. Camera RTSP settings reside on the monitoring service host. |
 | C3 gateway and telemetry receivers → EMQX | `mqtts://<mqtt-host>:8883` | Telemetry and status requests. For relay connections on an isolated network, see [EMQX MQTT deployment](#emqx-mqtt-deployment). |
 
-`server.py` serves HTTP. When the connection between the hosts requires encryption, deploy a trusted TLS reverse proxy on the monitoring service host and bind Python to loopback. Use the repository nginx template's HTTPS upstream on the web host. Set `proxy_ssl_name` to match the certificate, enable `proxy_ssl_server_name on` for DNS hostnames, and configure the CA file and `proxy_ssl_verify on`. The OTA service uses its own HTTPS trust chain. The example colocates the monitoring and OTA services. For separate hosts, follow Section 4.2 on the OTA service host and the other steps in Section 4 on the monitoring service host. Create `/opt/revc-app/current` separately on the OTA service host from the source archive and install its Node dependencies there. The OTA service only needs the source archive. Run the OTA and monitoring systemd commands in Section 4.3 on their respective hosts.
+The web host verifies the monitoring host certificate. The certificate must cover the upstream hostname configured on the web host. Retain HTTP between hosts only for an existing isolated deployment with restricted inbound access.
 
 Run the following from the repository root in a fresh shell on the Ubuntu build host. Use a clean checkout of the intended commit if the initial status check detects local changes. The repository nginx template uses reserved example hostnames. Package that template and set the actual hostnames during deployment. Package the source and `dist` from the same Git commit. Record the commit, release ID, and both SHA-256 hashes.
 
@@ -147,12 +147,14 @@ sudo install -d -m 0750 -o root -g revc-console /etc/revc-console
 sudo ln -s "$APP_RELEASE" /opt/revc-app/current
 ```
 
-Create `/etc/revc-console/console.env`, owned by root with mode `0600`. systemd loads it before Python starts. Set the first four lines and add the remaining ones to connect OTA. For `CONSOLE_HOSTS`, use the browser-facing hostname forwarded by nginx without the scheme or port.
+Create `/etc/revc-console/console.env`, owned by root with mode `0600`. systemd loads it before starting Python. Set `CONSOLE_HOSTS` to the browser-facing hostname that nginx forwards, without a scheme or port. Configure history and OTA as needed.
 
 ```ini
-CONSOLE_BIND=<monitor-private-ip>
+CONSOLE_BIND=127.0.0.1
 CONSOLE_PORT=5173
 CONSOLE_HOSTS=<web-host>
+CONSOLE_TRUST_PROXY_HEADERS=1
+CONSOLE_COOKIE_SECURE=1
 CONSOLE_STATE_DIR=/var/lib/revc-console
 CONSOLE_HISTORY_DSN_FILE=/var/lib/revc-console/history.url
 OTA_BASE_URL=https://<ota-host>:8433
@@ -160,6 +162,8 @@ OTA_SERVICE_TOKEN_FILE=/etc/revc-console/service.token
 OTA_CA_FILE=/etc/revc-console/ota-ca.crt
 OTA_TIMEOUT_SECONDS=30
 ```
+
+Both settings default to `0`, and only the value `1` enables either setting. The `1/1` values above are recommended for a verified TLS reverse proxy. Enable `CONSOLE_TRUST_PROXY_HEADERS` only after confirming that the trusted proxy is the only path to Python and overwrites `X-Forwarded-Proto`. The default Origin check uses the protocol received by Python. `CONSOLE_COOKIE_SECURE=1` adds `Secure` when issuing or clearing session and two-factor challenge cookies. A trusted `https` header also enables `Secure`. Keep both defaults for direct local HTTP.
 
 Use just the scheme, hostname, and port in `OTA_BASE_URL`. Grant `revc-console` read access to the token and CA files, including permission to traverse their parent directories. For site integration, store `sensors.json`, `devices.json`, and `rules.json` in the state directory. Relay profiles default to its `actuators/` subdirectory. Back up and preserve the state directory and permissions when reusing an existing deployment. Verify targets and actions before enabling rules against real devices.
 
@@ -256,6 +260,37 @@ sudo systemctl is-active revc-console.service
 
 The first start creates `/var/lib/revc-console/admin.password` and later starts reuse it. Retrieve it through a restricted channel. After signing in, enable two-step verification in account settings.
 
+### 4.4 Terminate TLS on the monitoring service host
+
+Use `CONSOLE_BIND=127.0.0.1`, `CONSOLE_PORT=5173`, and both security settings at `1` as shown in Section 4.1. For an existing service, run `sudo systemctl restart revc-console.service` during the maintenance window. Use `sudo ss -ltnp 'sport = :5173'` to confirm that Python listens only on loopback.
+
+Install the nginx site from the [repository template](../deploy/hosts/monitor/nginx-revc-console.conf). Place the monitoring host certificate chain `monitor-fullchain.pem` and private key `monitor-key.pem` in the current directory. Replace the three sample values with your private addresses and certificate hostname. Run these commands on the monitoring host when enabling the site for the first time. Allow inbound `5443/tcp` from the web host only.
+
+```sh
+MONITOR_PRIVATE_IP=192.0.2.10
+WEB_PRIVATE_IP=192.0.2.20
+MONITOR_NAME=monitor.example.invalid
+sudo install -d -m 0750 /etc/nginx/revc-console-tls
+sudo install -m 0644 ./monitor-fullchain.pem /etc/nginx/revc-console-tls/server.crt
+sudo install -m 0600 ./monitor-key.pem /etc/nginx/revc-console-tls/server.key
+sed -e "s/192\.0\.2\.10/$MONITOR_PRIVATE_IP/g" \
+    -e "s/192\.0\.2\.20/$WEB_PRIVATE_IP/g" \
+    -e "s/monitor\.example\.invalid/$MONITOR_NAME/g" \
+    /opt/revc-app/current/deploy/hosts/monitor/nginx-revc-console.conf \
+  | sudo tee /etc/nginx/sites-available/revc-console-tls.conf >/dev/null
+sudo ln -s /etc/nginx/sites-available/revc-console-tls.conf /etc/nginx/sites-enabled/revc-console-tls.conf
+sudo nginx -t && sudo systemctl enable --now nginx && sudo systemctl reload nginx
+```
+
+Before applying the web host configuration in Section 5, install the monitoring service CA on the web host as `/etc/nginx/revc-console-ca.crt`. Run this check from the web host. The anonymous session endpoint should return `{"user":null}`.
+
+```sh
+MONITOR_NAME=monitor.example.invalid
+WEB_NAME=web.example.invalid
+curl --fail --cacert /etc/nginx/revc-console-ca.crt \
+  -H "Host: $WEB_NAME" "https://$MONITOR_NAME:5443/api/session"
+```
+
 ## 5. Install static files and nginx on the web host
 
 ```sh
@@ -269,7 +304,7 @@ sudo ln -s "$WEB_RELEASE" /opt/revc-web/current
 Use `$WEB_RELEASE/nginx-revc-web.conf` from the static archive as a starting point. The archive contains the [repository template](../deploy/hosts/frontend/nginx-revc-web.conf), which uses example hostnames. Save it to `/etc/nginx/sites-available/revc-web.conf`.
 
 1. Replace `web.example.invalid` throughout the template with the web hostname, including `server_name`, the `308` redirect destination, and the forwarded `Host`. Set `root` to `/opt/revc-web/current/dist` and point the SSL directives to your certificate chain and private key.
-2. For HTTP over the isolated network, replace the entire `location /api/` with the block below. If the monitoring service host has an HTTPS reverse proxy, keep the template's HTTPS upstream and verification directives. Replace `monitor.example.invalid` with the approved upstream hostname. Set the certificate name and CA as described in Section 3.
+2. When using the TLS example in Section 4.4, keep the HTTPS and verification directives. Set the `proxy_pass` upstream port to `5443` and use the name on the monitoring certificate for both `proxy_pass` and `proxy_ssl_name`. For an existing isolated HTTP deployment, use the `location /api/` block below, set `CONSOLE_BIND` to the monitoring host’s private IP, and verify that only the web host can reach `5173/tcp` before enabling proxy header trust.
 3. Retain `404` for missing `/assets/` files, `no-store` for HTML, and the template's security headers. Enable the site on first install and resolve any duplicate `default_server` declarations. Run `nginx -t` before enabling or reloading the service.
 
 ```nginx
@@ -303,6 +338,7 @@ curl --cacert /path/to/web-ca.pem -si 'https://<web-host>/api/dashboard'
 
 - [ ] Expect a `308` or `301` redirect to the current HTTPS entry, followed by `200`, `200` with `{"user":null}`, and `401`. Pick a JS and CSS URL from the actual home page and verify that each returns `200` and the expected content type.
 - [ ] Check `systemctl is-active` and `systemctl is-enabled` on the corresponding host for `nginx`, `revc-console.service`, and `revc-ota.service` if installed here. Direct connections to the console port from unauthorized sources should fail.
+- [ ] Sign in over HTTPS with an authorized test account. In the browser developer tools Network panel, verify that the login response `Set-Cookie` includes `Secure`. With two-factor authentication enabled, check the challenge cookie after password login and the session cookie after verification. Record only the attributes checked.
 - [ ] Sign in and switch among overview, live monitoring, analytics, and system management. Check at phone width, refresh, use browser Back and Forward, and check new and already-open tabs. For empty state, verify that no devices are shown. With authorized test data, check readings and device status. Use a signed-out browser to check that protected views prompt for login.
 - [ ] If OTA is connected, use its CA on the monitoring service host to check `200` for health and `401` for the device manifest without a token. As an administrator in the browser, query `/api/ota/active` for a valid compatibility target. Use known IDs for read-only checks of `/api/ota/activations/<activation_id>` and `/api/ota/releases/<release_id>/reports`. On a new install, perform the checks for which records are available. An empty list or active result is valid when there is no matching record.
 

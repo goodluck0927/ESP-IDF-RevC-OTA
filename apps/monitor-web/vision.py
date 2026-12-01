@@ -22,6 +22,7 @@ import math
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import accounts
@@ -128,6 +129,37 @@ def public(item):
     return deepcopy(item)
 
 
+def has_userinfo(parts):
+    return parts.username is not None or parts.password is not None
+
+
+def camera_url(value):
+    url = text(value, 400)
+    credentials_hint = '摄像头取流凭据仅写入 VM2 私有 preview-sources.json'
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise ValueError('摄像头视频地址格式无效。' + credentials_hint) from None
+    if has_userinfo(parts):
+        raise ValueError(credentials_hint)
+    return url
+
+
+def public_camera(camera):
+    result = public(camera)
+    url = result.get('url')
+    if isinstance(url, str) and url:
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            result['url'] = '***'  # Do not echo a malformed legacy authority.
+        else:
+            if has_userinfo(parts):
+                host = parts.netloc.rsplit('@', 1)[1]
+                result['url'] = parts._replace(netloc='***@' + host).geturl()
+    return result
+
+
 class VisionStore:
     """视觉智能的本机状态：摄像头、模型资产、视觉事件与复核记录。"""
 
@@ -216,17 +248,17 @@ class VisionStore:
     def list_cameras(self, scope):
         """按账户范围列出摄像头。"""
         rows = sorted(self.visible('cameras', scope), key=lambda item: item.get('createdAt', 0))
-        return [public(item) for item in rows]
+        return [public_camera(item) for item in rows]
 
     def get_camera(self, scope, camera_id):
-        return public(self.find('cameras', camera_id, scope))
+        return public_camera(self.find('cameras', camera_id, scope))
 
     def add_camera(self, scope, payload):
         """登记摄像头：协议、时序、录像策略逐项校验。"""
         if not isinstance(payload, dict):
             raise ValueError('摄像头参数格式无效')
         protocol = choice(payload.get('protocol'), CAMERA_PROTOCOLS, '摄像头协议', 'rtsp')
-        url = text(payload.get('url'), 400)
+        url = camera_url(payload.get('url'))
         if protocol in ('rtsp', 'onvif', 'lan') and not url:
             raise ValueError('该协议需要填写视频地址')
         camera = {
@@ -267,14 +299,22 @@ class VisionStore:
             self.data['cameras'].append(camera)
             self.save('cameras')
         self.audit(scope, 'vision_camera_create', camera['id'])
-        return public(camera)
+        return public_camera(camera)
 
     def update_camera(self, scope, camera_id, payload):
         """局部更新摄像头：只允许改登记信息与运行状态字段。"""
         if not isinstance(payload, dict):
             raise ValueError('摄像头参数格式无效')
-        camera = self.find('cameras', camera_id, scope)
         with self.lock:
+            camera = self.find('cameras', camera_id, scope)
+            protocol = camera['protocol']
+            url = camera['url']
+            if 'protocol' in payload:
+                protocol = choice(payload.get('protocol'), CAMERA_PROTOCOLS, '摄像头协议')
+            if 'url' in payload:
+                url = camera_url(payload.get('url'))
+            if protocol in ('rtsp', 'onvif', 'lan') and not url:
+                raise ValueError('该协议需要填写视频地址')
             if 'name' in payload:
                 camera['name'] = text(payload.get('name'), 80, True)
             if 'regionId' in payload:
@@ -282,9 +322,9 @@ class VisionStore:
             if 'siteId' in payload:
                 camera['siteId'] = text(payload.get('siteId'), 64)
             if 'protocol' in payload:
-                camera['protocol'] = choice(payload.get('protocol'), CAMERA_PROTOCOLS, '摄像头协议')
+                camera['protocol'] = protocol
             if 'url' in payload:
-                camera['url'] = text(payload.get('url'), 400)
+                camera['url'] = url
             if 'channel' in payload:
                 camera['channel'] = integer(payload.get('channel'), '通道号', 1, 64)
             if 'width' in payload:
@@ -325,11 +365,9 @@ class VisionStore:
                 camera['lastFrameAt'] = integer(payload.get('lastFrameAt'), '最近取帧时间', 0, 9999999999999)
             if 'lastError' in payload:
                 camera['lastError'] = text(payload.get('lastError'), 300)
-            if camera['protocol'] in ('rtsp', 'onvif', 'lan') and not camera['url']:
-                raise ValueError('该协议需要填写视频地址')
             self.save('cameras')
         self.audit(scope, 'vision_camera_update', camera['id'])
-        return public(camera)
+        return public_camera(camera)
 
     def delete_camera(self, scope, camera_id, confirmed=False):
         """删除摄像头需二次确认；删除后历史事件保留但不再作为活动资源。"""

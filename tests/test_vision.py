@@ -294,6 +294,89 @@ class VisionApiTest(unittest.TestCase):
         self.assertTrue(ready['available'])
         self.assertEqual(ready['url'], 'rtsp://192.168.1.20/stream')
 
+    def test_camera_registration_rejects_url_userinfo(self):
+        endpoint = '/api/r7/vision/cameras'
+        for url in ('rtsp://u:p@cam.example.invalid/path', 'rtsp://u@cam.example.invalid/path',
+                    'rtsp://:p@cam.example.invalid/path', '//u:p@cam.example.invalid/path',
+                    'rtsp://@cam.example.invalid/path'):
+            with self.subTest(url=url):
+                response = self.request('post', endpoint, {'name': 'test', 'protocol': 'rtsp', 'url': url})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('摄像头取流凭据仅写入 VM2 私有 preview-sources.json', response.get_json()['error'])
+                self.assertNotIn('u:p', response.get_data(as_text=True))
+        self.assertEqual(self.client.get(endpoint).get_json()['total'], 0)
+        self.assertFalse((self.store.directory / 'vision-cameras.json').exists())
+
+    def test_camera_update_rejects_url_userinfo_without_mutating_state(self):
+        camera = self.create_camera()
+        endpoint = '/api/r7/vision/cameras/' + camera['id']
+        state = self.store.directory / 'vision-cameras.json'
+        before = state.read_bytes()
+        response = self.request('patch', endpoint, {
+            'name': 'must not be saved', 'url': 'rtsp://u:p@cam.example.invalid/path',
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('摄像头取流凭据仅写入 VM2 私有 preview-sources.json', response.get_json()['error'])
+        self.assertNotIn('u:p', response.get_data(as_text=True))
+        self.assertEqual(self.store.get_camera(ADMIN_SCOPE, camera['id']), camera)
+        self.assertEqual(state.read_bytes(), before)
+
+    def test_legacy_camera_userinfo_is_masked_in_camera_responses(self):
+        camera = self.create_camera()
+        camera_id = camera['id']
+        state = self.store.directory / 'vision-cameras.json'
+        legacy_url = 'rtsp://u:p@[2001:db8::1]:8554/path?profile=low'
+        masked = 'rtsp://***@[2001:db8::1]:8554/path?profile=low'
+        state.write_text(json.dumps([dict(camera, url=legacy_url)]), encoding='utf-8')
+        original = state.read_bytes()
+        self.store.load()
+
+        base = '/api/r7/vision/cameras'
+        endpoints = (
+            (base, lambda body: body['items'][0]),
+            ('/api/r7/vision/overview', lambda body: body['cameras'][0]),
+            (f'{base}/{camera_id}/stream', lambda body: body),
+        )
+        for endpoint, select in endpoints:
+            with self.subTest(endpoint=endpoint):
+                response = self.client.get(endpoint)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn('u:p', response.get_data(as_text=True))
+                self.assertEqual(select(response.get_json())['url'], masked)
+        self.assertEqual(state.read_bytes(), original)
+
+        for method, endpoint, body in (
+            ('patch', f'{base}/{camera_id}', {'name': 'renamed'}),
+            ('post', f'/api/r8/vision/cameras/{camera_id}/recording', {'recordingPolicy': 'event'}),
+        ):
+            with self.subTest(endpoint=endpoint):
+                response = self.request(method, endpoint, body)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn('u:p', response.get_data(as_text=True))
+                self.assertEqual(response.get_json()['url'], masked)
+                self.assertEqual(json.loads(state.read_text(encoding='utf-8'))[0]['url'], legacy_url)
+
+    def test_camera_url_without_userinfo_preserves_address_and_validation(self):
+        base = '/api/r7/vision/cameras'
+        url = 'rtsp://cam.example.invalid:8554/path@low?profile=x%40y'
+        camera = self.create_camera(url=url)
+        self.assertEqual(camera['url'], url)
+        self.assertEqual(self.client.get(base).get_json()['items'][0]['url'], url)
+        endpoint = f"{base}/{camera['id']}"
+        updated_url = 'rtsp://cam.example.invalid:8554/updated'
+        response = self.request('patch', endpoint, {'url': updated_url})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['url'], updated_url)
+        self.assertEqual(self.client.get(endpoint + '/stream').get_json()['url'], updated_url)
+        for protocol in ('rtsp', 'onvif', 'lan'):
+            with self.subTest(protocol=protocol):
+                response = self.request('post', base, {'name': 'test', 'protocol': protocol, 'url': ''})
+                self.assertEqual(response.status_code, 400)
+        for url in ('', 'rtsp://cam.example.invalid/' + 'x' * 401):
+            with self.subTest(length=len(url)):
+                self.assertEqual(self.request('patch', endpoint, {'url': url}).status_code, 400)
+        self.assertEqual(self.client.get(endpoint + '/stream').get_json()['url'], updated_url)
+
     def test_managed_camera_preview_keeps_rtsp_credentials_server_side(self):
         camera = self.create_camera(status='unknown')
         camera_url = '/api/r7/vision/cameras/' + camera['id']
