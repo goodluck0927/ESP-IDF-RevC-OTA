@@ -43,11 +43,11 @@ For broker installation, listeners, and topic permissions, see [EMQX MQTT deploy
 ## 3. Inspect trends and export reports
 
 1. Open **实时监控 → 历史曲线** for roughly the last ten minutes of readings collected during the current service run.
-2. Open **数据分析 → 趋势与异常** to select a longer time range, device, or metric. The available history depends on saved data. Gaps indicate missing readings.
+2. Open **数据分析 → 趋势与异常** (Trends and Anomalies) and select the time range and metric. The range changes the time axis. The charts use the samples in the console’s in-memory window. Blank regions indicate missing samples.
 3. For an anomaly, check the source endpoint and time. If the page links to rules for that metric, follow the link and verify the threshold, target, and previous acknowledgments.
 4. Open **数据分析 → 报表中心**, choose a time range and report contents, and export using an available format. Open the downloaded file and check the range, columns, and sample coverage.
 
-Charts use the in-memory service window and configured storage. If PostgreSQL sensor history is deployed, maintainers can inspect raw rows in `sensor_history`. When the database is temporarily unavailable, the page still opens and telemetry ingestion continues while a background thread retries writes. Page availability alone does not prove that every historical row has been persisted.
+With a PostgreSQL sensor history database configured, maintainers can query persisted samples in `sensor_history`. The current console trend UI does not read that table. Page service and live ingestion continue during a database outage. The writer retries with a bounded in-memory queue. Saturation or a service restart can lose samples that have yet to be stored.
 
 ## 4. Create an automation rule
 
@@ -66,7 +66,7 @@ Scenes group several actions. Check each target and action before the first test
 | --- | --- |
 | Review sites and regions | **平台总览**. Select a site or region you can access and verify the scope of the comparison and device list. |
 | Review energy, water, and health | **运营与维护 → 能耗与用水 / 设备健康度**. Usage figures are estimates based on runtime and configured ratings. Check coverage. Health reflects signals such as connectivity and acknowledgments. Calibration records save references and factors while ingestion continues to use raw readings. |
-| Test a site operations strategy or track a ticket | **运营与维护 → 温室策略 / 运维工单**. `温室策略` is the current demo tab name and can hold strategies for industrial, campus, road, laboratory, or other sites. Check conflicts, then simulate, publish, or roll back. Simulation sends no commands, and the current strategy has no background scheduler. Track tickets by owner, route, and status. |
+| Simulate greenhouse strategies and manage work orders | **运营与维护 → 温室策略 / 运维工单**. The strategy tab saves drafts, checks conflicts, simulates actions and publishes versions. Simulation previews actions. The current implementation has no background scheduler for greenhouse strategies. Maintainers can roll back a published version through the permission-protected API. Track work orders by assignee, route and status. |
 | Scan, take photos, and inspect a site | **现场作业**. Open the intended task or route, use **扫码记录** to check in against it, follow the required checkpoints, and enter a reason for skips. Attach evidence in **现场照片**, then review **巡检报告**. |
 | Check live video and detection events | **视觉智能 → 摄像头链路 / 视觉事件**. Check live video and inference separately using the steps below. Review the original frame and timestamp before confirming an event or marking a false or missed detection. |
 | Manage users and permissions | **用户管理** shows subordinate users, roles, and device ownership. **我的账户** lets you change your password or revoke a session. |
@@ -78,6 +78,8 @@ Scenes group several actions. Check each target and action before the first test
 1. In **视觉智能 → 摄像头链路 → 实时监控画面** (Vision → Camera Links → Live View), select a registered stream and check that frames continue to refresh. Main stream 101 is H.264 at 1920×1080 and 25 FPS. Substream 102 is H.264 at 704×576 and 25 FPS. Changing the preview changes the stream you see. Inference uses its own configured stream.
 2. In **灯泡识别** (Lamp Detection), check the camera, model version, inference message, and **最近画面** (Latest Frame), then compare both lamp states by number. The model detects lamps across the frame. Calibrated lamp positions assign device numbers. A state is confirmed after three consecutive consistent detections. A stale frame, missed detection, occlusion, conflicting detections, or a calibration mismatch should show **未知** (Unknown). Treat Unknown as unconfirmed.
 3. During field acceptance, record both off, lamp 1 only, lamp 2 only, and both on separately. For each case, match the physical lamps, latest frame, and displayed states at the same time. Also check occlusion and stream loss. Operate relays only with site authorization. Follow Section 2 to verify device reports and restore the initial state afterwards. Keep records redacted.
+
+4. If preview drops, keep it open and watch the reconnect indicator. Confirm preview recovery after new frames arrive and continue refreshing. A `401`, `403`, or `404` stops this retry loop. Check account access or stream configuration. Check inference recovery separately using the latest frame and inference status.
 
 See the [Web Changelog](web-changelog.en.md) for prior evidence and pending cases.
 

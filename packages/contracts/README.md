@@ -61,6 +61,8 @@
 - **输入上限。** JSON 文本上限：manifest 65536 字符、激活 8192、报告 16384；
   超出返回 `invalid_input`。允许开头一个 UTF-8 BOM。
 
+设备 OTA 报告必填 `attempt_id`。`code` 和 `detail` 可省略或传 `null`。
+
 ## 用法
 
 ```ts

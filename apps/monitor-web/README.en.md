@@ -4,6 +4,8 @@ Languages: [中文](./README.md) | **English**
 
 `@revc/monitor-web` is the authenticated RevC gateway console. It displays acquisition endpoints and relay state, provides history charts, device management, rule chains, and an application-OTA interface for local preflight, publishing, activation, and status queries.
 
+Trend charts use the console’s in-memory window. With PostgreSQL configured, persisted samples are available for operations queries. After a restart, the chart starts with fresh samples. Queue saturation can lose samples that have yet to be stored.
+
 Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · [Deployment Guide](../../docs/deployment-guide.en.md) · [Project Design](../../docs/project-design.en.md) · [Documentation Index](../../docs/README.md)
 
 See the [Web Changelog](../../docs/web-changelog.en.md) for releases and remaining verification.
@@ -54,9 +56,11 @@ This is the Flask entry point. Before starting, configure separate state and dev
 | `POST /api/ota/releases/:release_id/activate` | Activate a published release |
 | `GET /api/ota/active`, `/api/ota/activations/:id`, `/api/ota/releases/:id/reports` | Query active, activation, and device-report state |
 
-Write operations require a login session, same-origin request, valid CSRF header, and trusted Host. The browser never reads or stores the service token; only the server reads the token file.
+Signed-in writes require a trusted Host, same-origin Origin and valid CSRF. Login and two-step challenges use their own checks. Administrators must complete two-step setup for protected writes. OTA reads and writes require an administrator. The server reads the service token from a restricted file.
 
 ## Development checks
+
+The build regenerates `performance-budget.md` and `performance-budget.json`. It checks initial JS, CSS, images, total first load and the largest async chunk. The aggregate async size is reported as a metric.
 
 Run these commands from the repository root. The web build includes CSS processing and performance-budget checks.
 
@@ -74,7 +78,7 @@ Current delivery boundary: on 2026-11-27, 482 frontend tests, the production bui
 
 Sensor history is written asynchronously to PostgreSQL `sensor_history` by `SensorHistoryStore` in `runtime.py`, using a bounded queue and `message_hash` deduplication. `CONSOLE_HISTORY_DSN_FILE` points to a restricted connection file. Database failures are logged and retried without blocking MQTT intake or page service. To troubleshoot, check service logs, `sensor_history` row counts, endpoint distribution, and the PostgreSQL connection; never paste the DSN into documentation or tickets.
 
-Stop before upload if OTA preflight fails. Publication stores the candidate, activation moves the active pointer, and the device's `applied` report confirms the upgrade. After a timeout or conflict, query using the original `activation_id`. See the [OTA Upgrade Manual](../../docs/ota-upgrade-manual.en.md).
+Stop the upload if OTA preflight fails. Publication stores the candidate and activation updates the active pointer. Check the target version’s `applied` report and valid telemetry for each device. Query the original `activation_id` after a timeout or conflict. See the [OTA Upgrade Manual](../../docs/ota-upgrade-manual.en.md).
 
 ## License
 

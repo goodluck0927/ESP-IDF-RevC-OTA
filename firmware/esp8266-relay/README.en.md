@@ -34,7 +34,7 @@ Before flashing, keep a usable old binary, verify stable power, and record the d
 | --- | --- | --- |
 | Serial download fails | Download cable, power, GPIO0 boot state, serial port | Use a known cable/port; do not change the pin definition to work around wiring |
 | Wi-Fi or MQTT does not connect | Local SSID, credentials, broker address, and client ID in `config.h` | Keep credentials local; never commit them or paste them into a ticket |
-| A page command has no effect | Topic, `kind`, `target_device_id`, `session`, `command_id`, and sequence | Run serial `status`, then send a command matching the next sequence |
+| A page command has no effect | Topic, target, session, sequence and reply | Check the latest report and serial `status`. An exact replay of the last accepted command in the same session resends its report. Use the current session’s next sequence only for a confirmed new operation. |
 | `publish()` succeeds but the load does not act | Relay wiring, current capacity, actual GPIO level, relay sound | A local publish does not prove broker delivery or physical action |
 | Another board receives traffic | That board's `DEVICE_CHANNEL` and listener ACL | Disconnect the load, fix the isolated listener or topic, and retest |
 

@@ -4,6 +4,10 @@
 
 This log records console releases, checks performed, and open validation items. Confirm the running build in the target environment. See the [firmware changelog](version-changelog.en.md) for device updates.
 
+## December 1, 2026 · Documentation maintenance
+
+Reviewed chart history, greenhouse strategies, streaming reconnect and OTA acceptance against source baseline `cfe7603`. Updated deployment queries and module notes and added an English documentation index. The November 27 entry records the release and verification from that date.
+
 ## November 27, 2026 · Phone/tablet drawer navigation and sensor history
 
 - **Release identity (`5660e72`, merge baseline `52c252a`).** The feature commit was merged and pushed to remote `main` on GitCode. Theme colors, desktop layout, and in-page tabs remain unchanged. Phones and tablets hide the old horizontal top-level navigation and top-bar account button while retaining the brand area and the right-side workspace-navigation button.

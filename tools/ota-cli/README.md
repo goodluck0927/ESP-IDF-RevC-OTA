@@ -10,6 +10,8 @@
 
 使用 Node.js 22.20 或更新版本。在仓库根目录的同一 POSIX shell 中依次执行。按本次构建修改版本和兼容目标，填入 OTA 服务的 HTTPS origin 和受限令牌文件路径。令牌仅供服务端操作环境使用。
 
+OTA 服务使用私有 CA 时，在启动 CLI 的同一 shell 设置 `NODE_EXTRA_CA_CERTS`，指向获准使用的 PEM 格式 CA 文件。CLI 继续使用 Node.js 的证书和主机名校验。
+
 ```sh
 npm ci
 revc_origin='https://ota.example.invalid'

@@ -54,9 +54,9 @@ Responses include `no-store`, `nosniff`, and a strict CSP. The service logs no r
 
 ## Pre-deployment Checks and Rollback
 
-- Before deployment, confirm that the web host can reach the console service certificate hostname and port, the CA covers that hostname, and the status-page port does not conflict with the main console.
+- Before deployment, confirm that the web host can reach the OTA service certificate hostname and port, the CA covers that hostname, and the status-page port does not conflict with the main console.
 - If a browser shows this page instead of the main console, verify what nginx or the process manager actually serves; full business requires `apps/monitor-web/dist`.
-- If `/api/backend-health` returns `503`, check service logs, the console health endpoint, firewall rules, and the certificate chain. The page refreshes every 10 seconds and the proxy times out after 2 seconds.
+- If `/api/backend-health` returns `503`, check service logs, the OTA health endpoint, firewall rules, and the certificate chain. The page waits 10 seconds after each check. The proxy timeout is 2 seconds and the browser timeout is 5.5 seconds.
 - Record sanitized times, listen addresses, and response codes before rollback. Stop this status-page process and restore the previous static root or service configuration; do not delete the controlled CA file.
 
 ## Troubleshooting
@@ -64,7 +64,7 @@ Responses include `no-store`, `nosniff`, and a strict CSP. The service logs no r
 | Symptom | Likely cause | Action |
 | --- | --- | --- |
 | The page does not open | Wrong listen address, firewall block, or port conflict | Run `curl` on the web host and check listen/process state |
-| The page opens but says unavailable | Console unreachable, certificate/hostname mismatch, or unexpected response body | Check `/healthz`, CA coverage, and `data.status` |
+| The page opens but says unavailable | OTA service unreachable, certificate/hostname mismatch, or unexpected response body | Check `/healthz`, CA coverage, and `data.status` |
 | Login or business pages appear | The primary console is deployed, not this module | Verify the deployment target; do not treat this module as the primary console |
 | Static assets return 404 | Missing files or changed paths | Confirm the module directory is complete and restart the process |
 

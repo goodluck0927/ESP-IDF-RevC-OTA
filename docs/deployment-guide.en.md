@@ -4,7 +4,7 @@ Language / 语言 · [简体中文](部署说明书.md) · **English**
 
 Choose the **Windows local demo** to build and sign in to the console on one computer without devices. For shared access, choose the **Ubuntu team deployment**. The web host serves the web app over HTTPS and the monitoring service host runs the console backend. Connect an existing OTA authority or install one on the monitoring service host. Start with the read-only acceptance checks. For device updates, see the [OTA Upgrade Manual](ota-upgrade-manual.en.md).
 
-The current release dated 2026-11-27 includes the phone/tablet workspace drawer navigation and console sensor history. After deployment, check the page using Section 6, then check PostgreSQL `sensor_history` using Section 4.1. Version and verification boundaries are recorded in the [documentation index](README.md) and [web changelog](web-changelog.en.md).
+The November 27, 2026 feature release added the phone and tablet workspace drawer and sensor history writes. Use Section 6 to verify the page, static assets and services after deployment. Where the separate history store is enabled, verify PostgreSQL writes using Section 4.1.
 
 ## Deployment order
 
@@ -44,7 +44,8 @@ $env:ACTUATOR_PROFILE_DIR = Join-Path $demo 'actuators'
 $env:CONSOLE_BIND = '127.0.0.1'
 $env:CONSOLE_PORT = '5173'
 $env:CONSOLE_HOSTS = '127.0.0.1,localhost'
-Remove-Item Env:OTA_BASE_URL -ErrorAction SilentlyContinue
+# Clear external service settings inherited by this demo process.
+Remove-Item Env:OTA_BASE_URL, Env:CONSOLE_HISTORY_DSN_FILE, Env:CONSOLE_HISTORY_DSN -ErrorAction SilentlyContinue
 Write-Host (Join-Path $env:CONSOLE_STATE_DIR 'admin.password')
 & "$demo\venv\Scripts\python.exe" -B -u apps/monitor-web/server.py
 ```
@@ -170,14 +171,16 @@ OTA_TIMEOUT_SECONDS=30
 
 Use just the scheme, hostname, and port in `OTA_BASE_URL`. Grant `revc-console` read access to the token and CA files, including permission to traverse their parent directories. For site integration, store `sensors.json`, `devices.json`, and `rules.json` in the state directory. Relay profiles default to its `actuators/` subdirectory. Back up and preserve the state directory and permissions when reusing an existing deployment. Verify targets and actions before enabling rules against real devices.
 
-Optional sensor history uses a dedicated PostgreSQL account and database. Write its connection string to `history.url` in the state directory, owned by `revc-console` with mode `0600`, and point `CONSOLE_HISTORY_DSN_FILE` to it in `console.env`. The console creates and writes the `sensor_history` table automatically; if PostgreSQL is unavailable, ingestion continues while the background thread logs and retries. Inspect the history:
+Configure, verify and back up the sensor history database separately from the OTA database in Section 9. Store the history connection string in `history.url` (mode `0600`, readable by `revc-console`) and point `CONSOLE_HISTORY_DSN_FILE` to it. Give the writer a dedicated database or schema and the rights to create tables and insert rows there. The console creates `sensor_history` on its first batch of valid samples. Run these checks on the database host with an authorized account and replace `your_console_history_db` with the deployment’s database name. For remote queries, use a separate read-only role and a restricted connection configuration.
 
 ```sh
-sudo -u postgres psql -d <console-history-db> -P pager=off \
-  -c 'SELECT endpoint, illuminance, received_at FROM sensor_history ORDER BY id DESC LIMIT 20;'
-  -c 'SELECT endpoint, count(*) FROM sensor_history GROUP BY endpoint ORDER BY endpoint;'
+console_history_db=your_console_history_db
+sudo -u postgres psql -d "$console_history_db" -P pager=off \
+  -c 'SELECT endpoint, received_at, illuminance FROM sensor_history ORDER BY id DESC LIMIT 20;' \
+  -c 'SELECT endpoint, count(*), max(received_at) FROM sensor_history GROUP BY endpoint ORDER BY endpoint;'
 ```
 
+During valid sampling, compare live console updates with the advancing latest receipt time for each enabled endpoint. If the table is missing, first check that valid samples arrive, then inspect writer logs, connectivity, TLS and permissions. MQTT intake and the page continue during database outages. Failed batches are requeued when space is available in the 4,096-item in-memory queue. Saturation or a restart can leave permanent gaps. After recovery, check the latest receipt times and row counts by endpoint and record any gaps. The trend UI reads the in-memory window. Maintainers query longer periods in the database.
 ### 4.2 Install the OTA service (optional)
 
 If you have an OTA service, use its HTTPS address, CA, and authorized service token, then follow the read-only checks in Section 6. On first install, run `sudo adduser --system --group --no-create-home revc-ota` to create the system user and group. Create the configuration and data directories to match the templates.

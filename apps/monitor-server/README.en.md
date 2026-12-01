@@ -48,13 +48,13 @@ npm run dev:ota
 npm run start:ota -- --config /absolute/path/to/monitor-server.json
 ```
 
-Production mode requires TLS. Follow the deployment guide for the systemd unit, rollback and the optional MQTT.js installation before setting `mqtt_config_file`. [Deployment guide](../../docs/deployment-guide.en.md)
+Production uses Node.js `>=22.20.0` and TLS. Keep development dependencies because `start:ota` runs through `tsx`. See systemd, rollback and MQTT.js setup in the deployment guide. [Deployment Guide](../../docs/deployment-guide.en.md)
 
 ## HTTP API
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /healthz` | Health check |
+| `GET /healthz` | Checks the OTA service and its database with `SELECT 1`. Verify MQTT, artifact downloads and the web UI separately. |
 | `POST /internal/v1/ota/releases` | Publish manifest and image |
 | `POST /internal/v1/ota/releases/:release_id/activate` | Activate |
 | `GET /internal/v1/ota/activations/:activation_id` | Query activation result |

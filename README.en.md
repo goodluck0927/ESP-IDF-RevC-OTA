@@ -2,11 +2,11 @@
 
 [简体中文](README.md) · [LICENSE](LICENSE)
 
-The All-Domain IoT Device Inspection, Monitoring, and Remote Control System (RevC) serves industrial, campus, municipal-road, warehouse, laboratory, greenhouse, and custom sites. The system organizes objects as site → area → device and supports sensor readings, device status, history charts, alerts, field inspections, relay control, automation rules, camera lamp-state verification, and OTA publication. The baseline gateway collects data over RS485/Modbus RTU and reports through EMQX; the control side uses ESP8266 actuators; release and activation records can be stored in SQLite or PostgreSQL.
+The All-Domain IoT Device Monitoring and Remote Control System (RevC) serves industrial, campus, municipal-road, warehouse, laboratory, greenhouse, and custom sites. The system organizes objects as site → area → device and supports sensor readings, device status, history charts, alerts, field inspections, relay control, automation rules, camera lamp-state verification, and OTA publication. The baseline gateway collects data over RS485/Modbus RTU and reports through EMQX; the control side uses ESP8266 actuators; release and activation records can be stored in SQLite or PostgreSQL.
 
 "All-domain" means the same inspection, monitoring, control, and OTA workflow can be reused across industries. It does not imply that every device protocol or industry-specific algorithm is built in. Before adding industrial equipment, campus assets, or municipal-road facilities, confirm Modbus registers or conversion contracts, control-target permissions, visual-recognition targets, topics and credentials, alarm thresholds, and on-site acceptance criteria.
 
-Current feature baseline: the 2026-11-27 feature commit `5660e72` was introduced into GitCode `main` by merge commit `52c252a`. Phones and tablets use a right-side collapsible drawer; page tabs are merged into child entries. The console persists valid sensor samples asynchronously to PostgreSQL history storage, while page service and MQTT ingestion continue if the database is unavailable. Later documentation revisions do not change that functional conclusion.
+Documentation was reviewed on 2026-12-01 against GitCode `main` at source baseline `cfe7603`. Phones and tablets use the workspace drawer. When sensor history is configured, the console writes valid samples asynchronously to PostgreSQL. Consult the operations records for the current deployment and per-device firmware status.
 
 ## Start here
 
@@ -21,7 +21,7 @@ Current feature baseline: the 2026-11-27 feature commit `5660e72` was introduced
 | Look up hardware, protocols, and engineering acceptance criteria | [Project Design](docs/project-design.en.md) |
 | Migrate SQLite data or back up and restore PostgreSQL | [PostgreSQL setup and recovery](docs/deployment-guide.en.md#postgresql) |
 | Look up versions and deployment records | [C3 Firmware Changelog](docs/version-changelog.en.md) · [Web Changelog](docs/web-changelog.en.md) |
-| Browse all documentation and maintenance rules | [Documentation Index](docs/README.md) |
+| Browse all documentation and maintenance rules | [Documentation Index](docs/README.en.md) |
 
 ## Module Documentation
 
@@ -74,7 +74,7 @@ python -m unittest discover -s tests -p test_monitor_web.py
 
 - Do not place passwords, tokens, private keys, real addresses, device identifiers, complete firmware, or raw logs in the repository or documentation.
 - The browser neither reads nor stores the service token; write operations require a login session, same-origin requests, and CSRF protection.
-- Publishing only stores a candidate release, while activation only moves the active pointer. A device upgrade is complete only after the device reports `applied`.
+- Publication stores a candidate release and activation updates the active pointer. Accept each upgrade only after receiving an `applied` report for the target version and checking fresh, valid telemetry.
 - App OTA must match the chip, board, and partition layout. Never use a merged full-flash image.
 
 ## License

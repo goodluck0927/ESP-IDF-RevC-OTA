@@ -1,4 +1,4 @@
-# Project Design Document · All-Domain IoT Device Inspection, Monitoring, and Remote Control System
+# Project Design Document · All-Domain IoT Device Monitoring and Remote Control System
 
 Language / 语言：**English** · [简体中文](项目设计文档.md)
 
@@ -52,7 +52,7 @@ The main sections of this design document are:
 
 ## 1 Product Definition and Functional Scope
 
-The All-Domain IoT Device Inspection, Monitoring, and Remote Control System serves industrial and warehouse sites, campuses and buildings, municipal roads, laboratories, greenhouses, and custom sites. The system groups devices by site and area. Users can view devices, track alerts, perform field inspections, and configure telemetry endpoints, control targets, and rules according to their permissions.
+The All-Domain IoT Device Monitoring and Remote Control System serves industrial and warehouse sites, campuses and buildings, municipal roads, laboratories, greenhouses, and custom sites. The system groups devices by site and area. Users can view devices, track alerts, perform field inspections, and configure telemetry endpoints, control targets, and rules according to their permissions.
 
 | Scenario | Examples | Integration requirements |
 | --- | --- | --- |
@@ -552,7 +552,7 @@ For the same message_id, use the immutable sample hash in Section 6 to distingui
 
 ### 12.1 Console Sensor History Database
 
-The current `apps/monitor-web/runtime.py` also writes accepted valid sensor samples asynchronously to a dedicated PostgreSQL database in a `sensor_history` table. The table is deduplicated by a unique `message_hash` and stores endpoint, source, device, receive time, six numeric fields, and raw JSON. A background thread writes in batches so MQTT intake and page service are not blocked. The DSN may come only from a restricted file or runtime environment variable; the repository stores no real connection string.
+With dedicated PostgreSQL history configured, `apps/monitor-web/runtime.py` enqueues valid samples in a 4,096-item in-memory queue. The worker writes batches of up to 128 rows into `sensor_history` and deduplicates by `message_hash`, derived from endpoint, receipt time and canonical raw JSON. The worker attempts to requeue failed batches. Saturation or process restart can lose uncommitted samples. The trend UI reads the last ten minutes from memory, with up to 151 points per metric. Maintainers can query `sensor_history` separately.
 
 When PostgreSQL is unavailable, the writer retries samples in a bounded queue. If the queue is full it explicitly drops samples and logs the condition; it must never acknowledge persistence. This history database is for checking production arrivals and does not replace the main storage contract in Section 12 or promise no sample loss during a long database outage. Long-outage recovery, capacity growth, and a separate backup/restore rehearsal still require acceptance.
 
