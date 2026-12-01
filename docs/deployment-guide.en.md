@@ -74,7 +74,7 @@ Write-Host (Join-Path $env:CONSOLE_STATE_DIR 'admin.password')
 
 `server.py` serves HTTP. When the connection between the hosts requires encryption, deploy a trusted TLS reverse proxy on the monitoring service host and bind Python to loopback. Use the repository nginx template's HTTPS upstream on the web host. Set `proxy_ssl_name` to match the certificate, enable `proxy_ssl_server_name on` for DNS hostnames, and configure the CA file and `proxy_ssl_verify on`. The OTA service uses its own HTTPS trust chain. The example colocates the monitoring and OTA services. For separate hosts, follow Section 4.2 on the OTA service host and the other steps in Section 4 on the monitoring service host. Create `/opt/revc-app/current` separately on the OTA service host from the source archive and install its Node dependencies there. The OTA service only needs the source archive. Run the OTA and monitoring systemd commands in Section 4.3 on their respective hosts.
 
-Run the following from the repository root in a fresh shell on the Ubuntu build host. Use a clean checkout of the intended commit if the initial status check detects local changes. The nginx template generated below replaces site-specific hosts in the checkout copy with reserved example names. Package the source and `dist` from the same Git commit. Record the commit, release ID, and both SHA-256 hashes.
+Run the following from the repository root in a fresh shell on the Ubuntu build host. Use a clean checkout of the intended commit if the initial status check detects local changes. The repository nginx template uses reserved example hostnames. Package that template and set the actual hostnames during deployment. Package the source and `dist` from the same Git commit. Record the commit, release ID, and both SHA-256 hashes.
 
 ```sh
 set -eu
@@ -90,15 +90,7 @@ git rev-parse HEAD
 git archive --format=tar.gz --output="$PACKAGE_DIR/revc-code.tar.gz" HEAD -- \
   LICENSE package.json package-lock.json tsconfig.base.json apps packages tools config-templates deploy/hosts \
   ':(exclude)deploy/hosts/frontend/nginx-revc-web.conf'
-git show HEAD:deploy/hosts/frontend/nginx-revc-web.conf > "$PACKAGE_DIR/nginx-original.conf"
-sed -E \
-  -e 's@^([[:space:]]*(server_name|proxy_set_header Host) )[[:alnum:].:-]+;@\1web.example.invalid;@' \
-  -e 's@^( +return 308 https://)[^/;$]+@\1web.example.invalid@' \
-  -e 's@^( +proxy_pass https://)[^/;]+;@\1monitor.example.invalid:5173;@' \
-  -e 's@^( +proxy_ssl_name )[^;]+;@\1monitor.example.invalid;@' \
-  -e 's@^( +root )[^;]+;@\1/opt/revc-web/current/dist;@' \
-  "$PACKAGE_DIR/nginx-original.conf" > "$PACKAGE_DIR/nginx-revc-web.conf"
-rm "$PACKAGE_DIR/nginx-original.conf"
+git show HEAD:deploy/hosts/frontend/nginx-revc-web.conf > "$PACKAGE_DIR/nginx-revc-web.conf"
 if grep -Eq '([0-9]{1,3}\.){3}[0-9]{1,3}' "$PACKAGE_DIR/nginx-revc-web.conf"; then
   exit 1
 fi
@@ -274,7 +266,7 @@ sudo tar -xzf revc-web-dist.tar.gz -C "$WEB_RELEASE" --no-same-owner
 sudo ln -s "$WEB_RELEASE" /opt/revc-web/current
 ```
 
-Use `$WEB_RELEASE/nginx-revc-web.conf` from the static archive as a starting point. The [repository configuration](../deploy/hosts/frontend/nginx-revc-web.conf) is the input to the packaging step. Use the generated template in the archive. Save it to `/etc/nginx/sites-available/revc-web.conf`.
+Use `$WEB_RELEASE/nginx-revc-web.conf` from the static archive as a starting point. The archive contains the [repository template](../deploy/hosts/frontend/nginx-revc-web.conf), which uses example hostnames. Save it to `/etc/nginx/sites-available/revc-web.conf`.
 
 1. Replace `web.example.invalid` throughout the template with the web hostname, including `server_name`, the `308` redirect destination, and the forwarded `Host`. Set `root` to `/opt/revc-web/current/dist` and point the SSL directives to your certificate chain and private key.
 2. For HTTP over the isolated network, replace the entire `location /api/` with the block below. If the monitoring service host has an HTTPS reverse proxy, keep the template's HTTPS upstream and verification directives. Replace `monitor.example.invalid` with the approved upstream hostname. Set the certificate name and CA as described in Section 3.
@@ -300,7 +292,7 @@ sudo nginx -t && sudo systemctl enable --now nginx && sudo systemctl reload ngin
 
 ## 6. Ubuntu read-only acceptance checks
 
-Run these commands from a terminal that can reach the web host. Use the separate web and OTA CAs for their respective services. The browser must also trust the web certificate issuer.
+Run these commands from a terminal that can reach the web host. Use the separate web and OTA CAs for their respective services. The browser must also trust the web certificate issuer. If an old entry times out, check the web VM’s current IP and DNS record, then confirm that the certificate covers the current hostname or IP.
 
 ```sh
 curl -sSI 'http://<web-host>/'
@@ -309,7 +301,7 @@ curl --cacert /path/to/web-ca.pem -si 'https://<web-host>/api/session'
 curl --cacert /path/to/web-ca.pem -si 'https://<web-host>/api/dashboard'
 ```
 
-- [ ] Expect `308`, `200`, `200` with `{"user":null}`, and `401`, in that order. Pick a JS and CSS URL from the actual home page and verify that each returns `200` and the expected content type.
+- [ ] Expect a `308` or `301` redirect to the current HTTPS entry, followed by `200`, `200` with `{"user":null}`, and `401`. Pick a JS and CSS URL from the actual home page and verify that each returns `200` and the expected content type.
 - [ ] Check `systemctl is-active` and `systemctl is-enabled` on the corresponding host for `nginx`, `revc-console.service`, and `revc-ota.service` if installed here. Direct connections to the console port from unauthorized sources should fail.
 - [ ] Sign in and switch among overview, live monitoring, analytics, and system management. Check at phone width, refresh, use browser Back and Forward, and check new and already-open tabs. For empty state, verify that no devices are shown. With authorized test data, check readings and device status. Use a signed-out browser to check that protected views prompt for login.
 - [ ] If OTA is connected, use its CA on the monitoring service host to check `200` for health and `401` for the device manifest without a token. As an administrator in the browser, query `/api/ota/active` for a valid compatibility target. Use known IDs for read-only checks of `/api/ota/activations/<activation_id>` and `/api/ota/releases/<release_id>/reports`. On a new install, perform the checks for which records are available. An empty list or active result is valid when there is no matching record.
