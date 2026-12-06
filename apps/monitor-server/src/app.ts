@@ -13,14 +13,24 @@ import {
   assertCredentialsDistinct,
   authenticateDevice,
   buildDeviceIndex,
+  createFailureRateLimiter,
   createServiceAuth,
   looksLikePlaceholderToken,
+  sha256Hex,
   type DeviceIndex,
+  type FailureRateLimiter,
   type OtaServerDevice,
   type ServiceAuth,
 } from './auth.ts';
 import { OtaError } from './errors.ts';
-import { openDatabase } from './db.ts';
+import {
+  DEFAULT_RETENTION_DAYS,
+  isValidRetentionDays,
+  MAX_RETENTION_DAYS,
+  RETENTION_SWEEP_INTERVAL_MS,
+  openDatabase,
+  runRetentionSweep,
+} from './db.ts';
 import { asStorage, openPostgres, type Storage } from './storage.ts';
 import {
   MAX_ARTIFACT_BYTES,
@@ -52,6 +62,11 @@ export interface CreateOtaServerOptions {
   serviceToken: string;
   /** Registered devices (design §16.4 X-Device-Token). */
   devices: OtaServerDevice[];
+  /**
+   * M-4 retention: days of ota_reports / telemetry_messages history to keep
+   * (swept at startup and hourly). Defaults to 90; 1..36500.
+   */
+  retentionDays?: number;
   /** Optional Fastify construction options (TLS, logger). */
   serverOptions?: OtaServerFastifyOptions | undefined;
 }
@@ -65,6 +80,10 @@ export interface OtaServerRuntime {
 declare module 'fastify' {
   interface FastifyInstance {
     ota: OtaServerRuntime;
+  }
+  interface FastifyRequest {
+    /** Authenticated device, set once by the requireDeviceAuth preHandler (L-S6). */
+    otaDevice?: OtaServerDevice | undefined;
   }
 }
 
@@ -117,6 +136,9 @@ function validateLibraryOptions(options: CreateOtaServerOptions): void {
     (!Number.isSafeInteger(maxSendFragment) || maxSendFragment < 512 || maxSendFragment > 16384)
   ) {
     problems.push('serverOptions.https.maxSendFragment must be an integer between 512 and 16384');
+  }
+  if (options.retentionDays !== undefined && !isValidRetentionDays(options.retentionDays)) {
+    problems.push(`retentionDays must be an integer between 1 and ${MAX_RETENTION_DAYS}`);
   }
   if (problems.length > 0) {
     throw new Error(`createOtaServer: invalid options:\n- ${problems.join('\n- ')}`);
@@ -171,6 +193,32 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
     devices: options.devices.slice(),
   });
 
+  // M-4 retention: prune the append-only tables at startup and then hourly.
+  // The timer is unref'd so it never keeps a closing process alive, and the
+  // sweep is best-effort: a failure is logged and retried on the next tick,
+  // never propagated into request handling.
+  const retentionDays = options.retentionDays ?? DEFAULT_RETENTION_DAYS;
+  let retentionStopped = false;
+  const sweepRetention = async (): Promise<void> => {
+    if (retentionStopped || !db.open) return;
+    try {
+      const result = await runRetentionSweep(db, { retentionDays });
+      if (result.otaReportsDeleted > 0 || result.telemetryMessagesDeleted > 0) {
+        app.log.info({ ...result, retentionDays }, 'retention sweep pruned old rows');
+      }
+    } catch (err) {
+      app.log.warn(
+        { err: err instanceof Error ? { name: err.name, message: err.message } : String(err), retentionDays },
+        'retention sweep failed; will retry on the next interval',
+      );
+    }
+  };
+  void sweepRetention();
+  const retentionTimer = setInterval(() => {
+    void sweepRetention();
+  }, RETENTION_SWEEP_INTERVAL_MS);
+  retentionTimer.unref();
+
   app.addHook('onRequest', async (request: FastifyRequest) => {
     assignRequestId(request);
   });
@@ -189,8 +237,61 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
   const requireServiceAuth = async (request: FastifyRequest): Promise<void> => {
     serviceAuth.authenticate(request);
   };
+
+  // M-2: rate-limit device-auth failures per (source, claimed device id) and
+  // log every rejection as a structured warn line (tokens are never logged —
+  // only the claimed device id, source and closed outcome codes).
+  const deviceAuthFailures: FailureRateLimiter = createFailureRateLimiter();
+  const claimedDeviceId = (request: FastifyRequest): string | null => {
+    const fromQuery = (request.query as Record<string, unknown> | null | undefined)?.['device_id'];
+    if (typeof fromQuery === 'string' && fromQuery.length > 0) return fromQuery;
+    const body = request.body;
+    if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
+      const fromBody = (body as Record<string, unknown>)['device_id'];
+      if (typeof fromBody === 'string' && fromBody.length > 0) return fromBody;
+    }
+    return null;
+  };
   const requireDeviceAuth = async (request: FastifyRequest): Promise<void> => {
-    authenticateDevice(deviceIndex, request);
+    // Hash the attacker-controlled claim: the limiter key must stay bounded
+    // no matter how long the supplied device_id string is.
+    const claim = claimedDeviceId(request);
+    const limiterKey = `${request.ip}|${claim === null ? '-' : sha256Hex(claim)}`;
+    if (deviceAuthFailures.isBlocked(limiterKey)) {
+      request.log.warn(
+        { requestId: request.requestId, source: request.ip, claimed_device_id: claim, code: 'RATE_LIMITED' },
+        'device authentication rejected: failure budget exhausted',
+      );
+      throw new OtaError(429, 'RATE_LIMITED', 'too many failed device authentication attempts; retry later', {
+        retry_after_ms: deviceAuthFailures.retryAfterMs(limiterKey),
+      });
+    }
+    try {
+      // L-S6: authenticate exactly once here and stash the device on the
+      // request; the route handlers read it instead of re-authenticating.
+      request.otaDevice = authenticateDevice(deviceIndex, request);
+    } catch (err) {
+      deviceAuthFailures.recordFailure(limiterKey);
+      request.log.warn(
+        {
+          requestId: request.requestId,
+          source: request.ip,
+          claimed_device_id: claim,
+          code: err instanceof OtaError ? err.code : 'UNKNOWN',
+        },
+        'device authentication failed',
+      );
+      throw err;
+    }
+    deviceAuthFailures.reset(limiterKey);
+  };
+  const deviceFromRequest = (request: FastifyRequest): OtaServerDevice => {
+    const device = request.otaDevice;
+    if (device === undefined) {
+      // Unreachable for routes behind requireDeviceAuth.
+      throw new OtaError(500, 'INTERNAL', 'authenticated device context missing', {});
+    }
+    return device;
   };
 
   app.get('/healthz', async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -317,7 +418,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
     '/device/v1/ota/manifest',
     { preHandler: requireDeviceAuth },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const device = authenticateDevice(deviceIndex, request);
+      const device = deviceFromRequest(request);
       const q = request.query as Record<string, string | undefined>;
       for (const key of ['device_id', 'chip', 'board_id', 'partition_layout'] as const) {
         if (typeof q[key] !== 'string' || (q[key] as string).length === 0) {
@@ -345,7 +446,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
     '/device/v1/ota/files/:release_id/:filename',
     { preHandler: requireDeviceAuth },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const device = authenticateDevice(deviceIndex, request);
+      const device = deviceFromRequest(request);
       const params = request.params as { release_id?: string; filename?: string };
       const releaseId = params['release_id'];
       const filename = params['filename'];
@@ -364,7 +465,7 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
     '/device/v1/ota/reports',
     { preHandler: requireDeviceAuth },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const device = authenticateDevice(deviceIndex, request);
+      const device = deviceFromRequest(request);
       const result = await appendDeviceReport(db, device, request.body, request.requestId);
       return sendOk(reply, 200, result);
     },
@@ -374,6 +475,8 @@ export async function createOtaServer(options: CreateOtaServerOptions): Promise<
   app.setNotFoundHandler(otaNotFoundHandler);
 
   app.addHook('onClose', async () => {
+    retentionStopped = true;
+    clearInterval(retentionTimer);
     if (db.open) {
       await db.close();
     }

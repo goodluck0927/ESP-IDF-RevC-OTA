@@ -5,8 +5,9 @@
  * when no newer application is available. Optional config_schema /
  * bootstrap_version parameters give an early, explicit 422 compatibility
  * rejection instead of a pointless download. Reports are append-only and
- * idempotent per (attempt_id, status); a late progress report can never
- * overwrite a terminal result.
+ * idempotent per (device_id, attempt_id, status) — attempt ids are
+ * device-local (firmware boot_id-seq), so uniqueness is scoped per device;
+ * a late progress report can never overwrite a terminal result.
  */
 import fs from 'node:fs';
 import type { FastifyReply } from 'fastify';
@@ -181,6 +182,9 @@ export async function serveDeviceArtifact(
   reply
     .code(200)
     .header('content-type', 'application/octet-stream')
+    // L-S2: firmware artifacts are opaque bytes; forbid any content-type
+    // sniffing that could reinterpret them in a browser context.
+    .header('x-content-type-options', 'nosniff')
     .header('content-length', release.size)
     .header('x-artifact-sha256', release.sha256)
     .header('cache-control', 'no-store')
@@ -228,9 +232,12 @@ export async function appendDeviceReport(
   }
 
   const insert = async (tx: StorageReader): Promise<ReportReply> => {
+    // L-S3: attempt ids are device-local identifiers (firmware boot_id-seq),
+    // so every uniqueness/terminal lookup is scoped to the authenticated device.
     const duplicate = await getDuplicateReport(tx, report);
     const terminal = await tx.get<{ status: string }>(
-      "SELECT status FROM ota_reports WHERE attempt_id = ? AND status IN ('applied', 'failed', 'rolled_back') ORDER BY received_at_ms DESC LIMIT 1",
+      "SELECT status FROM ota_reports WHERE device_id = ? AND attempt_id = ? AND status IN ('applied', 'failed', 'rolled_back') ORDER BY received_at_ms DESC LIMIT 1",
+      report.device_id,
       report.attempt_id,
     );
     if (duplicate) {
@@ -288,7 +295,7 @@ export async function appendDeviceReport(
           result: 'duplicate',
           attempt_id: report.attempt_id,
           status: report.status,
-          late_progress: !isTerminalReportStatus(report.status) && (await terminalExists(db, report.attempt_id)),
+          late_progress: !isTerminalReportStatus(report.status) && (await terminalExists(db, report.device_id, report.attempt_id)),
           terminal_status: null,
           received_at_ms: duplicate.received_at_ms,
         };
@@ -300,15 +307,17 @@ export async function appendDeviceReport(
 
 async function getDuplicateReport(db: StorageReader, report: OtaReport): Promise<{ received_at_ms: number } | undefined> {
   return db.get<{ received_at_ms: number }>(
-    'SELECT received_at_ms FROM ota_reports WHERE attempt_id = ? AND status = ?',
+    'SELECT received_at_ms FROM ota_reports WHERE device_id = ? AND attempt_id = ? AND status = ?',
+    report.device_id,
     report.attempt_id,
     report.status,
   );
 }
 
-async function terminalExists(db: StorageReader, attemptId: string): Promise<boolean> {
+async function terminalExists(db: StorageReader, deviceId: string, attemptId: string): Promise<boolean> {
   const row = await db.get<{ hit: number }>(
-    "SELECT 1 AS hit FROM ota_reports WHERE attempt_id = ? AND status IN ('applied', 'failed', 'rolled_back') LIMIT 1",
+    "SELECT 1 AS hit FROM ota_reports WHERE device_id = ? AND attempt_id = ? AND status IN ('applied', 'failed', 'rolled_back') LIMIT 1",
+    deviceId,
     attemptId,
   );
   return row !== undefined;

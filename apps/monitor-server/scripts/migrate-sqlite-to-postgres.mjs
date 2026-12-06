@@ -1,11 +1,11 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { SCHEMA_V1, SCHEMA_V2 } from '../src/db.ts';
-import { POSTGRES_SCHEMA_V1, POSTGRES_SCHEMA_V2 } from '../src/postgres-schema.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3 } from '../src/db.ts';
+import { POSTGRES_SCHEMA_V1, POSTGRES_SCHEMA_V2, POSTGRES_SCHEMA_V3 } from '../src/postgres-schema.ts';
 import { createPostgresPool } from '../src/storage.ts';
 
-const migrations = [POSTGRES_SCHEMA_V1, POSTGRES_SCHEMA_V2];
+const migrations = [POSTGRES_SCHEMA_V1, POSTGRES_SCHEMA_V2, POSTGRES_SCHEMA_V3];
 const schemaVersion = migrations.length;
 const batchSize = 256;
 const maxInt64 = 9223372036854775807n;
@@ -47,7 +47,10 @@ function verifySource(source) {
   }
   const reference = new Database(':memory:');
   try {
-    reference.exec(SCHEMA_V1 + SCHEMA_V2);
+    // The full migration chain produces the trusted DDL shape (v3 rebuilds
+    // ota_reports with the per-device primary key), so a v3 snapshot's
+    // objects must match it exactly.
+    reference.exec(SCHEMA_V1 + SCHEMA_V2 + SCHEMA_V3);
     if (JSON.stringify(schemaObjects(source)) !== JSON.stringify(schemaObjects(reference))) {
       throw new ImportError('SQLite snapshot DDL does not match the supported schema');
     }

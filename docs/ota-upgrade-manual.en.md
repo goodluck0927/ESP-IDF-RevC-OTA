@@ -6,6 +6,8 @@ Sign in to the monitoring web app as an administrator and open **System Manageme
 
 The 2026-11-27 releases `5660e72` / `52c252a` delivered frontend and console-history changes and did not include a new firmware version. Firmware 0.1.34 remains local candidate material without live application acceptance. Before operating, confirm the boundary from the [Firmware Version History](version-changelog.en.md) and the current active query. See the [documentation index](README.md) for related entries.
 
+Before the test window, confirm the device has an IP address, trusts its current time, and has a CA that validates the OTA service certificate. Use USB `status.get` to inspect the clock during troubleshooting. [C3 OTA notes](../firmware/c3/README.en.md) · [OTA sequence](architecture.en.md#c3-ota)
+
 ## Prepare the Upgrade Window
 
 1. Obtain the application image `app.bin` and its release manifest from the same build. Verify the embedded version, file size, SHA-256, chip, board, partition layout, and configuration schema. A legacy layout example is `esp32c3 / revc-v1 / legacy-c3-4m-v1 / application`. Use a serial migration to change layouts. App OTA accepts a single application image. [C3 build instructions](../firmware/c3/README.en.md)

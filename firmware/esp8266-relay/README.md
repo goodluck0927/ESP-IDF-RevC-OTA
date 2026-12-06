@@ -28,6 +28,8 @@ pio run -d firmware/esp8266-relay -e esp01_1m -t upload --upload-port COMx
 - 连接后立即发送状态，在线时约每秒上报一次。`kind=status` 带设备、会话、序号、状态及 GPIO 电平。串口以 115200 波特率接收换行分隔的 `status`、`on`、`off`。`status` 为只读，诊断计数在串口输出。`publish()` 成功只证明本地写入成功。
 - 先用隔离低压负载验收上电关闭、开关、重复命令、断网重连和主题隔离。对照设备回报与物理输出，分别记录编译、串口与 MQTT 验证、现场带载结果。实现依据见 [main.cpp](./src/main.cpp)。
 
+重放判断比较同一会话及目标下的序号、命令 ID 和动作。合格重放只补发回报，GPIO 保持原状。 [控制时序](../../docs/architecture.md#继电器控制)
+
 ## 故障排查与回退
 
 | 现象 | 先检查 | 处理边界 |

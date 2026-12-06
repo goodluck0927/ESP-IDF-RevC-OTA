@@ -6,7 +6,7 @@ The All-Domain IoT Device Monitoring and Remote Control System (RevC) serves ind
 
 "All-domain" means the same inspection, monitoring, control, and OTA workflow can be reused across industries. It does not imply that every device protocol or industry-specific algorithm is built in. Before adding industrial equipment, campus assets, or municipal-road facilities, confirm Modbus registers or conversion contracts, control-target permissions, visual-recognition targets, topics and credentials, alarm thresholds, and on-site acceptance criteria.
 
-Documentation was reviewed on 2026-12-01 against GitCode `main` at source baseline `cfe7603`. Phones and tablets use the workspace drawer. When sensor history is configured, the console writes valid samples asynchronously to PostgreSQL. Consult the operations records for the current deployment and per-device firmware status.
+Phones and tablets use the workspace drawer. When sensor history is configured, the console writes valid samples asynchronously to PostgreSQL. Web charts use a rolling in-memory window. Consult the architecture for current source behavior and operations records for deployed versions.
 
 ## Start here
 
@@ -22,6 +22,8 @@ Documentation was reviewed on 2026-12-01 against GitCode `main` at source baseli
 | Migrate SQLite data or back up and restore PostgreSQL | [PostgreSQL setup and recovery](docs/deployment-guide.en.md#postgresql) |
 | Look up versions and deployment records | [C3 Firmware Changelog](docs/version-changelog.en.md) · [Web Changelog](docs/web-changelog.en.md) |
 | Browse all documentation and maintenance rules | [Documentation Index](docs/README.en.md) |
+
+See [system architecture](docs/architecture.en.md) for diagrams and source entry points, and [operations, acceptance, and recovery](docs/operations.en.md) for release checks.
 
 ## Module Documentation
 

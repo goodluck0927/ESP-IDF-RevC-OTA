@@ -124,6 +124,8 @@ The current priorities for closure are real RS485 raw-frame evidence, full on-si
 - The rule chain now has a pure shadow evaluator with synthetic coverage for lease set, renewal, expiry, holding, cooldown, and conflict arbitration; it produces no real device action.
 - This closure is software and synthetic evidence. It does not replace real device OTA convergence, physical rule triggering, relay load tests, or C3 field acceptance.
 
+The December 3, 2026 source review covered the working-tree changes to console object authorization, device authentication throttling, OTA report and telemetry retention, and C3 production hardening. The [architecture](architecture.en.md) and [operations guide](operations.en.md) show current entry points and acceptance conditions by connection.
+
 ## 6. Architecture Boundaries
 
 - `firmware/c3` is responsible only for device-side acquisition, messaging, and application OTA; it does not carry web business logic.

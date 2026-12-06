@@ -100,6 +100,7 @@ export async function runProduction(configPath: string): Promise<{ app: FastifyI
     artifactDir: loaded.config.artifact_dir,
     serviceToken: loaded.serviceToken,
     devices: loaded.devices,
+    retentionDays: loaded.config.retention_days,
     serverOptions: {
       // ESP TLS clients used by the C3 OTA path use a much smaller inbound
       // TLS record buffer than desktop clients. Keep direct-TLS artifacts in
@@ -241,7 +242,11 @@ if (isDirectRun) {
       process.stderr.write(`${err.message}\n`);
       process.exit(2);
     }
-    process.stderr.write(`fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
+    process.stderr.write(
+      // L-S4: no raw stack traces on the fatal path — driver and runtime
+      // errors can embed file paths, config values or connection metadata.
+      `fatal: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}\n`,
+    );
     process.exit(1);
   });
 }

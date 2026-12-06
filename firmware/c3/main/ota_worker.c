@@ -250,13 +250,20 @@ static esp_http_client_handle_t http_to(const char *path_suffix)
     if (n < 0 || (size_t)n >= sizeof(url)) {
         return NULL;
     }
+    /* 信任 CA 为空时拒绝建立 OTA 通道：esp-tls 在 cert_pem 为 NULL 时
+     * 不做服务器证书校验，配置校验（fw_config）虽已要求 https + CA，
+     * 这里仍按 fail-closed 处理，避免任何路径绕过校验后明文降级。 */
+    if (s_w.cfg->ota.trust_ca_pem[0] == '\0') {
+        return NULL;
+    }
     esp_http_client_config_t hc = {
         .url = url,
-        .cert_pem = s_w.cfg->ota.trust_ca_pem[0] != '\0'
-                        ? s_w.cfg->ota.trust_ca_pem
-                        : NULL,
+        .cert_pem = s_w.cfg->ota.trust_ca_pem,
         .timeout_ms = HTTP_TIMEOUT_MS,
         .buffer_size = 2048,
+        /* 3xx 一律视为失败：自动跟随重定向会把 X-Device-Token
+         * 头一并带到跳转目标，造成设备凭据外泄。 */
+        .disable_auto_redirect = true,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&hc);
     if (cli != NULL) {

@@ -60,6 +60,18 @@ def scoped_snapshot(runtime, scope=None):
     return runtime.snapshot(scope) if 'scope' in params else runtime.snapshot()
 
 
+def health_snapshot(runtime, scope):
+    """Return the inventory shared by both health APIs for an explicit account scope."""
+    if runtime is None or not scope:
+        return {}
+    if scope.get('admin'):
+        return runtime.snapshot()
+    if not scope.get('userId'):
+        return {}
+    # A scoped read must never fall back to the administrator inventory.
+    return runtime.snapshot(scope=scope)
+
+
 def mask_secret(value):
     """Webhook 密钥只回显掩码，原文不落库、不回显。"""
     text = str(value or '')
@@ -336,12 +348,15 @@ class PlatformStore:
             self.scene_runs.append(run)
             return run
 
-    def scene_conflicts(self):
-        """两个场景在同一继电器上给出相反动作时给出冲突提示。"""
+    def scene_conflicts(self, scope=None):
+        """两个场景在同一继电器上给出相反动作时给出冲突提示；仅统计当前账户范围内的场景。"""
         with self.lock:
+            scenes = list(self.scenes)
+            if scope is not None and not scope.get('admin'):
+                scenes = [s for s in scenes if accounts.owns(scope, s.get('ownerUserId'))]
             conflicts = []
-            for i, first in enumerate(self.scenes):
-                for second in self.scenes[i + 1:]:
+            for i, first in enumerate(scenes):
+                for second in scenes[i + 1:]:
                     first_actions = {(a.get('device'), a.get('target')) for a in first['actions'] if a.get('kind') == 'device'}
                     second_actions = {(a.get('device'), a.get('target')) for a in second['actions'] if a.get('kind') == 'device'}
                     for device, target in first_actions & second_actions:
@@ -531,7 +546,8 @@ class PlatformStore:
             created_at = int(user.get('twoFactorPendingCreatedAt') or 0)
             if not secret or now_ms() - created_at > 10 * 60 * 1000:
                 raise ValueError('开通请求已过期，请重新生成验证器密钥。')
-            if not security.verify_totp(secret, code if isinstance(code, str) else ''):
+            if not security.verify_totp_once(user.get('id', '') or user.get('name', ''),
+                                             secret, code if isinstance(code, str) else ''):
                 return False
             user['twoFactorSecret'] = secret
             user['recoveryCodeHashes'] = list(user.get('twoFactorPendingRecoveryCodeHashes') or [])
@@ -576,7 +592,7 @@ class PlatformStore:
             created_at = int(state.get('pendingCreatedAt') or 0)
             if not secret or now_ms() - created_at > 10 * 60 * 1000:
                 raise ValueError('开通请求已过期，请重新生成验证器密钥。')
-            if not security.verify_totp(secret, code if isinstance(code, str) else ''):
+            if not security.verify_totp_once('admin', secret, code if isinstance(code, str) else ''):
                 return False
             self.write_json('admin-two-factor.json', {
                 'enabled': True, 'secret': secret,
@@ -688,11 +704,16 @@ class PlatformStore:
             return delivery
 
     # ---------- 报表 ----------
-    def reports_payload(self):
+    def reports_payload(self, scope=None):
         with self.lock:
-            return dict(schedules=list(self.report_schedules), runs=list(self.report_runs)[::-1], error=None)
+            schedules = list(self.report_schedules)
+            runs = list(self.report_runs)[::-1]
+            if scope is not None and not scope.get('admin'):
+                schedules = [s for s in schedules if accounts.owns(scope, s.get('ownerUserId'))]
+                runs = [r for r in runs if accounts.owns(scope, r.get('ownerUserId'))]
+            return dict(schedules=schedules, runs=runs, error=None)
 
-    def add_report_schedule(self, item):
+    def add_report_schedule(self, item, owner_user_id=''):
         if not isinstance(item, dict):
             raise ValueError('定时任务必须是对象')
         kind = item.get('type')
@@ -702,18 +723,20 @@ class PlatformStore:
             schedule = dict(id=uuid4().hex[:12], type=kind,
                             range=item.get('range') or ('24h' if kind == 'daily' else '7d'),
                             at=item.get('at') or '08:00', enabled=bool(item.get('enabled', True)),
+                            ownerUserId=owner_user_id or '',
                             createdAt=now_ms(), lastRun=None, status='待执行')
             self.report_schedules.append(schedule)
             self.write_json('report-schedules.json', self.report_schedules)
             return schedule
 
-    def run_report(self, item):
+    def run_report(self, item, owner_user_id=''):
         with self.lock:
             kind = (item or {}).get('type', 'csv')
             if kind not in ('csv', 'excel', 'pdf'):
                 raise ValueError('报表格式无效')
             run = dict(id=uuid4().hex[:12], format=kind, range=(item or {}).get('range') or '24h',
                        device=(item or {}).get('device') or '', metric=(item or {}).get('metric') or '',
+                       ownerUserId=owner_user_id or '',
                        at=now_ms(), status='已完成', size=0, error='')
             self.report_runs.append(run)
             return run
@@ -775,8 +798,8 @@ class PlatformStore:
                                           advice='核对传感器安装位置与供电，必要时现场复核。'))
         return dict(items=items[-50:], error=None)
 
-    def health_payload(self, runtime):
-        snapshot = runtime.snapshot()
+    def health_payload(self, runtime, scope):
+        snapshot = health_snapshot(runtime, scope)
         items = []
         for device in snapshot.get('devices', []):
             timing = device.get('timing') or {}

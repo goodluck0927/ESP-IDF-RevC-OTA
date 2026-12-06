@@ -15,6 +15,8 @@ git apply --ignore-space-change /path/to/ESP-IDF-RevC-OTA/firmware/esp8266-legac
 
 Review the diff to confirm the patch changes only the reporting interval. Build with the legacy project's toolchain, then check the approximately one-second online reporting interval and reconnect behavior with no load attached. Record build, reporting, and physical acceptance separately. Keep credentials and raw field records in the controlled environment.
 
+Record the legacy source version, the reporting interval before and after the patch, and the hardware result. See the [architecture](../../docs/architecture.en.md#relay-control) for the current deployment and device reports.
+
 ## Troubleshooting and Rollback
 
 - If `git apply --check` fails, verify the legacy project version and the `main.cpp` context; do not edit unrelated code to force the patch.

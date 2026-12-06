@@ -4,6 +4,8 @@
 
 Start by signing in and checking a reading in Live Monitoring. Device control, rule editing, and firmware updates require the appropriate permissions. The bold Chinese labels below match the repository UI. An older deployment may use different labels.
 
+For network checks, database recovery, and firmware releases, start with the [operations and acceptance guide](operations.en.md). Use this guide for the console workflow.
+
 ## 0. Navigate on phones and tablets
 
 Phones and tablets no longer show in-page horizontal tabs or the old top-bar account button. The top bar keeps the brand name and a navigation button on the right.

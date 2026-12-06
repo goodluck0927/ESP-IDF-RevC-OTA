@@ -135,3 +135,20 @@ CREATE TABLE device_latest (
 
 UPDATE revc_schema_version SET version = 2 WHERE singleton = 1 AND version = 1;
 `;
+
+/**
+ * Schema v3 (security review L-S3 + M-4), mirroring db.ts SCHEMA_V3: scope
+ * the ota_reports primary key per device (attempt ids are device-local
+ * firmware boot_id-seq identifiers) and index receive time for the retention
+ * sweep. Idempotent on a fresh database (applied after V1+V2 by the
+ * importer) and usable as-is by an operator upgrading an existing v2
+ * deployment — run it in one transaction.
+ */
+export const POSTGRES_SCHEMA_V3 = `
+ALTER TABLE ota_reports DROP CONSTRAINT ota_reports_pkey;
+ALTER TABLE ota_reports ADD PRIMARY KEY (device_id, attempt_id, status);
+
+CREATE INDEX idx_ota_reports_received ON ota_reports (received_at_ms);
+
+UPDATE revc_schema_version SET version = 3 WHERE singleton = 1 AND version = 2;
+`;

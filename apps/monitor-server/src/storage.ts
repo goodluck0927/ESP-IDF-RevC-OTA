@@ -23,6 +23,19 @@ export function isUniqueViolation(error: unknown): boolean {
 
 const sqliteStores = new WeakMap<OtaDatabase, Storage>();
 
+/**
+ * L-S5 (documented tradeoff, deliberate non-refactor): better-sqlite3 is a
+ * synchronous driver, so every get/all/run below blocks the event loop for
+ * the duration of one prepared statement. This is the accepted operating
+ * point for this single-process OTA authority: all statements are
+ * primary-key or indexed lookups over small row counts, writes are
+ * serialized through the `enqueue` queue so at most ONE statement runs at a
+ * time (no pile-up of concurrent blocking calls), and write transactions
+ * are short (BEGIN IMMEDIATE around a handful of statements). Replacing
+ * this with a worker-thread or async driver would be a structural change
+ * with no security payoff and is intentionally out of scope; if a future
+ * workload makes event-loop stalls observable, revisit here.
+ */
 function sqliteStorage(db: OtaDatabase): Storage {
   let queue: Promise<void> = Promise.resolve();
   function enqueue<T>(fn: () => Promise<T>): Promise<T> {

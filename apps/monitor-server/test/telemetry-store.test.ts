@@ -20,7 +20,7 @@
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
 import Database from 'better-sqlite3';
-import { applySchemaMigrations, openDatabase, SCHEMA_VERSION } from '../src/db.ts';
+import { applySchemaMigrations, openDatabase, SCHEMA_V1, SCHEMA_VERSION } from '../src/db.ts';
 import {
   getDeviceLatestRow,
   getTelemetryMessageRow,
@@ -140,12 +140,13 @@ test('additive migration: fresh database gets M0 OTA tables plus M1 telemetry ta
 test('additive migration: v1 OTA database upgrades in place; newer versions are rejected', () => {
   const db = new Database(':memory:');
   try {
+    db.exec(SCHEMA_V1); // a real v1 database carries the M0 OTA tables
     db.pragma('user_version = 1'); // simulated pre-M1 database
     applySchemaMigrations(db);
     assert.equal(db.pragma('user_version', { simple: true }), SCHEMA_VERSION);
     assert.equal(tableNames(db).has('telemetry_messages'), true);
     assert.equal(tableNames(db).has('device_latest'), true);
-    db.pragma('user_version = 3');
+    db.pragma(`user_version = ${SCHEMA_VERSION + 1}`);
     assert.throws(() => applySchemaMigrations(db), /unsupported OTA database schema version/);
   } finally {
     db.close();

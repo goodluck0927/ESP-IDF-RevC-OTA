@@ -10,6 +10,8 @@
 
 网页交付记录见 [网页端版本升级记录](../../docs/网页端版本升级记录.md)。
 
+Flask 对受保护路由检查账户权限与对象范围。写请求检查同源 Origin 与 CSRF。构建产出的性能报告随发布构建生成。 [系统架构](../../docs/architecture.md) · [性能预算报告](performance-budget.md)
+
 ## 源码入口
 
 | 文件 | 职责 |
@@ -58,6 +60,10 @@ python apps/monitor-web/server.py
 
 已登录的写操作要求可信 Host、同源 Origin 和有效 CSRF。登录与两步验证挑战使用各自的检查流程。管理员完成两步验证设置后可执行受保护写操作，OTA 读取与写入均限管理员。service token 由服务器从受限文件读取。
 
+## 健康度 API 兼容边界
+
+`/api/health`（v1）冻结为兼容接口。健康度新功能进入 `/api/r7/health` 或更新版本。两条路由通过存储层的 `health_snapshot` 读取当前账户可见的继电器和采集端点。新增健康度路由必须沿用带账户范围的数据访问接口。
+
 ## 开发验证
 
 构建会重新生成 `performance-budget.md` 和 `performance-budget.json`。构建检查首屏 JS、CSS、图片、首屏合计与最大异步分块。异步分块总量目前作为统计项。
@@ -67,6 +73,7 @@ python apps/monitor-web/server.py
 ```sh
 npm run test -w @revc/monitor-web
 python -m unittest discover -s tests -p "test_monitor_web.py"
+python -m unittest discover -s tests -p "test_health_authorization.py"
 python -m unittest discover -s tests -p "test_lamp_inference.py"
 python -m unittest discover -s tests -p "test_rule_shadow.py"
 npm run build -w @revc/monitor-web
