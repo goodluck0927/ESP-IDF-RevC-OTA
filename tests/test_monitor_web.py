@@ -284,7 +284,10 @@ class AuthFlowTest(unittest.TestCase):
                 challenge = client.post('/api/login', headers=headers,
                                         json={'username': 'admin', 'password': PASSWORD})
                 assert_cookie(challenge, server.TWO_FACTOR_COOKIE)
-                code = security.totp(self.platform.admin_two_factor()['secret'])
+                secret = self.platform.admin_two_factor()['secret']
+                # 同一矩阵内多次登录会落在同一时间步：允许测试复用当前验证码。
+                security.reset_totp_replay('admin', secret)
+                code = security.totp(secret)
                 session = client.post('/api/login/two-factor', headers=headers, json={'code': code})
                 assert_cookie(session, server.COOKIE)
                 assert_cookie(session, server.TWO_FACTOR_COOKIE, deleted=True)
@@ -292,6 +295,21 @@ class AuthFlowTest(unittest.TestCase):
                     **headers, 'X-Console-CSRF': session.get_json()['csrf'],
                 })
                 assert_cookie(logout, server.COOKIE, deleted=True)
+
+    def test_auth_cookie_secure_on_direct_tls(self):
+        # 直连 HTTPS（未经反向代理）时即使未配置 CONSOLE_COOKIE_SECURE 也必须带 Secure。
+        with patch.dict(os.environ, {'CONSOLE_TRUST_PROXY_HEADERS': '0', 'CONSOLE_COOKIE_SECURE': '0'}):
+            app = server.create_app(self.rt, PASSWORD, platform=self.platform)
+        client = app.test_client()
+        challenge = client.post('https://localhost/api/login',
+                                json={'username': 'admin', 'password': PASSWORD},
+                                headers={'Origin': 'https://localhost'})
+        self.assertEqual(challenge.status_code, 200)
+        cookies = SimpleCookie()
+        for header in challenge.headers.getlist('Set-Cookie'):
+            cookies.load(header)
+        self.assertIn(server.TWO_FACTOR_COOKIE, cookies)
+        self.assertTrue(bool(cookies[server.TWO_FACTOR_COOKIE]['secure']))
 
     def test_command_requires_session_then_csrf(self):
         path = '/api/devices/lamp1/command'

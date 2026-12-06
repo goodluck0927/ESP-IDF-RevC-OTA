@@ -71,6 +71,8 @@ Parsing failures throw `ContractError`. See [src/index.ts](./src/index.ts) for a
 
 An OTA device report requires `attempt_id`. `code` and `detail` can be omitted or set to `null`.
 
+Fastify schema v3 stores and deduplicates reports by `(device_id, attempt_id, status)`. The parser validates one report. The server applies authorization, release compatibility, and deduplication. [Report endpoint implementation](../../apps/monitor-server/src/device-api.ts)
+
 ## Usage
 
 ```ts

@@ -79,6 +79,8 @@ Pre-operation checks: the image and manifest come from the same build; chip, boa
 
 When the result is unknown, query the original `activation_id`; do not immediately retry. On a version or ID conflict, reconcile records first. Restoring the server pointer is not an automatic device rollback; devices already running a newer version need the separate recovery process in the manual. Keep only sanitized IDs, statuses, and times—never tokens, real addresses, or raw logs.
 
+Before publishing, follow the [operations checks](../../docs/operations.en.md#acceptance-by-connection) for the OTA connection and prepare a test device. Configure service authorization for the CLI and check device reports separately.
+
 ## License
 
 Copyright (c) 2026 不知名网友. All rights reserved. [LICENSE](../../LICENSE).

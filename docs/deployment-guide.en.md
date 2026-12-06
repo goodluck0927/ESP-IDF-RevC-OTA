@@ -381,8 +381,9 @@ This section covers the database behind `monitor-server`. Console accounts, rule
 | Situation | Procedure |
 | --- | --- |
 | New installation using SQLite | Keep `db_path` and follow [Install the optional OTA service](#42-install-the-ota-service-optional). The service initializes SQLite on startup. |
-| New installation using PostgreSQL | Prepare the database roles and an empty UTF-8 target in 9.1. Initialize it with an empty SQLite v2 snapshot in 9.2, grant runtime access in 9.3, and verify the service in 9.6. |
+| New installation using PostgreSQL | Prepare the database roles and an empty UTF-8 target in 9.1. Initialize it with an empty SQLite v3 snapshot in 9.2, grant runtime access in 9.3, and verify the service in 9.6. |
 | Existing SQLite service | Complete 9.1–9.3, then reopen traffic using 9.6. Record the freeze and first-write times. |
+| Existing PostgreSQL schema v2 | Back up the deployment and rehearse the [v3 schema upgrade](#93a-upgrade-an-existing-postgresql-v2-database). |
 | Existing PostgreSQL service | Use 9.5 for backup and restore. Use 9.4 to choose evidence-preserving rollback steps if cutover fails. |
 
 ### 9.1 Ubuntu prerequisites and roles
@@ -446,6 +447,8 @@ sudo -u postgres psql -d "$revc_db" -X -v ON_ERROR_STOP=1 \
 
 ### 9.2 Decision before stopping writes and Ubuntu import
 
+The importer requires a SQLite v3 snapshot. For a v2 source, retain the original frozen snapshot and migrate a separate copy with this release’s `openDatabase`, using the fresh-install example below with the copy’s path. Check `PRAGMA user_version` returns `3` and run the integrity checks on the migrated copy before import.
+
 - **Proceed to the maintenance window** once a representative snapshot import, restore, and application startup have been rehearsed, measured durations meet the window and recovery objectives, and disk can hold the snapshot, artifacts, and new database. Check network access, TLS for both clients, roles, and CA paths in advance. Identify writes through the web proxy, direct device connections, maintenance scripts, background services, and MQTT. Prepare a way to block each path and reconcile or replay its backlog. For in-flight OTA, wait for a terminal status or record the devices, attempt IDs, and report retry limits. Keep the old service writable and reschedule if a critical prerequisite fails.
 - **Confirm that writes are frozen.** Record the UTC freeze time, last verifiable report and telemetry positions, and pending replay range. Block writes through the proxy and direct device endpoint. Stop independent writers and OTA MQTT consumption, drain accepted writes, stop the old `revc-ota.service`, and verify that no other process can update the database or artifacts. If a writer is found during checks, finish fencing it and take a new snapshot and artifact backup.
 
@@ -479,7 +482,7 @@ cat "$revc_snapshot_dir/import-report.json"
 
 The report includes the schema version, counts and SHA-256 values for the seven tables, and `nextAuditId`. Check the exit status and report. Record elapsed time for import, reconciliation, and artifact backup. If the result is uncertain, check the target state first. Retry only against a fresh dedicated database and retain the frozen snapshot and failure evidence.
 
-For a fresh installation with no existing data or writers, run this from `/opt/revc-app/current` instead of taking the frozen source backup above. Use the owner URL file prepared in 9.1. For a private CA set `NODE_EXTRA_CA_CERTS` before the import as shown above. `openDatabase` creates and closes a new SQLite schema-v2 snapshot. After import step 9.3 grants the runtime role access.
+For a fresh installation with no existing data or writers, run this from `/opt/revc-app/current` instead of taking the frozen source backup above. Use the owner URL file prepared in 9.1. For a private CA set `NODE_EXTRA_CA_CERTS` before the import as shown above. `openDatabase` creates and closes a new SQLite schema-v3 snapshot. After import step 9.3 grants the runtime role access.
 
 ```sh
 set -eu
@@ -495,7 +498,7 @@ node --import tsx apps/monitor-server/scripts/migrate-sqlite-to-postgres.mjs \
 
 #### Local Windows rehearsal
 
-On a Windows development machine, run `npm ci` from the repository root. Prepare a SQLite v2 snapshot and separate owner and runtime URL files, each pointing to the same disposable target database with its respective role.
+On a Windows development machine, run `npm ci` from the repository root. Prepare a SQLite v3 snapshot and separate owner and runtime URL files, each pointing to the same disposable target database with its respective role.
 
 ```powershell
 $revcSnapshot = (Resolve-Path -LiteralPath 'C:\revc-backup\ota-final.sqlite3' -ErrorAction Stop).Path
@@ -542,6 +545,14 @@ In `/etc/revc-ota/server.json` on the OTA service host, replace `db_path` with `
 [Service]
 Environment=NODE_EXTRA_CA_CERTS=/etc/revc-ota/postgres-ca.pem
 ```
+
+### 9.3a Upgrade an existing PostgreSQL v2 database
+
+This release requires schema v3. Rehearse the upgrade on an isolated restore of the same deployment. Keep the pre-upgrade database and artifact backups from one freeze point. Before migration, fence OTA writers and polling as in Section 9.2 and verify that the owner connection points to the cloud or host database scheduled for maintenance and that `public.revc_schema_version` reports `2`.
+
+Apply [`POSTGRES_SCHEMA_V3`](../apps/monitor-server/src/postgres-schema.ts) from the release you intend to deploy, as the database owner in one transaction with stop-on-error enabled. Reconcile row counts, verify the `ota_reports` key `(device_id, attempt_id, status)` and its receive-time index, and check that the schema version is `3`. Confirm runtime role grants and check releases, reports and telemetry according to Section 9.6 before reopening normal traffic. For a rollback, use compatible application and data versions and follow Section 9.4 to protect writes after cutover.
+
+The existing PostgreSQL v2-to-v3 upgrade remains pending field rehearsal.
 
 ### 9.4 Rollback decision
 

@@ -208,7 +208,9 @@ def request_origin():
 
 
 def secure_console_cookie():
-    return current_app.config['CONSOLE_COOKIE_SECURE'] or trusted_forwarded_proto() == 'https'
+    """会话 Cookie 的 Secure 属性：显式配置、直连 TLS 或受信代理上报 https 时自动开启。"""
+    return bool(current_app.config['CONSOLE_COOKIE_SECURE']) or request.is_secure \
+        or trusted_forwarded_proto() == 'https'
 
 
 def create_app(runtime, password, ota=None, platform=None, state_dir=None):
@@ -543,7 +545,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         if not isinstance(code, str) or not code.strip():
             return jsonify(error='请输入动态验证码或恢复码。'), 400
         code = code.strip()
-        accepted = security.verify_totp(pending.get('secret', ''), code)
+        accepted = security.verify_totp_once(pending.get('userId', '') or pending.get('name', ''),
+                                             pending.get('secret', ''), code)
         if not accepted and pending.get('admin'):
             accepted = platform.consume_admin_recovery_code(code)
         if not accepted and not pending.get('admin'):
@@ -990,7 +993,10 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
 
     @app.get('/api/scenes/conflicts')
     def scene_conflicts():
-        return jsonify(items=platform.scene_conflicts())
+        denied = require_perm('rule:read')
+        if denied is not None:
+            return denied
+        return jsonify(items=platform.scene_conflicts(scope()))
 
     # ---------- 第四轮：用户、角色与审计 ----------
     def user_transaction(operation):
@@ -1351,7 +1357,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         if user is None:
             return jsonify(error='用户不存在'), 404
         secret = user.get('twoFactorSecret', '')
-        if not secret or not security.verify_totp(secret, data.get('code', '')):
+        if not secret or not security.verify_totp_once(account.get('id', '') or account.get('name', ''),
+                                                       secret, data.get('code', '')):
             platform.record_audit(account['name'], 'two_factor_disable_denied', account['name'], 'denied')
             return jsonify(error='请输入正确的动态验证码后再关闭。'), 403
         if account['role'] == 'admin':
@@ -1383,6 +1390,12 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         if denied is not None:
             return denied
         account = current_account()
+        # 归属转移会同时移交可见性与控制权，必须由管理员本人执行；
+        # system:manage 可被授予子用户，仅凭权限项不足以放行跨租户的写操作。
+        if not accounts.is_admin(account):
+            platform.record_audit(account['name'], 'permission_denied', 'system:manage', 'denied',
+                                  source=request.path)
+            return jsonify(error='设备归属转移仅管理员可执行，请联系管理员处理。', code='FORBIDDEN'), 403
         data = request.get_json(silent=True) or {}
         if not isinstance(data, dict):
             return jsonify(error='归属参数无效'), 400
@@ -1520,9 +1533,10 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
     def anomalies():
         return jsonify(platform.anomalies_payload(runtime, scope()))
 
+    # v1 compatibility only. Add health features to r7+ and keep inventory reads scoped in the store.
     @app.get('/api/health')
     def health():
-        payload = dict(platform.health_payload(runtime))
+        payload = dict(platform.health_payload(runtime, scope()))
         payload['version'] = SERVER_VERSION
         # 第七轮模块状态：不可用的模块只标记原因，不影响监控与设备控制。
         payload['round7'] = {
@@ -1536,7 +1550,7 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         denied = require_perm('report:export')
         if denied is not None:
             return denied
-        return jsonify(platform.reports_payload())
+        return jsonify(platform.reports_payload(scope()))
 
     @app.post('/api/reports/schedule')
     def add_report_schedule():
@@ -1544,7 +1558,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         if denied is not None:
             return denied
         try:
-            schedule = platform.add_report_schedule(request.get_json(silent=True))
+            schedule = platform.add_report_schedule(request.get_json(silent=True),
+                                                    owner_user_id=scope().get('userId', ''))
         except ValueError as error:
             return jsonify(error=str(error)), 400
         platform.record_audit(actor(), 'report_schedule', schedule['id'], 'success')
@@ -1556,7 +1571,8 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         if denied is not None:
             return denied
         try:
-            run = platform.run_report(request.get_json(silent=True))
+            run = platform.run_report(request.get_json(silent=True),
+                                      owner_user_id=scope().get('userId', ''))
         except ValueError as error:
             return jsonify(error=str(error)), 400
         platform.record_audit(actor(), 'report_run', run['id'], 'success')

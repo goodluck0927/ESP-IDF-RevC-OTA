@@ -50,6 +50,8 @@ npm run start:ota -- --config /absolute/path/to/monitor-server.json
 
 生产使用 Node.js `>=22.20.0` 和 TLS。`start:ota` 通过 `tsx` 启动，应保留开发依赖。systemd 单元、回退及 MQTT.js 安装见[部署说明书](../../docs/部署说明书.md)。
 
+配置 `mqtt_config_file` 后需要在 OTA 主机安装 MQTT.js。只运行 OTA 时，按本节启动命令使用项目工作区依赖。OTA 数据库 schema 为 v3，PostgreSQL 需事先完成部署指南中的初始化或迁移。`retention_days` 默认 90 天，可填 1–36500 的整数，影响 OTA 回执和网关遥测消息。 [架构与数据归属](../../docs/architecture.md#遥测与数据存储)
+
 ## HTTP 接口
 
 | 接口 | 用途 |

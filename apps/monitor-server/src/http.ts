@@ -73,5 +73,8 @@ export function otaErrorHandler(error: unknown, request: FastifyRequest, reply: 
 }
 
 export function otaNotFoundHandler(request: FastifyRequest, reply: FastifyReply): FastifyReply {
-  return sendErrorEnvelope(reply, 404, 'NOT_FOUND', `no such route: ${request.method} ${request.url}`, {});
+  // L-S1: never echo the raw (attacker-controlled) URL back; the request_id
+  // in the envelope is enough to correlate the rejected route in logs.
+  request.log.warn({ requestId: request.requestId, method: request.method }, 'no such route');
+  return sendErrorEnvelope(reply, 404, 'NOT_FOUND', 'no such route', {});
 }

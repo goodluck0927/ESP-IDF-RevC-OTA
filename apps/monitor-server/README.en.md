@@ -50,6 +50,8 @@ npm run start:ota -- --config /absolute/path/to/monitor-server.json
 
 Production uses Node.js `>=22.20.0` and TLS. Keep development dependencies because `start:ota` runs through `tsx`. See systemd, rollback and MQTT.js setup in the deployment guide. [Deployment Guide](../../docs/deployment-guide.en.md)
 
+When `mqtt_config_file` is configured, install MQTT.js on the OTA host. For OTA-only startup, use the workspace dependencies described above. The OTA database uses schema v3. Initialize or migrate PostgreSQL before starting the service. `retention_days` defaults to 90 and accepts integers from 1 to 36500. It applies to OTA reports and gateway telemetry messages. [Architecture and storage](../../docs/architecture.en.md#telemetry-and-storage)
+
 ## HTTP API
 
 | Endpoint | Purpose |

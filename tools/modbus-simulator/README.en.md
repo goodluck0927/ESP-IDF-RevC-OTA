@@ -30,6 +30,8 @@ Related documents: [Project Design](../../docs/project-design.en.md) · [Documen
 - Frame format: zero-based wire register addresses, big-endian words, CRC low
   byte first (init 0xFFFF, polynomial 0xA001); 8N1 uses 10 bits per character.
 
+Firmware integration tests can reuse the synthetic frames and virtual timing. Field checks cover wiring, on-wire timing, and value conversion separately. [Telemetry and data flow](../../docs/architecture.en.md#telemetry-and-storage)
+
 ## API
 
 ```js

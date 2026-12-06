@@ -14,6 +14,8 @@ Current boundary: this status page is not the primary console released on 2026-1
 - This module is not the primary console and accepts no login, device command, rule, or OTA upload.
 - Use it alone for frontend/backend health checks; deploy `apps/monitor-web` for full functionality.
 
+The health probe covers the OTA response and its database probe. Check Flask sessions, MQTT, artifact downloads, and field devices separately. [Operations checks](../../../docs/operations.en.md)
+
 ## Files
 
 | File | Purpose |

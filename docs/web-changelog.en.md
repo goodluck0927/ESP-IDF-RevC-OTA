@@ -4,6 +4,10 @@
 
 This log records console releases, checks performed, and open validation items. Confirm the running build in the target environment. See the [firmware changelog](version-changelog.en.md) for device updates.
 
+## December 3, 2026 · Technical documentation
+
+Added architecture and operations guides and aligned the console state, separate history store, and OTA schema v3 instructions with source. This entry records the local documentation delivery. [Architecture](architecture.en.md) · [Operations](operations.en.md)
+
 ## December 1, 2026 · Documentation maintenance
 
 Reviewed chart history, greenhouse strategies, streaming reconnect and OTA acceptance against source baseline `cfe7603`. Updated deployment queries and module notes and added an English documentation index. The November 27 entry records the release and verification from that date.

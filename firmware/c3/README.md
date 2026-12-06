@@ -103,6 +103,22 @@ HOST TESTS: PASS
 
 这套脚本覆盖可移植 C17 逻辑和 Python 参考向量。目标构建、串口烧录、USB 配置生效、RS485、MQTT、OTA 和长期稳定性各有独立验收。
 
+OTA 客户端要求可信时间和配置的 CA。收到 3xx 时按端点配置或服务故障排查，客户端禁用自动跳转。生产加固配置尚待目标构建与测试板验收。 [OTA 时序](../../docs/architecture.md#c3-ota)
+
+## 生产烧录加固（Secure Boot 与 Flash Encryption）
+
+交付设备的专用构建在 `sdkconfig.defaults` 之上叠加 [`sdkconfig.prod`](./sdkconfig.prod)：
+
+```bash
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.prod" idf.py build
+```
+
+- `CONFIG_SECURE_BOOT`（V2，RSA）：bootloader 与应用镜像强制签名校验，未签名镜像拒绝启动。
+- `CONFIG_SECURE_FLASH_ENC_ENABLED`（Release 模式）：闪存内容加密存储，UART 下载模式降级为密文只读。
+- `CONFIG_NVS_SEC_KEY_PROTECT_USING_EFUSES`：NVS 密钥由 eFuse 派生，无需 nvs_keys 分区，`legacy-c3-4m-v1` / `revc-4m-v1` 布局不变，服务器端 LAYOUTS 槽容量约束不受影响。
+- 签名私钥用 `espsecure.py generate-signing-key` 离线生成与保管，仅在生产签名机加载；仓库与常规构建机不保存任何私钥。
+- eFuse 烧录不可逆：先在测试设备完成完整 OTA 验收再执行生产烧录。已出厂的未加固设备无法远程补烧，只能返厂串口处理——这是安全审查 H-4/M-5 的处置边界，评估存量设备时按此执行。
+
 ## 安全与改动边界
 
 - 不在源码、构建目录或文档中保存 Wi-Fi、MQTT、TLS、设备 token 或私钥。

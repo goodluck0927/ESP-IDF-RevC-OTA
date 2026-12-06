@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSecureContext } from 'node:tls';
 import { looksLikePlaceholderToken, sha256Hex, type OtaServerDevice } from './auth.ts';
+import { isValidRetentionDays, MAX_RETENTION_DAYS } from './db.ts';
 import {
   BOARD_ID_PATTERN,
   CHIP_PATTERN,
@@ -37,6 +38,8 @@ export interface ProductionConfig {
   log_level?: string | undefined;
   /** Opt-in M1 MQTT telemetry runtime: absolute path to a strict MQTT JSON config (gateway-mqtt-runtime.ts). */
   mqtt_config_file?: string | undefined;
+  /** Optional M-4 retention override: days of ota_reports/telemetry history to keep (default 90). */
+  retention_days?: number | undefined;
 }
 
 const REQUIRED_KEYS = [
@@ -55,6 +58,7 @@ const OPTIONAL_KEYS = [
   'allow_loopback_reverse_proxy',
   'log_level',
   'mqtt_config_file',
+  'retention_days',
 ] as const;
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error', 'silent']);
 
@@ -236,6 +240,10 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
   if (logLevel !== undefined && (typeof logLevel !== 'string' || !LOG_LEVELS.has(logLevel))) {
     problems.push(`${source}: "log_level" must be one of debug/info/warn/error/silent`);
   }
+  const retentionDays = cfg['retention_days'];
+  if (retentionDays !== undefined && (typeof retentionDays !== 'number' || !isValidRetentionDays(retentionDays))) {
+    problems.push(`${source}: "retention_days" must be an integer between 1 and ${MAX_RETENTION_DAYS}`);
+  }
   for (const key of ['db_path', 'postgres_url_file', 'mqtt_config_file'] as const) {
     const value = cfg[key];
     if (value !== undefined && (typeof value !== 'string' || value.length === 0)) {
@@ -265,6 +273,7 @@ export function parseProductionConfig(raw: unknown, source: string): ProductionC
     allow_loopback_reverse_proxy: raw['allow_loopback_reverse_proxy'] as boolean | undefined,
     log_level: raw['log_level'] as string | undefined,
     mqtt_config_file: raw['mqtt_config_file'] as string | undefined,
+    retention_days: raw['retention_days'] as number | undefined,
   };
 
   // Paths must be absolute so a service started from an unexpected cwd

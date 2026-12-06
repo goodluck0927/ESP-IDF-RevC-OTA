@@ -106,11 +106,11 @@ def register_operations_api(app, runtime, platform, directory):
 
     @app.post('/api/r7/strategies/<strategy_id>/simulate')
     def r7_simulate_strategy(strategy_id):
-        return call('rule:read', lambda scope: store.simulate_strategy(scope, strategy_id))
+        return call('rule:write', lambda scope: store.simulate_strategy(scope, strategy_id))
 
     @app.get('/api/r7/strategies/<strategy_id>/conflicts')
     def r7_strategy_conflicts(strategy_id):
-        return call('rule:read', lambda scope: store.conflicts(scope, strategy_id))
+        return call('rule:write', lambda scope: store.conflicts(scope, strategy_id))
 
     @app.post('/api/r7/strategies/<strategy_id>/override')
     def r7_strategy_override(strategy_id):

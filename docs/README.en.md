@@ -2,10 +2,12 @@
 
 [简体中文](README.md) · [Project README](../README.en.md)
 
-Reviewed on December 1, 2026 against GitCode `main` at source baseline `cfe7603`.
+Choose a guide by task. The architecture page identifies its source baseline, and the changelogs record release evidence.
 
 | Task | Guide |
 | --- | --- |
+| Trace the system, data flow, relay commands, or OTA | [System Architecture](architecture.en.md) |
+| Verify a release, diagnose a connection, or plan recovery | [Operations, Acceptance, and Recovery](operations.en.md) |
 | Sign in, inspect devices, work with relays or configure rules | [Project User Guide](project-user-guide.en.md) |
 | Run a local demo, deploy to Ubuntu or recover a database | [Deployment Guide](deployment-guide.en.md) |
 | Review components, evidence and remaining field checks | [Project Overview](project-overview.en.md) |
@@ -28,7 +30,7 @@ Reviewed on December 1, 2026 against GitCode `main` at source baseline `cfe7603`
 | Legacy ESP8266 patch | [README](../firmware/esp8266-legacy/README.md) | [README](../firmware/esp8266-legacy/README.en.md) |
 | Optional web host status page | [README](../deploy/hosts/frontend/README.md) | [README](../deploy/hosts/frontend/README.en.md) |
 
-The frontend build produces the [performance budget report](../apps/monitor-web/performance-budget.md) and its JSON companion. Files under `.orca-worker-specs/` record historical reviews. Follow the current guides for installation and operations.
+The frontend build produces the Markdown performance budget report and its JSON companion together, with asset hashes for that build. Files under `.orca-worker-specs/` record historical reviews. Formal registration materials and their production archives have a separate workflow. [Performance budget report](../apps/monitor-web/performance-budget.md)
 
 ## Maintain and verify documentation
 

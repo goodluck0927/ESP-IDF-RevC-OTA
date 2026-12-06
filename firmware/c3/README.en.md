@@ -103,6 +103,22 @@ If no compiler is found, the script exits with code `2`. If it prints `VECTORS_S
 
 This script covers portable C17 logic and Python reference vectors. The target build, serial flashing, applied USB configuration, RS485, MQTT, OTA, and long-term stability require separate verification.
 
+The OTA client requires trusted time and a configured CA. Investigate the endpoint configuration or service if it returns 3xx. The client disables automatic redirects. The production overlay still needs a target build and test-board acceptance. [OTA sequence](../../docs/architecture.en.md#c3-ota)
+
+## Production Flash Hardening (Secure Boot and Flash Encryption)
+
+Production builds for delivered devices layer [`sdkconfig.prod`](./sdkconfig.prod) on top of `sdkconfig.defaults`:
+
+```bash
+SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.prod" idf.py build
+```
+
+- `CONFIG_SECURE_BOOT` (V2, RSA): bootloader and app images must carry a valid signature; unsigned images are rejected.
+- `CONFIG_SECURE_FLASH_ENC_ENABLED` (Release mode): flash contents are stored encrypted; the UART download mode is degraded to ciphertext read-only.
+- `CONFIG_NVS_SEC_KEY_PROTECT_USING_EFUSES`: NVS keys are derived from eFuses, so no `nvs_keys` partition is needed. The `legacy-c3-4m-v1` / `revc-4m-v1` layouts stay unchanged and the server-side LAYOUTS slot-capacity checks are unaffected.
+- Generate and store the signing key offline with `espsecure.py generate-signing-key`; load it only on the production signing host. No private keys live in the repository or regular build machines.
+- Burning eFuses is irreversible: complete the full OTA acceptance on a test device before production flashing. Devices already shipped without hardening cannot be upgraded remotely; they require a return-to-factory serial visit — this is the remediation boundary for review findings H-4/M-5.
+
 ## Security and Change Boundary
 
 - Do not store Wi-Fi, MQTT, TLS, device-token, or private-key credentials in source, build directories, or documentation.

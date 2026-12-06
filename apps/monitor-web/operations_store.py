@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 import accounts
+from platform_store import health_snapshot
 
 ID_RE = re.compile(r'[A-Za-z0-9_-]{1,96}')
 COLLECTIONS = {
@@ -598,7 +599,7 @@ class OperationsStore:
                 'note': '校准记录已留存，当前原始采集链路未自动改写读数；应用校准前需核验系数和有效期。'}
 
     def health_payload(self, scope):
-        snapshot = self.snapshot(scope)
+        snapshot = health_snapshot(self.runtime, scope)
         now, rows = now_ms(), []
         for device in snapshot.get('devices', []):
             seen = device.get('seen')

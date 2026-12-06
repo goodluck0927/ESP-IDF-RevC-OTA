@@ -13,6 +13,8 @@ The 2026-11-27 releases `5660e72` / `52c252a` were frontend and console-history 
 | 0.1.33 | 2026-11-20 | Active pointed to this version at the time. A device upgraded from 0.1.32 reported `applied`, and platform telemetry recovered. |
 | 0.1.34 | 2026-11-27 | Still local candidate material; that day's release contained no firmware. Recheck active and live application before operating. |
 
+Use per-device evidence for firmware candidates. See the [C3 module](../firmware/c3/README.en.md) and [operations checks](operations.en.md#acceptance-by-connection) for production hardening and OTA TLS prerequisites.
+
 ## Record a New Upgrade
 
 Keep the release ID, activation ID, compatibility target, operator, and times in a restricted operations record. Copy the template below and use the manual's acceptance table for per-device evidence. Keep the project summary to sanitized versions, changes, confirmed outcomes, and outstanding checks.

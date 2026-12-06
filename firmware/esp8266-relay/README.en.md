@@ -28,6 +28,8 @@ Before flashing, keep a usable old binary, verify stable power, and record the d
 - The board sends status on connection and about once per second while online. A `kind=status` payload includes device, session, sequence, state, and GPIO level. The 115200-baud serial console accepts newline-delimited `status`, `on`, and `off`. The read-only `status` command emits diagnostics on serial. A successful `publish()` confirms only the local write.
 - Start with an isolated low-voltage load and check power-on off, switching, duplicate commands, reconnect, and topic isolation. Compare reports with the physical output and record build, serial and MQTT checks, and field load acceptance separately. See [main.cpp](./src/main.cpp).
 
+Replay matching checks sequence, command ID, and action after validating session and target. A matching replay only republishes the status and leaves GPIO unchanged. [Relay sequence](../../docs/architecture.en.md#relay-control)
+
 ## Troubleshooting and Rollback
 
 | Symptom | Check first | Boundary |

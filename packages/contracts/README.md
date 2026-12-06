@@ -63,6 +63,8 @@
 
 设备 OTA 报告必填 `attempt_id`。`code` 和 `detail` 可省略或传 `null`。
 
+Fastify schema v3 按 `(device_id, attempt_id, status)` 持久化并去重回报。解析器负责校验单条输入，授权、发布兼容校验和去重由服务端完成。 [报告接口实现](../../apps/monitor-server/src/device-api.ts)
+
 ## 用法
 
 ```ts

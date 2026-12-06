@@ -10,6 +10,8 @@ Related documents: [Project User Guide](../../docs/project-user-guide.en.md) · 
 
 See the [Web Changelog](../../docs/web-changelog.en.md) for releases and remaining verification.
 
+Flask checks permissions and object scope on protected routes. Write requests require same-origin Origin and CSRF checks. The release build generates the performance report. [System architecture](../../docs/architecture.en.md) · [Performance budget report](performance-budget.md)
+
 ## Source entry points
 
 | File | Responsibility |

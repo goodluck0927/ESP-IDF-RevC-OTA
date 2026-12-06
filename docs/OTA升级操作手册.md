@@ -8,6 +8,8 @@
 
 2026-11-27 的 `5660e72` / `52c252a` 发布是前端与控制台历史化交付，不包含新的固件版本；0.1.34 仍只是本地候选材料，未完成实机应用验收。操作前从[固件版本升级记录](版本升级记录.md)和当前 active 查询确认边界。文档索引见 [docs/README.md](README.md)。
 
+计划测试时先确认设备已取得 IP、信任时间有效，且设备 OTA 配置含能验证服务端证书的 CA。排查时可用 USB `status.get` 查看时钟状态。 [C3 OTA 说明](../firmware/c3/README.md) · [OTA 时序](architecture.md#c3-ota)
+
 ## 准备升级窗口
 
 1. 取得同一构建的应用镜像 `app.bin` 和发布 manifest。核对内嵌版本、文件大小、SHA-256、芯片、板卡、分区布局及配置 schema。旧布局示例为 `esp32c3 / revc-v1 / legacy-c3-4m-v1 / application`。跨布局需按串行迁移流程处理。应用 OTA 只接收单个应用镜像。[C3 构建说明](../firmware/c3/README.md)

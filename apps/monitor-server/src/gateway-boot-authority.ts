@@ -54,6 +54,31 @@
  * external injection): fresh, collision-resistant UUIDs, so a stale old
  * response can never match a later challenge's id.
  *
+ * SECURITY RESIDUAL (review finding M-3, assessed 2026-12): the server-side
+ * hardenings a captured confirmation can be checked against are already in
+ * place — (1) the challenge is CONSUMED on first confirm (one-time use), so
+ * replaying the same status payload hits no_pending_challenge; (2) command
+ * ids are fresh unguessable UUIDs per issue, so a captured confirm never
+ * matches any later challenge; (3) retained, offline and wrong-command
+ * replies are rejected outright; and (4) the MQTT session layer revokes ALL
+ * pending deliveries on every reconnect, wire loss and stop
+ * (gateway-mqtt-session.ts generation guard), so no challenge outlives the
+ * connection it was issued on. Binding confirms to the publisher's
+ * connection/session id was evaluated and REJECTED as a no-op: the service
+ * receives every gateway publish through its own single subscription
+ * connection, so a connection id cannot distinguish publishers — only the
+ * broker ACL (the TRUST PRECONDITION above) can, and it already gates who
+ * may publish on the status route. Remaining exposure: WITHIN the 3 s
+ * window, a party that can read the ACL-protected commands topic (or
+ * capture the genuine reply in flight) can forge a status with an
+ * arbitrary boot_id, because the status payload carries no integrity
+ * binding to the challenge. Closing that requires a coordinated firmware +
+ * protocol change — an HMAC over (command_id || boot_id) keyed with a
+ * per-gateway secret distributed at enrollment — and is deliberately NOT
+ * attempted here: server-side-only changes cannot authenticate the
+ * boot_id, and the firmware flows must not break. The 3 s window bounds
+ * the exposure.
+ *
  * OUT OF SCOPE (downstream production wiring): publishing the
  * request_status command (the returned {@link BootChallenge} carries the
  * command id and exact commands topic a publisher needs; the command body

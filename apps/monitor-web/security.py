@@ -37,6 +37,41 @@ def verify_totp(secret, code, at=None):
     return any(hmac.compare_digest(totp(secret, timestamp + drift * 30), code) for drift in (-1, 0, 1))
 
 
+def totp_step(secret, code, at=None):
+    """返回验证码命中的时间步（drift -1/0/1 已折算），未命中返回 None。"""
+    if not secret or not isinstance(code, str) or not code.isdigit() or len(code) != 6:
+        return None
+    timestamp = time.time() if at is None else at
+    counter = int(timestamp // 30)
+    for drift in (-1, 0, 1):
+        if hmac.compare_digest(totp(secret, timestamp + drift * 30), code):
+            return counter + drift
+    return None
+
+
+# 每个“账户+密钥”只保留最近一次接受的时间步：同一验证码在有效窗口内只能用一次。
+# 以已登记的密钥为键的一部分：轮换密钥后旧密钥的时间步不约束新密钥。
+_totp_used_steps = {}
+
+
+def verify_totp_once(key, secret, code, at=None):
+    """带重放保护的 TOTP 校验：同一账户同一密钥下旧时间步的验证码一律拒绝。"""
+    step = totp_step(secret, code, at)
+    if step is None:
+        return False
+    state_key = (str(key), str(secret))
+    highest = _totp_used_steps.get(state_key)
+    if highest is not None and step <= highest:
+        return False
+    _totp_used_steps[state_key] = step
+    return True
+
+
+def reset_totp_replay(key, secret):
+    """清除指定账户与密钥的重放状态；仅供测试或显式重置场景调用，业务流程不应使用。"""
+    _totp_used_steps.pop((str(key), str(secret)), None)
+
+
 def provisioning_uri(username, secret):
     from urllib.parse import quote
     return f'otpauth://totp/{quote("智云物联空间")}:{quote(username)}?secret={secret}&issuer={quote("智云物联空间")}&algorithm=SHA1&digits=6&period=30'
@@ -62,8 +97,6 @@ def consume_recovery(user, code):
 
 
 def two_factor_enabled(user, role):
-    if role == 'admin':
-        return bool(user.get('twoFactorEnabled'))
     return bool(user.get('twoFactorEnabled'))
 
 

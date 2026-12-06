@@ -19,6 +19,8 @@ Implementation status, acceptance boundaries, and remaining work are summarized 
 
 The key choices are fixed as follows: **the C3 uses ESP-IDF and C/C++; application dual-partition OTA, confirmation, and rollback are completed before collection and business logic are developed; every completed device collection and every state change is reported immediately; the backend continuously receives MQTT, stores data, and executes rules; the monitoring Web UI provides business display and OTA operations, while browser-local serial maintenance uses a separate restricted entry point.** OTA uses one effective entry point and complete publication transactions. Changing any of these choices requires synchronized changes to this specification and its acceptance items.
 
+Use [System Architecture](architecture.en.md) for the current runtime topology and ownership boundaries. Check the project overview for acceptance status of capabilities defined in this baseline. Use [Operations, Acceptance, and Recovery](operations.en.md) for migration and device checks.
+
 ## Document Navigation
 
 - [Project Overview](project-overview.en.md): long-term conclusions, milestones, and acceptance status.

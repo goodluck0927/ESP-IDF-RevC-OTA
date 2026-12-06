@@ -107,8 +107,12 @@ esp_err_t net_link_start(const fw_config_t *cfg)
     strlcpy((char *)wc.sta.ssid, cfg->wifi.ssid, sizeof(wc.sta.ssid));
     strlcpy((char *)wc.sta.password, cfg->wifi.password,
             sizeof(wc.sta.password));
-    wc.sta.threshold.authmode = WIFI_AUTH_WPA_WPA2_PSK;
-    wc.sta.pmf_cfg.capable = false;
+    /* 接入安全基线：拒绝 WEP/Open/WPA，允许 WPA2 与 WPA3；
+     * PMF capable=true 让支持 802.11w 的网络启用受保护管理帧
+     * （抵御解除认证/欺骗攻击），required=false 保持与不支持的
+     * WPA2 路由器兼容。 */
+    wc.sta.threshold.authmode = WIFI_AUTH_WPA2_WPA3_PSK;
+    wc.sta.pmf_cfg.capable = true;
     wc.sta.pmf_cfg.required = false;
     err = esp_wifi_set_config(WIFI_IF_STA, &wc);
     if (err != ESP_OK) {
