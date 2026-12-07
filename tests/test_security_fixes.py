@@ -42,6 +42,12 @@ class ScopedRuntime:
         self.owners[kind][key] = user_id
         return user_id
 
+    def add_device(self, item, owner_user_id=''):
+        role = item['role']
+        self.devices[role] = dict(role=role, name=item.get('name', role), kind='relay')
+        self.owners['devices'][role] = owner_user_id
+        return {'devices': list(self.devices.values()), 'error': None}
+
     def snapshot(self, scope=None):
         now = 1_700_000_000_000
         devices = []
@@ -101,6 +107,53 @@ class SecurityFixRegressionTest(unittest.TestCase):
 
     def get(self, path):
         return self.client.get(path, headers={'Origin': ORIGIN})
+
+    def test_permission_denial_does_not_expose_permission_names_or_labels(self):
+        self.logout()
+        self.assertEqual(self.login('sub-2', SUB_PASSWORD).status_code, 200)
+        cases = (
+            ('GET', '/api/audit', None, 'audit:read', '查看审计日志'),
+            ('GET', '/api/webhooks', None, 'system:manage', '系统设置'),
+            ('GET', '/api/settings', None, 'system:manage', '系统设置'),
+            ('POST', '/api/devices', {'role': 'denied-device'}, 'device:create', '添加设备'),
+            ('POST', '/api/users', {
+                'name': 'denied-user', 'role': 'sub_user', 'password': SUB_PASSWORD,
+                'mustChangePassword': False, 'permissions': [],
+            }, 'user:create', '创建用户'),
+        )
+        for method, path, body, permission, label in cases:
+            with self.subTest(permission=permission):
+                response = self.get(path) if method == 'GET' else self.post(path, body)
+                self.assertEqual(response.status_code, 403)
+                payload = response.get_json()
+                self.assertEqual(payload.get('code'), 'FORBIDDEN')
+                self.assertEqual(payload.get('error'), '无权执行该操作，请联系管理员开通权限。')
+                self.assertNotIn(permission, payload['error'])
+                self.assertNotIn(label, payload['error'])
+                with self.platform.lock:
+                    audit = list(self.platform.audit)
+                self.assertTrue(any(
+                    item.get('actor') == 'sub-2'
+                    and item.get('action') == 'permission_denied'
+                    and item.get('target') == permission
+                    and item.get('result') == 'denied'
+                    and item.get('source') == path
+                    for item in audit))
+
+    def test_admin_and_granted_accounts_retain_access(self):
+        self.assertEqual(self.get('/api/settings').status_code, 200)
+        created = self.post('/api/devices', {'role': 'admin-device', 'name': '管理员测试设备'})
+        self.assertEqual(created.status_code, 200, created.get_json())
+        self.assertEqual(self.runtime.owners['devices']['admin-device'], 'admin')
+        granted_id = self.create_user('device-creator', ['device:create'])
+        self.logout()
+        self.assertEqual(self.login('device-creator', SUB_PASSWORD).status_code, 200)
+        created = self.post('/api/devices', {'role': 'granted-device', 'name': '授权测试设备'})
+        self.assertEqual(created.status_code, 200, created.get_json())
+        self.assertEqual(self.runtime.owners['devices']['granted-device'], granted_id)
+        self.logout()
+        self.assertEqual(self.login('sub-1', SUB_PASSWORD).status_code, 200)
+        self.assertEqual(self.get('/api/settings').status_code, 200)
 
     # ---------- H-1：设备归属转移仅管理员 ----------
 

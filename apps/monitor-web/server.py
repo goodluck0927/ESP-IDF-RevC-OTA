@@ -207,12 +207,6 @@ def request_origin():
     return f'{scheme}://{request.host}'
 
 
-def secure_console_cookie():
-    """会话 Cookie 的 Secure 属性：显式配置、直连 TLS 或受信代理上报 https 时自动开启。"""
-    return bool(current_app.config['CONSOLE_COOKIE_SECURE']) or request.is_secure \
-        or trusted_forwarded_proto() == 'https'
-
-
 def create_app(runtime, password, ota=None, platform=None, state_dir=None):
     app = Flask(__name__, static_folder=None)
     trusted_hosts = [host.strip() for host in os.environ.get('CONSOLE_HOSTS', '127.0.0.1,localhost').split(',') if host.strip()]
@@ -222,7 +216,6 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         MAX_CONTENT_LENGTH=64 * 1024 * 1024,
         TRUSTED_HOSTS=trusted_hosts,
         CONSOLE_TRUST_PROXY_HEADERS=os.environ.get('CONSOLE_TRUST_PROXY_HEADERS', '0') == '1',
-        CONSOLE_COOKIE_SECURE=os.environ.get('CONSOLE_COOKIE_SECURE', '0') == '1',
     )
     password_hash = generate_password_hash(password)
     sessions = {}
@@ -289,10 +282,9 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             return jsonify(error='请重新登录'), 401
         if (permission in accounts.OTA_PERMISSIONS and not accounts.is_admin(account)
                 or not accounts.can(account, permission)):
-            label = accounts.PERMISSION_LABELS.get(permission, permission)
             platform.record_audit(account['name'], 'permission_denied', permission, 'denied',
                                   source=request.path)
-            return jsonify(error=f'无权执行该操作：当前账户缺少「{label}」权限，请联系管理员开通。',
+            return jsonify(error='无权执行该操作，请联系管理员开通权限。',
                            code='FORBIDDEN'), 403
         return None
 
@@ -491,7 +483,7 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
                     mustChangePassword=bool(source_user and source_user.get('mustChangePassword')))
             response = make_response(jsonify(twoFactorRequired=True, message='请输入动态验证码完成登录。'))
             response.set_cookie(TWO_FACTOR_COOKIE, challenge, max_age=300, httponly=True,
-                                samesite='Strict', path='/', secure=secure_console_cookie())
+                                samesite='Strict', path='/', secure=True)
             return response
         response = create_session(account, source_user)
         return response
@@ -528,7 +520,7 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             sessions[key] = item
         response = make_response(jsonify(public_session(item)))
         response.set_cookie(COOKIE, key, max_age=TTL, httponly=True, samesite='Strict',
-                            path='/', secure=secure_console_cookie())
+                            path='/', secure=True)
         return response
 
     @app.post('/api/login/two-factor')
@@ -570,7 +562,7 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
         response = create_session(account, platform.find_user(pending['name'])
                                   if pending['role'] != 'admin' else None)
         response.delete_cookie(TWO_FACTOR_COOKIE, path='/', httponly=True, samesite='Strict',
-                               secure=secure_console_cookie())
+                               secure=True)
         platform.record_audit(pending['name'], 'two_factor_login', pending['name'], 'success')
         return response
 
@@ -580,7 +572,7 @@ def create_app(runtime, password, ota=None, platform=None, state_dir=None):
             sessions.pop(request.cookies.get(COOKIE), None)
         response = make_response(jsonify(ok=True))
         response.delete_cookie(COOKIE, path='/', httponly=True, samesite='Strict',
-                               secure=secure_console_cookie())
+                               secure=True)
         return response
 
     @app.get('/api/dashboard')
