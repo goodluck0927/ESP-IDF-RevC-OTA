@@ -154,7 +154,6 @@ CONSOLE_BIND=127.0.0.1
 CONSOLE_PORT=5173
 CONSOLE_HOSTS=<web-host>
 CONSOLE_TRUST_PROXY_HEADERS=1
-CONSOLE_COOKIE_SECURE=1
 CONSOLE_STATE_DIR=/var/lib/revc-console
 CONSOLE_HISTORY_DSN_FILE=/var/lib/revc-console/history.url
 OTA_BASE_URL=https://<ota-host>:8433
@@ -163,7 +162,7 @@ OTA_CA_FILE=/etc/revc-console/ota-ca.crt
 OTA_TIMEOUT_SECONDS=30
 ```
 
-Both settings default to `0`, and only the value `1` enables either setting. The `1/1` values above are recommended for a verified TLS reverse proxy. Enable `CONSOLE_TRUST_PROXY_HEADERS` only after confirming that the trusted proxy is the only path to Python and overwrites `X-Forwarded-Proto`. The default Origin check uses the protocol received by Python. `CONSOLE_COOKIE_SECURE=1` adds `Secure` when issuing or clearing session and two-factor challenge cookies. A trusted `https` header also enables `Secure`. Keep both defaults for direct local HTTP.
+Session and two-factor challenge cookies always carry `Secure` on both setting and clearing responses, so the browser-facing console must be served over HTTPS; browsers will not return these cookies over plain HTTP. `CONSOLE_TRUST_PROXY_HEADERS` defaults to `0`, and only the value `1` enables it. Enable it only after confirming that the trusted proxy is the only path to Python and overwrites `X-Forwarded-Proto`. The default Origin check uses the protocol received by Python. Use HTTPS for direct local runs as well.
 
 Use just the scheme, hostname, and port in `OTA_BASE_URL`. Grant `revc-console` read access to the token and CA files, including permission to traverse their parent directories. For site integration, store `sensors.json`, `devices.json`, and `rules.json` in the state directory. Relay profiles default to its `actuators/` subdirectory. Back up and preserve the state directory and permissions when reusing an existing deployment. Verify targets and actions before enabling rules against real devices.
 

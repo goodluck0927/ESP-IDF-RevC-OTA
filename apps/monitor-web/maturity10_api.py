@@ -29,7 +29,9 @@ def register_maturity10_recovery_api(app, runtime, platform, state_dir):
         if not account:
             return jsonify(error='请重新登录', code='UNAUTHORIZED'), 401
         if not accounts.can(account, permission):
-            return jsonify(error='缺少 system:manage 权限', code='FORBIDDEN'), 403
+            platform.record_audit(account.get('name', ''), 'permission_denied', permission,
+                                  'denied', source=request.path)
+            return jsonify(error='无权执行该操作，请联系管理员开通权限。', code='FORBIDDEN'), 403
         scope = accounts.scope_of(account)
         try:
             return jsonify(operation(scope, account))

@@ -1483,8 +1483,7 @@ def register_field_ops_api(app, runtime, platform, directory):
         if not accounts.can(account, permission):
             platform.record_audit(account.get('name', ''), 'permission_denied', permission,
                                   'denied', source=request.path)
-            label = accounts.PERMISSION_LABELS.get(permission, permission)
-            return jsonify(error=f'无权执行该操作：当前账户缺少「{label}」权限，请联系管理员开通。',
+            return jsonify(error='无权执行该操作，请联系管理员开通权限。',
                            code='FORBIDDEN'), 403
         scope = accounts.scope_of(account)
         try:

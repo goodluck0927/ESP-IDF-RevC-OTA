@@ -262,7 +262,12 @@ class MaturityRecoveryTest(unittest.TestCase):
             'id': 'ordinary', 'name': 'ordinary', 'role': 'operator',
             'permissions': [],
         }
-        self.assertEqual(self.client.get('/api/r10/recovery/overview').status_code, 403)
+        denied = self.client.get('/api/r10/recovery/overview')
+        self.assertEqual(denied.status_code, 403)
+        payload = denied.get_json()
+        self.assertEqual(payload.get('code'), 'FORBIDDEN')
+        self.assertEqual(payload.get('error'), '无权执行该操作，请联系管理员开通权限。')
+        self.assertNotIn('system:manage', payload['error'])
         self.assertEqual(self.verify(file_name).status_code, 403)
         self.assertEqual(self.drill(file_name).status_code, 403)
         self.assertEqual(self.request('post', '/api/r10/recovery/actions', {

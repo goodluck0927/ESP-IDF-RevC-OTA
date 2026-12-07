@@ -727,7 +727,28 @@ class FieldOpsApiTest(unittest.TestCase):
         self.login_sub_user('no-field-user')
         response = self.post('/api/field-ops/qr', {'kind': 'device', 'target': 'dev-x'})
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.get_json().get('code'), 'FORBIDDEN')
+        payload = response.get_json()
+        self.assertEqual(payload.get('code'), 'FORBIDDEN')
+        # 拒绝文案与 server.require_perm 一致，不得回传权限名或中文标签。
+        self.assertEqual(payload.get('error'), '无权执行该操作，请联系管理员开通权限。')
+        self.assertNotIn('field:manage', payload['error'])
+        self.assertNotIn('现场作业、摄像头与运维管理', payload['error'])
+        with self.platform.lock:
+            audit = list(self.platform.audit)
+        self.assertTrue(any(
+            item.get('actor') == 'no-field-user'
+            and item.get('action') == 'permission_denied'
+            and item.get('target') == 'field:manage'
+            and item.get('result') == 'denied'
+            and item.get('source') == '/api/field-ops/qr'
+            for item in audit))
+
+    def test_granted_sub_user_can_still_create_qr(self):
+        self.make_sub_user('granted-field-user', ['field:manage'])
+        self.login_sub_user('granted-field-user')
+        created = self.post('/api/field-ops/qr', {'kind': 'device', 'target': 'dev-granted'})
+        self.assertEqual(created.status_code, 200, created.get_json())
+        self.assertEqual(created.get_json()['target'], 'dev-granted')
 
     def test_sub_user_cannot_read_other_users_qr(self):
         self.make_sub_user('owner-user', ['field:manage'])

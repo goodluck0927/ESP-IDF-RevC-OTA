@@ -252,16 +252,14 @@ class AuthFlowTest(unittest.TestCase):
                     self.assertEqual(response.status_code, expected)
 
     def test_auth_cookie_secure_attributes(self):
-        for trust, force, proto, secure in (
-            ('0', '0', None, False),
-            ('0', '0', 'https', False),
-            ('1', '0', 'https', True),
-            ('1', '0', 'http', False),
-            ('0', '1', None, True),
+        for trust, proto in (
+            ('0', None),
+            ('0', 'https'),
+            ('1', 'https'),
+            ('1', 'http'),
         ):
-            with self.subTest(trust=trust, force=force, proto=proto):
-                with patch.dict(os.environ, {'CONSOLE_TRUST_PROXY_HEADERS': trust,
-                                             'CONSOLE_COOKIE_SECURE': force}):
+            with self.subTest(trust=trust, proto=proto):
+                with patch.dict(os.environ, {'CONSOLE_TRUST_PROXY_HEADERS': trust}):
                     app = server.create_app(self.rt, PASSWORD, platform=self.platform)
                 client = app.test_client()
                 headers = {'Origin': 'https://localhost' if trust == '1' and proto == 'https' else ORIGIN}
@@ -275,7 +273,7 @@ class AuthFlowTest(unittest.TestCase):
                         cookies.load(header)
                     self.assertIn(name, cookies)
                     cookie = cookies[name]
-                    self.assertEqual(bool(cookie['secure']), secure)
+                    self.assertTrue(cookie['secure'])
                     self.assertTrue(cookie['httponly'])
                     self.assertEqual(cookie['samesite'], 'Strict')
                     self.assertEqual(cookie['path'], '/')
@@ -297,8 +295,8 @@ class AuthFlowTest(unittest.TestCase):
                 assert_cookie(logout, server.COOKIE, deleted=True)
 
     def test_auth_cookie_secure_on_direct_tls(self):
-        # 直连 HTTPS（未经反向代理）时即使未配置 CONSOLE_COOKIE_SECURE 也必须带 Secure。
-        with patch.dict(os.environ, {'CONSOLE_TRUST_PROXY_HEADERS': '0', 'CONSOLE_COOKIE_SECURE': '0'}):
+        # 直连 HTTPS（未经反向代理）时会话 Cookie 同样必须带 Secure。
+        with patch.dict(os.environ, {'CONSOLE_TRUST_PROXY_HEADERS': '0'}):
             app = server.create_app(self.rt, PASSWORD, platform=self.platform)
         client = app.test_client()
         challenge = client.post('https://localhost/api/login',
