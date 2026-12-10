@@ -1,8 +1,0 @@
-=== T5 step3a: firmware probe regeneration (no ExecutionPolicy bypass) ===
-command: powershell -NoProfile -File tests/m0/support/run-firmware-probe.ps1 -Zig <zig.exe>
-utc_start: 2026-11-16T13:55:35Z
-CC: C:\Users\15637\AppData\Local\Temp\opencode\zig-0.17.1\toolchain\zig-x86_64-windows-0.17.1\zig.exe (zig)
-Compile args: -std=c17 -DFW_HOST_BUILD -Wall -Wextra -IF:/ESP-IDF-RevC-OTA/firmware/c3/main F:/ESP-IDF-RevC-OTA/tests/m0/support/firmware_probe.c F:/ESP-IDF-RevC-OTA/firmware/c3/main/manifest.c F:/ESP-IDF-RevC-OTA/firmware/c3/main/semver.c F:/ESP-IDF-RevC-OTA/firmware/c3/main/mini_json.c F:/ESP-IDF-RevC-OTA/firmware/c3/main/rpc_frame.c F:/ESP-IDF-RevC-OTA/firmware/c3/main/crc32.c -o C:/Users/15637/AppData/Local/Temp/revc-ota-probe-7655063d438046318d61d4c011d2ea7e/firmware_probe.exe
-Fixture written: F:\ESP-IDF-RevC-OTA\tests\m0\support\firmware-executed.txt (compile_exit=0 run_exit=0, 34 output lines)
-exit_code: 0
-utc_end: 2026-11-16T13:55:37Z

@@ -1,9 +1,0 @@
-UTC=2026-11-17T15:23:56.5887113Z
-LISTEN_COUNT=
-
-LocalAddress LocalPort OwningProcess
------------- --------- -------------
-0.0.0.0           8433         19948
-
-
-

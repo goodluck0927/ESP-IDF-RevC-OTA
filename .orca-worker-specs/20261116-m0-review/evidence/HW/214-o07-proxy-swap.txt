@@ -1,2 +1,0 @@
-OLD_PID=33844 OLD_CMD="C:\Program Files\nodejs\node.exe" F:\ESP-IDF-RevC-OTA\.orca-worker-specs\20261116-m0-review\evidence\HW\vm-tcp-proxy.mjs 
-NEW_PID=31004 HAS_EXITED=False

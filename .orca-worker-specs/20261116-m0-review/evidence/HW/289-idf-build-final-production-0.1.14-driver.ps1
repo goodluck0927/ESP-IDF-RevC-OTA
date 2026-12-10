@@ -1,9 +1,0 @@
-$ErrorActionPreference = 'Continue'
-Remove-Item Env:\MSYSTEM -ErrorAction SilentlyContinue
-. 'C:\Espressif\tools\Microsoft.v6.1.PowerShell_profile.ps1'
-Set-Location 'F:\ESP-IDF-RevC-OTA'
-Write-Output "IDF_PATH=$env:IDF_PATH"
-Write-Output "idf.py: $((Get-Command idf.py -ErrorAction SilentlyContinue).Source)"
-idf.py -B firmware\c3\build -C firmware\c3 build
-Write-Output "IDF_BUILD_EXIT=$LASTEXITCODE"
-exit $LASTEXITCODE

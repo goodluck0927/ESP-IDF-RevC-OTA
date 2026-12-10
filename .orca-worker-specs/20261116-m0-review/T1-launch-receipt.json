@@ -1,1 +1,0 @@
-{"ok":true,"result":{"dispatchId":"ctx_055b95c18bf3","taskId":"task_a66ab28349cd","runId":"run_12066fc7cb3b","state":"ready","agent":"claude","mode":"structured","terminal":"structworker_03d21eb4-6a93-4c84-803c-ca574a89ab6b","workspace":"df4e1dd4-880e-481c-a168-1b108986dfb9::F:/ESP-IDF-RevC-OTA","next":"Orca wakes you when workers report; end your turn when you're done."}}
