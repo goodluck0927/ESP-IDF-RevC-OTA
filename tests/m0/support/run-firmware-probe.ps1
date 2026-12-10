@@ -9,7 +9,7 @@
   - CC discovery order: -Zig parameter, then $env:HOST_CC, then PATH lookup
     zig -> gcc -> clang -> cc.
     (Known-good on this host: portable Zig 0.17.1 at
-     C:\Users\15637\AppData\Local\Temp\opencode\zig-0.17.1\toolchain\zig-x86_64-windows-0.17.1\zig.exe)
+     C:\Users\<user>\AppData\Local\Temp\opencode\zig-0.17.1\toolchain\zig-x86_64-windows-0.17.1\zig.exe)
   - Compile artifacts go ONLY to the OS temp dir, never into the repo.
   - The fixture is written with a hash-gated header: SHA-256 of every compiled
     C source and header (see $Sources below). tests/m0/firmware-executed.test.ts

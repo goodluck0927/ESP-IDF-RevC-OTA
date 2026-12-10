@@ -7,7 +7,7 @@
  *   3. 关键工作区是否实际渲染出内容（避免「空页面也算通过」）。
  *
  * 用法：
- *   node scripts/viewport-matrix.mjs --url https://192.168.60.128/ --page <browserPageId>
+ *   node scripts/viewport-matrix.mjs --url https://192.0.2.10/ --page <browserPageId>
  */
 import { writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -18,7 +18,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const outPath = resolve(here, 'viewport-matrix-report.json')
 
 function parseArgs(argv) {
-  const args = { url: 'https://192.168.60.128/', page: '', settleMs: 900 }
+  const args = { url: 'https://192.0.2.10/', page: '', settleMs: 900 }
   for (let index = 0; index < argv.length; index += 1) {
     const item = argv[index]
     if (item === '--url') args.url = argv[++index]
