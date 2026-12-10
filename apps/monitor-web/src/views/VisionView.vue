@@ -903,7 +903,7 @@ onUnmounted(() => {
         <label class="vision-field vision-field--short"><span>协议</span>
           <select v-model="cameraForm.protocol"><option value="rtsp">RTSP</option><option value="onvif">ONVIF</option><option value="usb">USB</option><option value="lan">局域网 IPC</option></select>
         </label>
-        <label class="vision-field"><span>地址</span><input v-model.trim="cameraForm.url" placeholder="rtsp://192.168.1.64/stream" /></label>
+        <label class="vision-field"><span>地址</span><input v-model.trim="cameraForm.url" placeholder="rtsp://192.0.2.20/stream" /></label>
         <label class="vision-field vision-field--short"><span>通道</span><input v-model.number="cameraForm.channel" type="number" min="1" max="32" /></label>
         <label class="vision-field vision-field--short"><span>分辨率</span><input v-model.number="cameraForm.width" type="number" min="64" step="16" placeholder="宽" /></label>
         <label class="vision-field vision-field--short"><span>帧率</span><input v-model.number="cameraForm.fps" type="number" min="1" max="60" placeholder="fps" /></label>

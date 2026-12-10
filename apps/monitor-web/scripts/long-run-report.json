@@ -1,6 +1,6 @@
 {
   "schema": "revc.long-run.v1",
-  "url": "https://192.168.60.128/",
+  "url": "https://192.0.2.10/",
   "page": "595d5e03-561c-43fb-8982-404aa4a1e4ac",
   "minutes": 30,
   "intervalSeconds": 60,

@@ -7,8 +7,8 @@
  *   3. 请求数量是否随时间线性增加（重复轮询泄漏）。
  *
  * 用法：
- *   node scripts/long-run.mjs --url https://192.168.60.128/ --minutes 120
- *   node scripts/long-run.mjs --url https://192.168.60.128/ --page <browserPageId> --minutes 30
+ *   node scripts/long-run.mjs --url https://192.0.2.10/ --minutes 120
+ *   node scripts/long-run.mjs --url https://192.0.2.10/ --page <browserPageId> --minutes 30
  *   node scripts/long-run.mjs --url http://127.0.0.1:5173/ --minutes 30
  *
  * 说明：本脚本只读取浏览器性能计数，不采集任何凭据、设备数据或响应体。

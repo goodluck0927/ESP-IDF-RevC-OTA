@@ -1,6 +1,6 @@
 {
   "schema": "revc.viewport-matrix.v1",
-  "url": "https://192.168.60.128/",
+  "url": "https://192.0.2.10/",
   "generatedAt": "2026-11-21T02:47:42.957Z",
   "total": 45,
   "passed": 45,
