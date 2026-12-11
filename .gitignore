@@ -45,3 +45,6 @@ __pycache__/
 
 # Per-board build configuration
 firmware/esp8266-relay/src/config.h
+
+# GitCode CI workflows stay local, not published
+.gitcode/
