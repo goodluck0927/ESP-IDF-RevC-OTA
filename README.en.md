@@ -81,6 +81,6 @@ python -m unittest discover -s tests -p test_monitor_web.py
 
 ## License
 
-This project is licensed under the MIT License. Copyright © 2026 Tianjin Electronic Information College – ZCloud Workshop. Anyone may use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software, provided that the original copyright notice and permission notice are included.
+This project is licensed under the MIT License. Copyright © 2026 Tianjin Electronic Information College – ZCloud Workshop – Unknown Netizen. Anyone may use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software, provided that the original copyright notice and permission notice are included.
 
 Third-party components retain their applicable licenses. See the [LICENSE](LICENSE) for the full terms.
